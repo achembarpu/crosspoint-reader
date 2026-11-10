@@ -1,0 +1,60 @@
+# Local Picco development
+
+This setup builds the Picco firmware and runs its firmware code in the native
+desktop simulator. The baseline was established on Apple Silicon macOS with
+CrossPoint `fd4dbe41b165a028e4c3258a22c553eb27033a08` and its pinned recursive
+FreeInk SDK submodules. The simulator is pinned by `tools/picco/setup.py` to
+`84c3421da6f707d6ebe919b3fafca7387ff06464`. Updating either checkout requires
+rechecking their compatibility.
+
+## First-time setup
+
+Install mise, uv, CMake, Xcode command-line tools and SDL2 (`sdl2-config` must
+be on `PATH`). On macOS, Homebrew can supply the missing host tools. Then, in
+this checkout:
+
+```sh
+mise trust
+mise install
+mise run setup
+```
+
+Setup creates `.venv`, keeps PlatformIO packages in `.cache/platformio`, and
+clones the simulator next to this checkout if it is missing. It refuses an
+unexpected simulator revision or a different existing `platformio.local.ini`;
+inspect those rather than overwriting local work. It writes the upstream macOS
+simulator sample to that ignored local file with paths adjusted to the sibling
+checkout. Do not run two PlatformIO builds in this checkout simultaneously:
+PlatformIO manages a shared build directory and configuration checksum.
+
+## Iteration
+
+```sh
+mise run build-picco    # real ESP32-S3 binary, no upload
+mise run build-sim      # native Picco simulator
+mise run sim            # interactive SDL window; T toggles the slide switch
+mise run test-sim       # rebuild, then isolated headless scenarios
+mise run test-host      # upstream CMake/CTest suite
+```
+
+The firmware binary is `.pio/build/picco/firmware.bin`. `test-sim` uses a fresh
+simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
+that reject unmatched requests, log-synchronized input and a bounded timeout. It
+checks book opening, a page turn and saved progress, plus settings navigation and
+the slide switch. Each run prints its artifact directory under
+`.cache/picco-tests/`, including logs, SD state and BMP/PNG screenshots. These
+files may include simulated book and settings data; remove a run when no longer
+needed. The interactive simulator instead uses `fs_` by default; preserve that
+directory if it contains work you care about.
+
+The host simulator checks firmware behavior, not actual panel refresh, touch
+calibration, physical memory limits, SDMMC, USB, charging or power behavior.
+Those need hardware testing. At the pinned simulator revision its independent
+`tests/run-picco.sh` does not link because its test stubs omit two symbols;
+the application-level scenarios above do not rely on that runner.
+
+In a restricted macOS sandbox, `mise` may need its state directory redirected
+to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.
+The installed Xcode compiler can be placed ahead of the system compiler shims
+on `PATH` to avoid slow or blocked `xcrun` cache access. `mise run setup` creates
+local `gcc` and `g++` aliases when Xcode is in its standard location.

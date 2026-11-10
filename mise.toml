@@ -1,0 +1,32 @@
+[tools]
+python = "3.13.9"
+
+[env]
+_.path = [".venv/bin", ".cache/host-bin"]
+PLATFORMIO_CORE_DIR = "{{config_root}}/.cache/platformio"
+PLATFORMIO_SETTING_ENABLE_TELEMETRY = "no"
+
+[tasks.setup]
+description = "Install the local toolchain and configure the Picco simulator"
+run = "python3 tools/picco/setup.py"
+
+[tasks.build-picco]
+description = "Build the Picco firmware"
+run = "pio run -e picco"
+
+[tasks.build-sim]
+description = "Build the Picco desktop simulator"
+run = "pio run -e simulator_picco"
+
+[tasks.sim]
+description = "Run the Picco simulator"
+run = ".pio/build/simulator_picco/program"
+
+[tasks.test-sim]
+description = "Run isolated headless Picco reading and settings checks"
+depends = ["build-sim"]
+run = "python3 tools/picco/smoke.py"
+
+[tasks.test-host]
+description = "Build and run the upstream host tests"
+run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
