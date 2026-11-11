@@ -116,6 +116,33 @@ TEST_F(CssParserTest, UniqueStyleCapStopsWithoutCorruptingAcceptedRules) {
   EXPECT_FALSE(parser.resolveStyle("p", "unique-256").hasTextIndent());
 }
 
+TEST_F(CssParserTest, DistinctLengthsAndOtherPropertiesRemainDistinctAfterInterning) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(loadCss(writer,
+                    ".a { margin-top: 2px; font-weight: bold; }\n"
+                    ".b { margin-top: 2em; font-weight: bold; }\n"
+                    ".c { margin-top: 2px; font-weight: normal; }\n"
+                    ".d { margin-top: 2px; font-weight: bold; }\n"
+                    ".e { font-size: 2em; }\n"
+                    ".f { font-size: 3em; }\n"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  CssParser reader(cachePath());
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  for (const CssParser* parser : {&writer, &reader}) {
+    const auto a = parser->resolveStyle("p", "a");
+    const auto b = parser->resolveStyle("p", "b");
+    const auto c = parser->resolveStyle("p", "c");
+    const auto d = parser->resolveStyle("p", "d");
+    EXPECT_EQ(a.marginTop.unit, CssUnit::Pixels);
+    EXPECT_EQ(b.marginTop.unit, CssUnit::Em);
+    EXPECT_EQ(c.fontWeight, CssFontWeight::Normal);
+    EXPECT_EQ(d.fontWeight, CssFontWeight::Bold);
+    EXPECT_FLOAT_EQ(parser->resolveStyle("p", "e").fontSize.value, 2.0f);
+    EXPECT_FLOAT_EQ(parser->resolveStyle("p", "f").fontSize.value, 3.0f);
+  }
+}
+
 TEST_F(CssParserTest, RepeatedOverridesReuseAnUnsharedStyleSlot) {
   CssParser parser(cachePath());
   std::string css;
