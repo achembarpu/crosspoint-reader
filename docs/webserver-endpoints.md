@@ -524,6 +524,10 @@ OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK
 Notes:
 
 - `PUT` writes to a temporary `.davtmp` file first, then renames it into place.
+  Replacing a file removes the original before the rename, so an error or
+  interruption can leave it unavailable. Keep an independent backup before
+  replacing a file. A successful book upload clears its saved reading position
+  and EPUB link history for that path.
 - Protected paths are rejected.
 - `LOCK` and `UNLOCK` are accepted for client compatibility only. The server
   does not implement full WebDAV Class 2 locking semantics such as persistent

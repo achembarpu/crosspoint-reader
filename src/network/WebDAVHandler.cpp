@@ -93,7 +93,10 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     }
 
   } else if (raw.status == RAW_END) {
-    if (_putFile) _putFile.close();
+    if (_putFile && !_putFile.close()) {
+      LOG_ERR("DAV", "PUT close failed: %s", _putPath.c_str());
+      _putOk = false;
+    }
     if (_putOk) {
       String tempPath = _putPath + ".davtmp";
       if (_putExisted) Storage.remove(_putPath.c_str());
