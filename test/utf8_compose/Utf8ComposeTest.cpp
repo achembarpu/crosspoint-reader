@@ -2,6 +2,8 @@
 
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Utf8.h"
 
@@ -16,24 +18,59 @@ const std::string kCombDotBelow = "\xCC\xA3";  // U+0323 COMBINING DOT BELOW
 
 }  // namespace
 
-class Utf8ComposeNfc : public testing::TestWithParam<bool> {
+class Utf8ComposeNfc : public testing::TestWithParam<int> {
  protected:
   std::string compose(const std::string& input) {
-    if (!GetParam()) return utf8ComposeNfc(input);
+    if (GetParam() == 0) return utf8ComposeNfc(input);
     std::string buffer = input;
+    if (GetParam() == 2) return utf8ComposeNfc(std::move(buffer));
     utf8ComposeNfcInPlace(buffer.data());
     buffer.resize(strlen(buffer.c_str()));
     return buffer;
   }
 };
 
-INSTANTIATE_TEST_SUITE_P(StringAndInPlace, Utf8ComposeNfc, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(BorrowedInPlaceAndOwned, Utf8ComposeNfc, testing::Values(0, 1, 2));
 
 // ASCII and already-precomposed (NFC) text must pass through untouched (fast path).
 TEST_P(Utf8ComposeNfc, PassesThroughAsciiAndNfc) {
   EXPECT_EQ(compose(""), "");
   EXPECT_EQ(compose("hello world"), "hello world");
   EXPECT_EQ(compose("caf\xC3\xA9"), "caf\xC3\xA9");  // é already U+00E9
+}
+
+TEST(Utf8ComposeOwned, MatchesBorrowedInputAndReportsAbsorbedOffsets) {
+  const std::string original = "long-prefix-cafe" + kCombAcute + "-and-a" + kCombGrave;
+  std::vector<uint32_t> borrowedOffsets;
+  std::vector<uint32_t> ownedOffsets;
+  const auto record = [](uint32_t offset, void* context) {
+    static_cast<std::vector<uint32_t>*>(context)->push_back(offset);
+    return true;
+  };
+  const std::string borrowed = utf8ComposeNfc(original, record, &borrowedOffsets);
+  std::string ownedInput = original;
+  EXPECT_EQ(utf8ComposeNfc(std::move(ownedInput), record, &ownedOffsets), borrowed);
+  EXPECT_EQ(ownedOffsets, borrowedOffsets);
+  EXPECT_EQ(borrowedOffsets, (std::vector<uint32_t>{16, 23}));
+  EXPECT_EQ(original, "long-prefix-cafe" + kCombAcute + "-and-a" + kCombGrave);
+}
+
+TEST(Utf8ComposeOwned, PreservesFastPathAndCallbackFailure) {
+  std::string unchanged(64, 'x');
+  EXPECT_EQ(utf8ComposeNfc(std::move(unchanged)), std::string(64, 'x'));
+  std::string input = "prefix-e" + kCombAcute;
+  const auto reject = [](uint32_t, void*) { return false; };
+  EXPECT_TRUE(utf8ComposeNfc(std::move(input), reject).empty());
+}
+
+TEST(Utf8ComposeOwned, MatchesBorrowedForMalformedAndEmbeddedNullBytes) {
+  for (const std::string original : {std::string("\xFF"
+                                                 "e\xCC\x81"
+                                                 "\xE1\x84"),
+                                     std::string("x\0e\xCC\x81", 5)}) {
+    std::string ownedInput = original;
+    EXPECT_EQ(utf8ComposeNfc(std::move(ownedInput)), utf8ComposeNfc(original));
+  }
 }
 
 // Single combining mark composes onto its base letter.
