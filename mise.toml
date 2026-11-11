@@ -32,6 +32,11 @@ description = "Check EPUB guide-cover selection in the Picco simulator"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_guide_cover.py"
 
+[tasks.test-spine-resume]
+description = "Check EPUB first-open and saved progress in the Picco simulator"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_spine_resume.py"
+
 [tasks.test-picco-drivers]
 description = "Run Picco simulator profile and SDK hardware-model tests"
 run = [
