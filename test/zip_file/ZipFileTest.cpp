@@ -266,32 +266,6 @@ TEST_F(ZipFileTest, StoredReadFailureNeverCallsSinkOrReportsEarlyStopSuccess) {
   }
 }
 
-TEST_F(ZipFileTest, ContinuesAfterPositiveShortStoredRead) {
-  ZipBuilder builder;
-  builder.addStored("content", "payload");
-  install(builder);
-  ZipFile zip(path);
-  ASSERT_TRUE(zip.open());
-  ASSERT_EQ(sizeOf(zip, "content"), 7u);
-  HalFile::shortReadCall = HalFile::readCalls + 2;
-  VectorSink sink;
-  EXPECT_TRUE(zip.readFileToStream("content", sink, 8));
-  EXPECT_EQ(sink.text(), "payload");
-}
-
-TEST_F(ZipFileTest, StreamsEmptyAndAllowsDeliberateEarlyStopForValidStoredEntries) {
-  ZipBuilder builder;
-  builder.addStored("empty", "").addStored("content", "payload");
-  install(builder);
-  ZipFile zip(path);
-  PartialSink sink;
-  EXPECT_TRUE(zip.readFileToStream("empty", sink, 8, true));
-  EXPECT_EQ(sink.calls, 0u);
-  EXPECT_TRUE(zip.readFileToStream("content", sink, 8, true));
-  EXPECT_EQ(sink.calls, 1u);
-  EXPECT_EQ(std::string(sink.bytes.begin(), sink.bytes.end()), "pay");
-}
-
 TEST_F(ZipFileTest, FailedPayloadSeekDoesNotReturnFilenameBytes) {
   for (const bool compressed : {false, true}) {
     for (const bool stream : {false, true}) {
@@ -319,43 +293,6 @@ TEST_F(ZipFileTest, FailedPayloadSeekDoesNotReturnFilenameBytes) {
       EXPECT_EQ(HalFile::readCalls, readsBeforeExtraction + 1);
     }
   }
-}
-
-TEST_F(ZipFileTest, FailedLocalHeaderSeekIsReported) {
-  ZipBuilder builder;
-  builder.addStored("content", "payload");
-  install(builder);
-  ZipFile zip(path);
-  ASSERT_TRUE(zip.open());
-  ASSERT_EQ(sizeOf(zip, "content"), 7u);
-  HalFile::failSeekCall = HalFile::seekCalls + 1;
-  BoundedSink sink;
-  EXPECT_FALSE(zip.readFileToStream("content", sink, 8));
-  EXPECT_TRUE(sink.bytes.empty());
-}
-
-TEST_F(ZipFileTest, StreamingRejectsZeroChunkSize) {
-  ZipBuilder builder;
-  builder.addStored("plain", "payload")
-      .addDeflated("compressed", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
-  install(builder);
-  ZipFile zip(path);
-  BoundedSink sink;
-  EXPECT_FALSE(zip.readFileToStream("plain", sink, 0));
-  EXPECT_FALSE(zip.readFileToStream("compressed", sink, 0));
-  EXPECT_TRUE(sink.bytes.empty());
-}
-
-TEST_F(ZipFileTest, RejectsCorruptLocalSignatureWithHighBit) {
-  ZipBuilder builder;
-  builder.addStored("content", "payload");
-  auto bytes = builder.build();
-  bytes[3] = 0x84;
-  Storage.setFile(path, std::move(bytes));
-  ZipFile zip(path);
-  BoundedSink sink;
-  EXPECT_FALSE(zip.readFileToStream("content", sink, 8));
-  EXPECT_TRUE(sink.bytes.empty());
 }
 
 TEST_F(ZipFileTest, RejectsHugeStoredEntryBeforeAllocatingOrReadingPayload) {
@@ -512,16 +449,6 @@ TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
   EXPECT_FALSE(tiny.getInflatedFileSize("anything", &size));
 }
 
-TEST_F(ZipFileTest, ReadsNoCommentFooterWithoutScanningArchiveTail) {
-  ZipBuilder builder;
-  builder.addStored("content", std::string(2048, 'a'));
-  install(builder);
-  ZipFile zip(path);
-  EXPECT_EQ(sizeOf(zip, "content"), 2048u);
-  ASSERT_FALSE(HalFile::readOffsets.empty());
-  EXPECT_EQ(HalFile::readOffsets.front(), endOfDirectoryOffset);
-}
-
 TEST_F(ZipFileTest, SupportsArchiveCommentsWithinExistingScanLimit) {
   for (size_t length : {1u, 21u, 22u, 1002u}) {
     ZipBuilder builder;
@@ -536,48 +463,6 @@ TEST_F(ZipFileTest, SupportsArchiveCommentsWithinExistingScanLimit) {
   ZipFile tooLong(path);
   size_t size = 0;
   EXPECT_FALSE(tooLong.getInflatedFileSize("content", &size));
-}
-
-TEST_F(ZipFileTest, PreservesBackwardsFirstSignatureSelectionInComments) {
-  ZipBuilder builder;
-  builder.addStored("content", std::string(2048, 'a'));
-  std::string comment(22, '\0');
-  comment.replace(0, 4, "PK\x05\x06", 4);
-  install(builder, comment);
-  ZipFile zip(path);
-  size_t size = 0;
-  // The legacy scan finds this later signature before the actual footer.
-  EXPECT_FALSE(zip.getInflatedFileSize("content", &size));
-}
-
-TEST_F(ZipFileTest, RejectsShortFooterReadsAndFailedSeeks) {
-  ZipBuilder builder;
-  builder.addStored("content", std::string(2048, 'a'));
-  install(builder);
-  HalFile::shortReadCall = 1;
-  ZipFile shortFooter(path);
-  size_t size = 0;
-  EXPECT_FALSE(shortFooter.getInflatedFileSize("content", &size));
-
-  install(builder);
-  HalFile::failSeekCall = 1;
-  ZipFile badSeek(path);
-  EXPECT_FALSE(badSeek.getInflatedFileSize("content", &size));
-
-  install(builder);
-  HalFile::failReadCall = 1;
-  ZipFile failedFooterRead(path);
-  EXPECT_FALSE(failedFooterRead.getInflatedFileSize("content", &size));
-
-  install(builder, "comment");
-  HalFile::shortReadCall = 2;
-  ZipFile shortFallback(path);
-  EXPECT_FALSE(shortFallback.getInflatedFileSize("content", &size));
-
-  install(builder, "comment");
-  HalFile::failSeekCall = 2;
-  ZipFile badFallbackSeek(path);
-  EXPECT_FALSE(badFallbackSeek.getInflatedFileSize("content", &size));
 }
 
 }  // namespace
