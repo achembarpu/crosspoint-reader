@@ -6,6 +6,16 @@
 // (EPUB, XTC, or TXT). Does nothing for other file types.
 void clearBookCache(const std::string& path);
 
+// Only for an already-gated book replacement. The caller must exclude readers
+// and keep a durable recovery record until replacement completes.
+bool invalidateBookDerivedCache(const std::string& path);
+
+// Recovery after the affected path is unreadable: remove only known derived
+// files from every generated book-cache directory, preserving saved state.
+// The caller must hold exclusive storage access and retain the recovery record
+// unless this returns true.
+bool invalidateAllBookDerivedCaches();
+
 // Returns true if the directory name matches a book cache entry.
 bool isBookCacheDirectoryName(const char* name);
 

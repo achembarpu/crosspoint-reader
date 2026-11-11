@@ -142,20 +142,38 @@ Notes:
 
 - Without `overwrite`, an existing file with the same name is kept and the
   request fails with `400` "File already exists: <name>".
-- With `overwrite`, the upload is written to `<name>.part` and replaces the
-  existing file only when it is complete. Replacement removes the old file
-  before renaming the staged file, so an error or interruption can leave the
-  original unavailable. Keep an independent backup before replacing a file.
-  The card needs free space for both copies while the upload runs. A file
-  already named `<name>.part` is replaced. If a folder has the name, the
-  request fails with `400` "A folder with this name already exists: <name>".
-- A successful book upload clears its cache, including saved reading position
-  and EPUB link history for that path.
+- With `overwrite`, the upload is staged and the existing file is copied to an
+  independent backup before replacement. New uploads need space for both a
+  staged copy and the final file. For a replacement, also allow space for a
+  backup of the old file. A failed or interrupted replacement is recovered on
+  restart when its saved copies can be verified.
+  If recovery cannot be verified, the reader shows a recovery screen and keeps
+  the saved copies in `/.crosspoint/.transfer/` for retrieval.
+- A successful book upload rebuilds its derived cache while keeping saved
+  reading position and EPUB link history for that path. A different edition
+  may not have the same pages or chapters as the previous file.
+- Use the exact spelling of every existing path component on the card.
+  Differently cased names and short FAT aliases are rejected because reading
+  state is associated with the original path spelling.
 - Uploading a book file (`.epub`, `.txt`, `.md`, `.xtc`), here or through the
   WebSocket upload, marks the Library index stale, so the book appears the next
   time the Library opens. Hidden files and folders (names that start with `.`)
   don't mark it.
 - HTTP upload uses a 4 KB write buffer before flushing to the SD card.
+
+If the recovery screen appears, use USB Drive or a computer with an SD card
+reader to copy the contents of `/.crosspoint/.transfer/` to a safe location
+before changing anything. There may be folders from earlier transfers. When
+available, **Recovery details** on the reader identifies the destination and
+transaction folder for the pending transfer. Otherwise inspect each folder's
+`INFO.TXT`, if present, and verify the destination before choosing a copy;
+`INFO.TXT` may be absent if the transfer failed early. `OLD.BAK`, when present,
+is a copy of the previous file; `NEW.PRT` is the incoming copy. A copy may be
+incomplete after an early failure, so verify the file before restoring it and
+keep the saved copies. Reset recovery only clears the recovery gate and removes
+rebuildable caches; it does not restore a book. Reading progress is retained.
+If power fails while a new file is being written, the incomplete destination
+may need manual inspection before recovery can continue.
 
 ### `POST /mkdir`
 
@@ -523,11 +541,17 @@ OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK
 
 Notes:
 
-- `PUT` writes to a temporary `.davtmp` file first, then renames it into place.
-  Replacing a file removes the original before the rename, so an error or
-  interruption can leave it unavailable. Keep an independent backup before
-  replacing a file. A successful book upload clears its saved reading position
-  and EPUB link history for that path.
+- `PUT` uses the same staged upload, independent backup and recovery process
+  as an HTTP upload. It preserves reading position and EPUB link history while
+  invalidating rebuildable book data.
+- `COPY` uses the same replacement and recovery process. `MOVE` permits files
+  without associated reading state; it rejects moves of books with cached
+  state, bookmarks, clippings, protection sidecars, or a recent/continue-reading
+  reference until their state can be moved safely. An unreadable recent file,
+  or two empty files whose identities cannot be checked, can also prevent a
+  move. Directory moves are not supported by this handler. If the new file
+  is saved but removing the source fails, the server returns an error and keeps
+  both copies.
 - Protected paths are rejected.
 - `LOCK` and `UNLOCK` are accepted for client compatibility only. The server
   does not implement full WebDAV Class 2 locking semantics such as persistent

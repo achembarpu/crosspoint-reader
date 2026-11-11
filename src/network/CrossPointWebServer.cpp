@@ -44,6 +44,7 @@
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
+#include "TransferAdmission.h"
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
@@ -64,6 +65,7 @@
 #include "util/FirmwareIdentity.h"
 #include "util/PluginHttp.h"
 #include "util/PluginLocations.h"
+#include "util/StoragePathUtils.h"
 #include "util/TaskWatchdog.h"
 #include "util/UrlUtils.h"
 
@@ -128,7 +130,7 @@ constexpr uint16_t LOCAL_UDP_PORT = 8134;
 CrossPointWebServer* wsInstance = nullptr;
 
 // WebSocket upload state
-HalFile wsUploadFile;
+ProtectedFileReplacement wsReplacement;
 String wsUploadFileName;
 String wsUploadPath;
 size_t wsUploadSize = 0;
@@ -270,13 +272,18 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
     const Route* route = find(HTTP_POST, uri);
     return route && route->upload;
   }
-  bool handle(WebServer&, const HTTPMethod method, const String& uri) override {
+  bool handle(WebServer& server, const HTTPMethod method, const String& uri) override {
     const Route* route = find(method, uri);
     if (!route) return false;
+    if (transferadmission::needsRecovery() || transferadmission::isBusy()) {
+      server.send(503, "text/plain", "Transfer recovery required or upload in progress");
+      return true;
+    }
     route->handle(owner_);
     return true;
   }
   void upload(WebServer&, const String& uri, HTTPUpload&) override {
+    if (transferadmission::needsRecovery() || wsUploadInProgress) return;
     const Route* route = find(HTTP_POST, uri);
     if (route && route->upload) route->upload(owner_);
   }
@@ -513,16 +520,16 @@ bool CrossPointWebServer::dropUploadIfCancelled() const {
   return true;
 }
 
+static void cancelUpload(CrossPointWebServer::UploadState& state);
+
 void CrossPointWebServer::abortWsUpload(const char* tag) {
-  // Explicit close() required: file-scope global persists beyond function scope
-  wsUploadFile.close();
-  String filePath = wsUploadPath;
-  if (!filePath.endsWith("/")) filePath += "/";
-  filePath += wsUploadFileName;
-  if (Storage.remove(filePath.c_str())) {
-    LOG_DBG(tag, "Deleted incomplete upload: %s", filePath.c_str());
+  wsReplacement.abort();
+  const auto recovered = ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+  if (recovered == ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
+    transferadmission::setRecoveryRequired();
+    LOG_ERR(tag, "Upload recovery required");
   } else {
-    LOG_DBG(tag, "Failed to delete incomplete upload: %s", filePath.c_str());
+    transferadmission::end();
   }
   wsUploadInProgress = false;
   wsUploadClientNum = 255;
@@ -530,6 +537,11 @@ void CrossPointWebServer::abortWsUpload(const char* tag) {
 }
 
 void CrossPointWebServer::stop() {
+  if (upload.transaction || upload.admission) cancelUpload(upload);
+  if (transferadmission::needsRecovery()) {
+    ESP.restart();
+    return;
+  }
   if (!running || !server) {
     LOG_DBG("WEB", "stop() called but already stopped (running=%d, server=%p)", running, server.get());
     return;
@@ -541,8 +553,12 @@ void CrossPointWebServer::stop() {
   LOG_DBG("WEB", "[MEM] Free heap before stop: %d bytes", ESP.getFreeHeap());
 
   // Close any in-progress WebSocket upload and remove partial file
-  if (wsUploadInProgress && wsUploadFile) {
+  if (wsUploadInProgress) {
     abortWsUpload("WEB");
+    if (transferadmission::needsRecovery()) {
+      ESP.restart();
+      return;
+    }
   }
 
   // Stop WebSocket server
@@ -595,6 +611,10 @@ void CrossPointWebServer::handleClient() {
   }
 
   server->handleClient();
+  if (transferadmission::needsRecovery()) {
+    ESP.restart();
+    return;
+  }
   // WebServer otherwise keeps the last request's argument strings allocated
   // until another request arrives. They are no longer observable once its
   // handler returns, so release them now instead of retaining a JSON body.
@@ -603,6 +623,10 @@ void CrossPointWebServer::handleClient() {
   // Handle WebSocket events
   if (wsServer) {
     wsServer->loop();
+    if (transferadmission::needsRecovery()) {
+      ESP.restart();
+      return;
+    }
     closeIdleWsClients(*wsServer);
   }
 
@@ -965,22 +989,18 @@ static unsigned long totalWriteTime = 0;
 static size_t writeCount = 0;
 
 static bool flushUploadBuffer(CrossPointWebServer::UploadState& state) {
-  if (state.bufferPos > 0 && state.file) {
-    resetTaskWatchdogIfSubscribed();  // Reset watchdog before potentially slow SD write
-    const unsigned long writeStart = millis();
-    const size_t written = state.file.write(state.buffer.get(), state.bufferPos);
-    totalWriteTime += millis() - writeStart;
-    writeCount++;
-    resetTaskWatchdogIfSubscribed();  // Reset watchdog after SD write
-
-    if (written != state.bufferPos) {
-      LOG_DBG("WEB", "[UPLOAD] Buffer flush failed: expected %d, wrote %d", state.bufferPos, written);
-      state.bufferPos = 0;
-      return false;
-    }
-    state.bufferPos = 0;
-  }
-  return true;
+  if (state.bufferPos == 0) return true;
+  HalFile& file = state.replacement.stagedFile();
+  if (!file) return false;
+  resetTaskWatchdogIfSubscribed();
+  const unsigned long started = millis();
+  const size_t written = file.write(state.buffer.get(), state.bufferPos);
+  totalWriteTime += millis() - started;
+  writeCount++;
+  resetTaskWatchdogIfSubscribed();
+  const bool ok = written == state.bufferPos;
+  state.bufferPos = 0;
+  return ok;
 }
 
 static String uploadDestPath(const CrossPointWebServer::UploadState& state) {
@@ -990,208 +1010,138 @@ static String uploadDestPath(const CrossPointWebServer::UploadState& state) {
   return filePath;
 }
 
-// The path being written: the destination itself, or "<dest>.part" while overwriting.
-static String uploadWritePath(const CrossPointWebServer::UploadState& state) {
-  return state.staged ? uploadDestPath(state) + ".part" : uploadDestPath(state);
-}
-
-// Drop a partially written upload so a truncated book never lands in the library.
-// An overwritten file is untouched: only its staged copy is removed.
-static void removeUploadedFile(const CrossPointWebServer::UploadState& state) {
-  Storage.remove(uploadWritePath(state).c_str());
+static void cancelUpload(CrossPointWebServer::UploadState& state) {
+  if (state.transaction) {
+    state.replacement.abort();
+    state.transaction = false;
+    if (ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent) ==
+        ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
+      transferadmission::setRecoveryRequired();
+      state.admission = false;
+    }
+  }
+  if (state.admission) transferadmission::end();
+  state.admission = false;
+  state.buffer.reset();
+  state.bufferPos = 0;
 }
 
 void CrossPointWebServer::handleUpload(UploadState& state) const {
-  static size_t lastLoggedSize = 0;
-
-  // Reset watchdog at start of every upload callback - HTTP parsing can be slow
   resetTaskWatchdogIfSubscribed();
-
-  // Safety check: ensure server is still valid
-  if (!running || !server) {
-    LOG_DBG("WEB", "[UPLOAD] ERROR: handleUpload called but server not running!");
-    return;
-  }
-
+  if (!running || !server) return;
   const HTTPUpload& upload = server->upload();
-
   if (upload.status == UPLOAD_FILE_START) {
-    // Reset watchdog - this is the critical 1% crash point
-    resetTaskWatchdogIfSubscribed();
-
     state.fileName = upload.filename;
     state.size = 0;
     state.success = false;
     state.error = "";
-    state.staged = false;
-    uploadStartTime = millis();
-    lastLoggedSize = 0;
+    state.destinationExisted = false;
+    state.admission = false;
+    state.transaction = false;
     state.bufferPos = 0;
+    state.buffer.reset();
+    uploadStartTime = millis();
     totalWriteTime = 0;
     writeCount = 0;
-    state.buffer.reset();
-
     if (!FsHelpers::isSafePathComponent(state.fileName)) {
       state.error = "Invalid file name";
-      LOG_DBG("WEB", "[UPLOAD] Rejected unsafe filename: %s", state.fileName.c_str());
       return;
     }
-
-    // Get upload path from query parameter (defaults to root if not specified)
-    // Note: We use query parameter instead of form data because multipart form
-    // fields aren't available until after file upload completes
-    if (server->hasArg("path")) {
-      state.path = normalizeWebPath(server->arg("path"));
-    } else {
-      state.path = "/";
-    }
-
-    LOG_DBG("WEB", "[UPLOAD] START: %s to path: %s", state.fileName.c_str(), state.path.c_str());
-    LOG_DBG("WEB", "[UPLOAD] Free heap: %d bytes", ESP.getFreeHeap());
-
-    String filePath = state.path;
-    if (!filePath.endsWith("/")) filePath += "/";
-    filePath += state.fileName;
+    state.path = server->hasArg("path") ? normalizeWebPath(server->arg("path")) : "/";
+    const String filePath = uploadDestPath(state);
     if (protectedpaths::isSensitivePath(filePath.c_str())) {
       state.error = "Cannot write protected items";
       return;
     }
-
-    // Check if file already exists - SD operations can be slow
-    resetTaskWatchdogIfSubscribed();
-    if (Storage.exists(filePath.c_str())) {
+    if (!transferadmission::tryBegin(wsUploadInProgress)) {
+      state.error = "Another upload or recovery is in progress";
+      return;
+    }
+    state.admission = true;
+    HalFile existing = Storage.open(filePath.c_str());
+    if (existing) {
+      if (existing.isDirectory() || !existing.close()) {
+        state.error = "Cannot replace this path";
+        cancelUpload(state);
+        return;
+      }
       const String overwrite = server->arg("overwrite");
       if (overwrite != "1" && overwrite != "true") {
         state.error = "File already exists: " + state.fileName;
-        LOG_DBG("WEB", "[UPLOAD] Collision: %s", filePath.c_str());
+        cancelUpload(state);
         return;
       }
-      HalFile existing = Storage.open(filePath.c_str());
-      if (existing && existing.isDirectory()) {
-        state.error = "A folder with this name already exists: " + state.fileName;
-        LOG_DBG("WEB", "[UPLOAD] Folder collision: %s", filePath.c_str());
-        return;
-      }
-      existing.close();
-      state.staged = true;
+      state.destinationExisted = true;
+    } else if (!isPathDefinitelyAbsent(filePath.c_str())) {
+      state.error = "Cannot verify that the destination is available";
+      cancelUpload(state);
+      return;
     }
-
-    // The buffer spans upload callbacks; keep it off the task stack and release it at the end.
     state.buffer = makeUniqueNoThrow<uint8_t[]>(UploadState::UPLOAD_BUFFER_SIZE);
     if (!state.buffer) {
       state.error = tr(STR_MEMORY_ERROR);
-      LOG_ERR("WEB", "OOM: upload buffer");
+      cancelUpload(state);
       return;
     }
-
-    // Open file for writing - this can be slow due to FAT cluster allocation
-    resetTaskWatchdogIfSubscribed();
-    if (!Storage.openFileForWrite("WEB", uploadWritePath(state), state.file)) {
-      state.error = "Failed to create file on SD card";
-      LOG_DBG("WEB", "[UPLOAD] FAILED to create file: %s", uploadWritePath(state).c_str());
-      state.buffer.reset();
+    const auto result = state.replacement.begin(filePath.c_str(), state.destinationExisted, isPathDefinitelyAbsent);
+    if (result != ProtectedFileReplacement::BeginResult::Ready) {
+      state.error = "Cannot start upload; recovery may be required";
+      if (result == ProtectedFileReplacement::BeginResult::RecoveryRequired) {
+        transferadmission::setRecoveryRequired();
+        state.admission = false;
+      }
+      cancelUpload(state);
       return;
     }
-    resetTaskWatchdogIfSubscribed();
-
-    LOG_DBG("WEB", "[UPLOAD] File created successfully: %s", uploadWritePath(state).c_str());
+    state.transaction = true;
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (dropUploadIfCancelled()) return;
-    if (state.file && state.error.isEmpty()) {
-      // Buffer incoming data and flush when buffer is full
-      // This reduces SD card write operations and improves throughput
-      const uint8_t* data = upload.buf;
-      size_t remaining = upload.currentSize;
-
-      while (remaining > 0) {
-        const size_t space = UploadState::UPLOAD_BUFFER_SIZE - state.bufferPos;
-        const size_t toCopy = (remaining < space) ? remaining : space;
-
-        memcpy(state.buffer.get() + state.bufferPos, data, toCopy);
-        state.bufferPos += toCopy;
-        data += toCopy;
-        remaining -= toCopy;
-
-        // Flush buffer when full
-        if (state.bufferPos >= UploadState::UPLOAD_BUFFER_SIZE) {
-          if (!flushUploadBuffer(state)) {
-            state.error = "Failed to write to SD card - disk may be full";
-            state.file.close();
-            state.buffer.reset();
-            removeUploadedFile(state);
-            return;
-          }
-        }
-      }
-
-      state.size += upload.currentSize;
-
-      // Log progress every 100KB
-      if (state.size - lastLoggedSize >= 102400) {
-        const unsigned long elapsed = millis() - uploadStartTime;
-        const float kbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
-        LOG_DBG("WEB", "[UPLOAD] %d bytes (%.1f KB), %.1f KB/s, %d writes", state.size, state.size / 1024.0, kbps,
-                writeCount);
-        lastLoggedSize = state.size;
+    if (dropUploadIfCancelled() || !state.transaction || !state.error.isEmpty()) return;
+    const uint8_t* data = upload.buf;
+    size_t remaining = upload.currentSize;
+    while (remaining) {
+      const size_t space = UploadState::UPLOAD_BUFFER_SIZE - state.bufferPos;
+      const size_t count = remaining < space ? remaining : space;
+      memcpy(state.buffer.get() + state.bufferPos, data, count);
+      state.bufferPos += count;
+      data += count;
+      remaining -= count;
+      if (state.bufferPos == UploadState::UPLOAD_BUFFER_SIZE && !flushUploadBuffer(state)) {
+        state.error = "Failed to write to SD card";
+        cancelUpload(state);
+        return;
       }
     }
+    state.size += upload.currentSize;
   } else if (upload.status == UPLOAD_FILE_END) {
-    if (!server->client().connected()) return;
-    if (state.file) {
-      // Flush any remaining buffered data
-      if (!flushUploadBuffer(state)) {
-        state.error = "Failed to write final data to SD card";
-      }
-      // close() writes the final size: a failed close must not replace the original.
-      if (!state.file.close() && state.error.isEmpty()) state.error = "Failed to write final data to SD card";
-      bool keepStaged = false;
-      if (state.error.isEmpty() && state.staged) {
-        resetTaskWatchdogIfSubscribed();  // removing a large original walks its cluster chain
-        const String dest = uploadDestPath(state);
-        if (!Storage.replaceFile(uploadWritePath(state).c_str(), dest.c_str())) {
-          LOG_ERR("WEB", "[UPLOAD] Replace failed: %s", dest.c_str());
-          // replaceFile removes the original before the rename: if it is gone,
-          // the staged copy is the only one left, so keep it.
-          keepStaged = !Storage.exists(dest.c_str());
-          state.error = keepStaged ? "Replace failed; the new file is kept as " + state.fileName + ".part"
-                                   : "Failed to replace the existing file";
-          if (keepStaged) {
-            // The original is gone: drop its cache and Library entry.
-            clearBookCache(dest.c_str());
-            if (library::isLibraryBookFile(dest.c_str())) library::markLibraryIndexDirty();
-          }
-        }
-      }
-      if (!state.error.isEmpty() && !keepStaged) removeUploadedFile(state);
-
-      if (state.error.isEmpty()) {
-        state.success = true;
-        const unsigned long elapsed = millis() - uploadStartTime;
-        const float avgKbps = (elapsed > 0) ? (state.size / 1024.0) / (elapsed / 1000.0) : 0;
-        const float writePercent = (elapsed > 0) ? (totalWriteTime * 100.0 / elapsed) : 0;
-        LOG_DBG("WEB", "[UPLOAD] Complete: %s (%d bytes in %lu ms, avg %.1f KB/s)", state.fileName.c_str(), state.size,
-                elapsed, avgKbps);
-        LOG_DBG("WEB", "[UPLOAD] Diagnostics: %d writes, total write time: %lu ms (%.1f%%)", writeCount, totalWriteTime,
-                writePercent);
-
-        // Clear epub cache after uploading the file
-        String filePath = state.path;
-        if (!filePath.endsWith("/")) filePath += "/";
-        filePath += state.fileName;
-        clearBookCache(filePath.c_str());
-        if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
-      }
+    if (!state.transaction) return;
+    if (!server->client().connected() || state.size != upload.totalSize || !flushUploadBuffer(state)) {
+      state.error = "Failed to write final data to SD card";
+      cancelUpload(state);
+      return;
+    }
+    // Release the network buffer before the transaction allocates its copy buffer.
+    state.buffer.reset();
+    const auto result = state.replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+    state.transaction = false;
+    if (result == ProtectedFileReplacement::Result::NotInstalled) {
+      state.error = "Upload failed; storage may be full";
+      if (state.admission) transferadmission::end();
+      state.admission = false;
+    } else if (result != ProtectedFileReplacement::Result::Installed) {
+      state.error = "Upload failed; recovery required";
+      transferadmission::setRecoveryRequired();
+      state.admission = false;
+    } else {
+      state.success = true;
+      if (state.admission) transferadmission::end();
+      state.admission = false;
+      const String filePath = uploadDestPath(state);
+      if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
     }
     state.buffer.reset();
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    state.bufferPos = 0;  // Discard buffered data
-    state.buffer.reset();
-    if (state.file) {
-      state.file.close();
-      removeUploadedFile(state);
-    }
     state.error = "Upload aborted";
-    LOG_DBG("WEB", "Upload aborted");
+    cancelUpload(state);
   }
 }
 
@@ -3031,6 +2981,7 @@ void CrossPointWebServer::wsEventCallback(uint8_t num, WStype_t type, uint8_t* p
 //   3. Server sends TEXT "PROGRESS:<received>:<total>" after each chunk
 //   4. Server sends TEXT "DONE" or "ERROR:<message>" when complete
 void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+  if (transferadmission::needsRecovery()) return;
   if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsLastActivity[num] = type == WStype_DISCONNECTED ? 0 : millis();
   switch (type) {
     case WStype_DISCONNECTED:
@@ -3038,7 +2989,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
       // Only clean up if this is the client that owns the active upload.
       // A new client may have already started a fresh upload before this
       // DISCONNECTED event fires (race condition on quick cancel + retry).
-      if (num == wsUploadClientNum && wsUploadInProgress && wsUploadFile) {
+      if (num == wsUploadClientNum && wsUploadInProgress) {
         abortWsUpload("WS");
       }
       break;
@@ -3055,7 +3006,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
       if (msg.startsWith("START:")) {
         // Reject any START while an upload is already active to prevent
-        // leaking the open wsUploadFile handle (owning client re-START included)
+        // leaking an active WebSocket upload (owning client re-START included)
         if (wsUploadInProgress) {
           wsServer->sendTXT(num, "ERROR:Upload already in progress");
           break;
@@ -3098,35 +3049,42 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
             return;
           }
 
-          resetTaskWatchdogIfSubscribed();
-          if (Storage.exists(filePath.c_str())) {
-            LOG_DBG("WS", "Upload collision: %s", filePath.c_str());
-            wsServer->sendTXT(num, "ERROR:File already exists: " + wsUploadFileName);
+          if (!transferadmission::tryBegin(false)) {
+            wsServer->sendTXT(num, "ERROR:Upload or recovery in progress");
             return;
           }
-
-          LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), wsUploadSize,
-                  filePath.c_str());
-
-          // Open file for writing
-          resetTaskWatchdogIfSubscribed();
-          if (!Storage.openFileForWrite("WS", filePath, wsUploadFile)) {
-            wsServer->sendTXT(num, "ERROR:Failed to create file");
+          if (!isPathDefinitelyAbsent(filePath.c_str())) {
+            transferadmission::end();
+            wsServer->sendTXT(num, "ERROR:Cannot verify destination is available");
+            return;
+          }
+          const auto result = wsReplacement.begin(filePath.c_str(), false, isPathDefinitelyAbsent);
+          if (result != ProtectedFileReplacement::BeginResult::Ready) {
+            if (result == ProtectedFileReplacement::BeginResult::RecoveryRequired)
+              transferadmission::setRecoveryRequired();
+            else
+              transferadmission::end();
+            wsServer->sendTXT(num, "ERROR:Cannot start upload; recovery may be required");
+            return;
+          }
+          if (wsUploadSize == 0) {
             wsUploadInProgress = false;
             wsUploadClientNum = 255;
-            return;
-          }
-          resetTaskWatchdogIfSubscribed();
-
-          // Zero-byte upload: complete immediately without waiting for BIN frames
-          if (wsUploadSize == 0) {
-            // Explicit close() required: file-scope global persists beyond function scope
-            wsUploadFile.close();
+            const auto outcome = wsReplacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+            if (outcome == ProtectedFileReplacement::Result::NotInstalled) {
+              transferadmission::end();
+              wsServer->sendTXT(num, "ERROR:Upload failed; storage may be full");
+              return;
+            }
+            if (outcome != ProtectedFileReplacement::Result::Installed) {
+              transferadmission::setRecoveryRequired();
+              wsServer->sendTXT(num, "ERROR:Upload failed; recovery required");
+              return;
+            }
+            transferadmission::end();
             wsLastCompleteName = wsUploadFileName;
             wsLastCompleteSize = 0;
             wsLastCompleteAt = millis();
-            LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
-            clearBookCache(filePath.c_str());
             if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
             wsServer->sendTXT(num, "DONE");
             wsLastProgressSent = 0;
@@ -3144,7 +3102,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
     }
 
     case WStype_BIN: {
-      if (!wsUploadInProgress || !wsUploadFile || num != wsUploadClientNum) {
+      if (!wsUploadInProgress || !wsReplacement.stagedFile() || num != wsUploadClientNum) {
         wsServer->sendTXT(num, "ERROR:No upload in progress");
         return;
       }
@@ -3157,7 +3115,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
         return;
       }
       resetTaskWatchdogIfSubscribed();
-      size_t written = wsUploadFile.write(payload, length);
+      size_t written = wsReplacement.stagedFile().write(payload, length);
       resetTaskWatchdogIfSubscribed();
 
       if (written != length) {
@@ -3177,10 +3135,20 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
       // Check if upload complete
       if (wsUploadReceived >= wsUploadSize) {
-        // Explicit close() required: file-scope global persists beyond function scope
-        wsUploadFile.close();
+        const auto result = wsReplacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
         wsUploadInProgress = false;
         wsUploadClientNum = 255;
+        if (result == ProtectedFileReplacement::Result::NotInstalled) {
+          transferadmission::end();
+          wsServer->sendTXT(num, "ERROR:Upload failed; storage may be full");
+          return;
+        }
+        if (result != ProtectedFileReplacement::Result::Installed) {
+          transferadmission::setRecoveryRequired();
+          wsServer->sendTXT(num, "ERROR:Upload failed; recovery required");
+          return;
+        }
+        transferadmission::end();
 
         wsLastCompleteName = wsUploadFileName;
         wsLastCompleteSize = wsUploadSize;
@@ -3196,7 +3164,6 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
         String filePath = wsUploadPath;
         if (!filePath.endsWith("/")) filePath += "/";
         filePath += wsUploadFileName;
-        clearBookCache(filePath.c_str());
         if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
 
         wsServer->sendTXT(num, "DONE");

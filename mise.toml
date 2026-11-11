@@ -27,6 +27,21 @@ description = "Run isolated headless Picco reading and settings checks"
 depends = ["build-sim"]
 run = "python3 tools/picco/smoke.py"
 
+[tasks.test-transfer-recovery]
+description = "Check the simulator blocks reading on an uncertain replacement"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_transfer_recovery_gate.py"
+
+[tasks.test-transfer-e2e]
+description = "Exercise uploads and reading progress in the Picco simulator"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_transfer_e2e.py"
+
+[tasks.test-font-flow]
+description = "Exercise Wi-Fi and font catalog recovery in the Picco simulator"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_font_flow.py --require-hint"
+
 [tasks.test-guide-cover]
 description = "Check EPUB guide-cover selection in the Picco simulator"
 depends = ["build-sim"]
