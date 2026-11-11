@@ -18,11 +18,12 @@ FIXTURE = ROOT / "test/epubs/test_reader_menu_progress.epub"
 ARTIFACTS = ROOT / ".cache/picco-tests"
 
 
-def run_scenario(root: Path, name: str, steps: list[str], checks: list[str], shots: list[str]) -> None:
+def run_scenario(root: Path, name: str, steps: list[str], checks: list[str], shots: list[str],
+                 fixture: Path = FIXTURE) -> None:
     output = root / name
     sd = output / "sd"
     (sd / "books").mkdir(parents=True)
-    shutil.copyfile(FIXTURE, sd / "books/sample.epub")
+    shutil.copyfile(fixture, sd / "books/sample.epub")
     routes = output / "routes.json"
     routes.write_text(json.dumps({"unmatched": "fail", "routes": []}))
 
