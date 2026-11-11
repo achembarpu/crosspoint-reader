@@ -7,6 +7,7 @@
 #include "FontCacheManager.h"
 #include "FontDecompressor.h"
 #include "SdCardFont.h"
+#include "Utf8.h"
 
 namespace {
 
@@ -134,6 +135,29 @@ TEST(FontCacheManagerTest, PrewarmScanDoesNotAllocateHeapMemory) {
   countHeapAllocations = false;
 
   EXPECT_EQ(0U, heapAllocationCount);
+}
+
+TEST(FontCacheManagerTest, ScanKeepsFirstUniqueGlyphsAtCapacityInCodepointOrder) {
+  SdCardFont font;
+  const std::map<int, EpdFontFamily> noBuiltinFonts;
+  const std::map<int, SdCardFont*> sdFonts{{7, &font}};
+  FontCacheManager manager(noBuiltinFonts, sdFonts, kNoTtfFonts);
+  std::string text;
+  for (int i = 599; i >= 0; --i) {
+    char encoded[4];
+    const char* end = utf8AppendCodepoint(encoded, 0x4e00 + i);
+    text.append(encoded, static_cast<size_t>(end - encoded));
+  }
+  auto scope = manager.createPrewarmScope();
+  manager.recordText(text.c_str(), 7, EpdFontFamily::REGULAR);
+  manager.recordText(text.c_str(), 7, EpdFontFamily::REGULAR);
+  scope.endScanAndPrewarm();
+
+  ASSERT_EQ(1, font.prewarmCallCount);
+  EXPECT_EQ(512U * 3, font.prewarmCalls[0].textLength);
+  char first[4] = {};
+  utf8AppendCodepoint(first, 0x4e00 + 88);
+  EXPECT_EQ(0, std::memcmp(first, font.prewarmCalls[0].text, 3));
 }
 
 TEST(FontCacheManagerTest, IncrementalPrewarmRequestsAccumulation) {

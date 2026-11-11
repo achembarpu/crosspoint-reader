@@ -84,6 +84,7 @@ class FontCacheManager {
 
   uint8_t resolveScanStyle(int fontId, EpdFontFamily::Style style) const;
   int scanFontIds_[MAX_SCAN_FONTS] = {};
+  // The active prefix stays sorted during scanning and is then reused as UTF-8 scratch.
   uint32_t scanCodepoints_[MAX_SCAN_CODEPOINTS + 1] = {};
   uint16_t scanGroupCounts_[SCAN_GROUP_COUNT] = {};
   uint16_t scanCodepointCount_ = 0;

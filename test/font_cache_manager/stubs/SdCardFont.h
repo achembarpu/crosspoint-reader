@@ -2,11 +2,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 class SdCardFont {
  public:
   struct PrewarmCall {
     char text[32] = {};
+    size_t textLength = 0;
     uint8_t styleMask = 0;
     bool accumulate = true;
   };
@@ -16,6 +18,7 @@ class SdCardFont {
   int prewarm(const char* text, uint8_t styleMask, bool, bool, bool accumulate) {
     auto& call = prewarmCalls[prewarmCallCount++];
     std::snprintf(call.text, sizeof(call.text), "%s", text);
+    call.textLength = std::strlen(text);
     call.styleMask = styleMask;
     call.accumulate = accumulate;
     return 0;
