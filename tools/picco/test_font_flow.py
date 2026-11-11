@@ -58,7 +58,7 @@ def port_number():
     return port if port < 65535 else 49152
 
 
-def run(root, artifacts, name, initial_routes, steps, trigger=None):
+def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=None):
     output = artifacts / name
     sd = output / 'sd'
     (sd / '.crosspoint').mkdir(parents=True)
@@ -80,6 +80,8 @@ def run(root, artifacts, name, initial_routes, steps, trigger=None):
         CROSSPOINT_SIM_WAIT_TIMEOUT_MS='15000',
         CROSSPOINT_SIM_INPUT_SCRIPT=';'.join(STEPS + steps),
     )
+    if extra_env:
+        environment.update(extra_env)
     with log.open('wb') as output_file:
         process = subprocess.Popen([str(root / '.pio/build/simulator_picco/program')], cwd=root,
                                    env=environment, stdout=output_file, stderr=subprocess.STDOUT)
@@ -121,6 +123,15 @@ def main():
     artifacts = Path(tempfile.mkdtemp(prefix='picco-font-flow-'))
     print(f'Artifacts: {artifacts}', flush=True)
     try:
+        recovered_wifi = run(root, artifacts, 'wifi-retry', OK_ROUTES,
+                             ['0:WAIT:SCREEN:.*Test Font', '400:QUIT'],
+                             extra_env={'CROSSPOINT_SIM_WIFI_CONNECT': 'fail-once'})
+        if recovered_wifi.count('Attempting saved network: Simulator WiFi (fake)') != 2:
+            raise RuntimeError('wifi-retry: expected one initial attempt and one retry after scanning')
+        if 'Saved network failed: Simulator WiFi (fake)' not in recovered_wifi:
+            raise RuntimeError('wifi-retry: first saved-network attempt did not fail')
+        print('PASS: saved network retries after a failed connection and opens fonts')
+
         transient = run(root, artifacts, 'transient', {'unmatched': 'fail', 'routes': []},
                         ['0:WAIT:SCREEN:.*Test Font', '400:QUIT'], b'No HTTP route for GET')
         if transient.count('No HTTP route for GET') != 1 or 'Retrying font list after connection failure' not in transient:
@@ -132,12 +143,12 @@ def main():
         manual = run(root, artifacts, 'manual', FAIL_ROUTES,
                      ['0:WAIT:SCREEN:.*Failed to fetch font list', '1200:TAP:240,450',
                       '0:WAIT:SCREEN:.*Test Font', '400:QUIT'],
-                     b'Font installation failed | Failed to fetch font list')
+                     b'Error: | Failed to fetch font list')
         if 'Retrying font list after connection failure' in manual:
             raise RuntimeError('manual: 503 should not automatically retry')
         if manual.count('[HTTP] Downloading:') != 2 or not re.search(r'SCREEN:.*Font Browser.*Test Font', manual):
             raise RuntimeError('manual: tapping error did not reload the catalog')
-        if args.require_hint and not re.search(r'SCREEN:.*Font installation failed.*Tap to retry', manual):
+        if args.require_hint and not re.search(r'SCREEN:.*Error:.*Tap to retry', manual):
             raise RuntimeError('manual: touch retry hint was not displayed')
         print('PASS: tapping error retries a 503 and shows font')
 
@@ -147,7 +158,7 @@ def main():
         readers = re.findall(r'SCREEN:.*Reader.*Manage Fonts', back)
         if len(readers) < 2:
             raise RuntimeError('back: did not return to Reader settings')
-        if args.require_hint and not re.search(r'SCREEN:.*Font installation failed.*Tap to retry', back):
+        if args.require_hint and not re.search(r'SCREEN:.*Error:.*Tap to retry', back):
             raise RuntimeError('back: touch retry hint was not displayed')
         print('PASS: Back after font-list failure returns to Reader settings')
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
