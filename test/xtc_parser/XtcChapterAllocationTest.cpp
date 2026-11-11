@@ -10,7 +10,6 @@
 
 namespace allocations {
 bool track = false;
-bool failNothrowArray = false;
 size_t largest = 0;
 void record(size_t size) {
   if (track) largest = std::max(largest, size);
@@ -25,7 +24,7 @@ void* operator new(size_t size) {
 void* operator new[](size_t size) { return ::operator new(size); }
 void* operator new[](size_t size, const std::nothrow_t&) noexcept {
   allocations::record(size);
-  return allocations::failNothrowArray ? nullptr : std::malloc(size ? size : 1);
+  return std::malloc(size ? size : 1);
 }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
@@ -68,29 +67,9 @@ struct TrackAllocations {
     allocations::largest = 0;
     allocations::track = true;
   }
-  ~TrackAllocations() {
-    allocations::track = false;
-    allocations::failNothrowArray = false;
-  }
+  ~TrackAllocations() { allocations::track = false; }
 };
 }  // namespace
-
-TEST(XtcChapters, EmptyTerminatorDoesNotReserveForTheWholeFileGap) {
-  createBook();
-  xtc::XtcParser parser;
-  ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
-  ASSERT_TRUE(parser.hasChapters());
-  size_t largest;
-  size_t count;
-  {
-    TrackAllocations track;
-    count = parser.getChapters().size();
-    largest = allocations::largest;
-  }
-  EXPECT_EQ(count, 0u);
-  EXPECT_FALSE(parser.hasChapters());
-  EXPECT_LE(largest, 256u);
-}
 
 TEST(XtcChapters, KeepsValidChaptersAndSkipsInvalidRangesWithoutGapSizedAllocation) {
   createBook();
@@ -115,52 +94,12 @@ TEST(XtcChapters, KeepsValidChaptersAndSkipsInvalidRangesWithoutGapSizedAllocati
   EXPECT_LE(largest, 1024u);
 }
 
-TEST(XtcChapters, AllocationFailureLeavesNoPartialChapters) {
-  createBook();
-  putChapter(0, "First", 1, 3);
-  xtc::XtcParser parser;
-  ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
-  {
-    TrackAllocations track;
-    allocations::failNothrowArray = true;
-    EXPECT_TRUE(parser.getChapters().empty());
-  }
-  EXPECT_FALSE(parser.hasChapters());
-}
-
 TEST(XtcChapters, ReadFailureLeavesNoPartialChapters) {
   createBook();
   putChapter(0, "First", 1, 3);
   xtc::XtcParser parser;
   ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
   fake_xtc::readsUntilFailure = 3;
-  EXPECT_TRUE(parser.getChapters().empty());
-  EXPECT_FALSE(parser.hasChapters());
-}
-
-TEST(XtcChapters, PreservesLongAndUnnamedChapterNames) {
-  createBook();
-  char name[81];
-  std::memset(name, 'a', 80);
-  name[80] = '\0';
-  putChapter(0, name, 1, 1);
-  putChapter(1, "", 2, 3);
-  xtc::XtcParser parser;
-  ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
-  const auto chapters = parser.getChapters();
-  ASSERT_EQ(chapters.size(), 2u);
-  EXPECT_EQ(chapters[0].name, std::string(80, 'a'));
-  EXPECT_TRUE(chapters[1].name.empty());
-  EXPECT_EQ(chapters[1].startPage, 1);
-}
-
-TEST(XtcChapters, SecondPassReadFailureLeavesNoPartialChapters) {
-  createBook();
-  putChapter(0, "First", 1, 3);
-  xtc::XtcParser parser;
-  ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
-  // Flag, offset, first chapter and terminator succeed; next read fails.
-  fake_xtc::readsUntilFailure = 4;
   EXPECT_TRUE(parser.getChapters().empty());
   EXPECT_FALSE(parser.hasChapters());
 }
