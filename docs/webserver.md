@@ -35,7 +35,7 @@ networks or in hotspot mode when you control who is connected.
 2. If you have saved Wi-Fi credentials, CrossPoint first tries the last
    connected network, then other visible saved networks in signal-strength
    order. Press **Back** to cancel or **Confirm** to stop auto-connect and show
-   the network list.
+   the network list. On touch devices, tap the screen to show the list.
 3. If the network list is shown, pick a 2.4 GHz Wi-Fi network from the scan
    results.
 4. Enter the password if prompted.
