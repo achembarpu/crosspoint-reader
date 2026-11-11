@@ -416,8 +416,8 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   WiFi.mode(WIFI_STA);
   WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
-  const unsigned long joinDeadline = millis() + 10000;
-  while (WiFi.status() != WL_CONNECTED && millis() < joinDeadline) {
+  const uint32_t joinStarted = millis();
+  while (WiFi.status() != WL_CONNECTED && static_cast<uint32_t>(millis() - joinStarted) < 10000u) {
     delay(100);
   }
   if (WiFi.status() == WL_CONNECTED) {
