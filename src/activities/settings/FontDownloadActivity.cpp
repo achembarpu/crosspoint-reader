@@ -27,6 +27,25 @@
 
 namespace fui = freeink::ui;
 
+namespace {
+HttpDownloader::DownloadError downloadFontManifest(const char* path) {
+  const uint32_t started = millis();
+  auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
+  // The first DNS, TCP or TLS attempt can fail just after joining Wi-Fi.
+  // Retry only a failure with no HTTP response, not server or storage errors.
+  if (result == HttpDownloader::HTTP_ERROR && HttpDownloader::lastStatus() == 0 &&
+      static_cast<uint32_t>(millis() - started) <= 2000 && WiFi.status() == WL_CONNECTED) {
+    delay(500);
+    if (WiFi.status() == WL_CONNECTED && ESP.getFreeHeap() >= HttpDownloader::MIN_TLS_FREE_HEAP &&
+        ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC) {
+      LOG_DBG("FONT", "Retrying font list after connection failure");
+      result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
+    }
+  }
+  return result;
+}
+}  // namespace
+
 FontDownloadActivity::FontDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("FontDownload", renderer, mappedInput), fontInstaller_(sdFontSystem.registry()) {}
 
@@ -108,6 +127,7 @@ void FontDownloadActivity::onWifiSelectionComplete(const bool success) {
     clearManifest();
     {
       RenderLock lock(*this);
+      manifestLoadFailed_ = true;
       state_ = ERROR;
     }
     return;
@@ -117,6 +137,7 @@ void FontDownloadActivity::onWifiSelectionComplete(const bool success) {
 
   {
     RenderLock lock(*this);
+    manifestLoadFailed_ = false;
     rowsDirty_ = true;  // families_ just loaded
     if (hasGroupScreen()) {
       groupNav_.reset();
@@ -185,7 +206,7 @@ bool FontDownloadActivity::fetchAndParseManifest() {
   // No downgradeRedirectsToHttp here, unlike the font transfers below: this
   // response carries the crc32 values that are the only integrity anchor for
   // those plain-HTTP downloads.
-  auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, MANIFEST_TMP, nullptr);
+  auto result = downloadFontManifest(MANIFEST_TMP);
   if (result != HttpDownloader::OK) {
     LOG_ERR("FONT", "Failed to fetch manifest from %s", FONT_MANIFEST_URL);
     errorMessage_ = "Failed to fetch font list";
@@ -592,6 +613,7 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
 void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
   {
     RenderLock lock(*this);
+    manifestLoadFailed_ = false;
     state_ = DOWNLOADING;
     downloadingFamilyIndex_ = static_cast<int>(&family - families_.data());
     fileProgress_ = 0;
@@ -934,6 +956,10 @@ bool FontDownloadActivity::handleCustomInput() {
     }
   } else if (state_ == ERROR) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      if (manifestLoadFailed_) {
+        finish();
+        return true;
+      }
       {
         RenderLock lock(*this);
         state_ = FAMILY_LIST;
@@ -944,6 +970,12 @@ bool FontDownloadActivity::handleCustomInput() {
       int x = 0;
       int y = 0;
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
+        if (manifestLoadFailed_ && WiFi.status() != WL_CONNECTED) {
+          startActivityForResult(
+              std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
+              [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
+          return true;
+        }
         if (downloadingFamilyIndex_ >= 0 && downloadingFamilyIndex_ < static_cast<int>(families_.size())) {
           downloadFamily(families_[downloadingFamilyIndex_]);
           requestUpdateAndWait();
