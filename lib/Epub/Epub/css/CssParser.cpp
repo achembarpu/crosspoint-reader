@@ -700,8 +700,21 @@ CssParser::PoolResult CssParser::internStyle(const CssStyle& style, uint16_t& in
   uint8_t wire[STYLE_WIRE_BYTES];
   encodeStyleWire(style, wire);
   for (uint16_t i = 0; i < styleCount_; ++i) {
+    const CssStyle& candidate = stylePool_[i];
+    // Reject differing length fields before serializing the entire candidate.
+    // Compare float representations to preserve the cache wire equality contract.
+    bool lengthsEqual = true;
+    for (const auto field : STYLE_LENGTH_FIELDS) {
+      const CssLength& a = style.*field;
+      const CssLength& b = candidate.*field;
+      if (a.unit != b.unit || memcmp(&a.value, &b.value, sizeof(a.value)) != 0) {
+        lengthsEqual = false;
+        break;
+      }
+    }
+    if (!lengthsEqual) continue;
     uint8_t existingWire[STYLE_WIRE_BYTES];
-    encodeStyleWire(stylePool_[i], existingWire);
+    encodeStyleWire(candidate, existingWire);
     if (memcmp(existingWire, wire, STYLE_WIRE_BYTES) == 0) {
       indexOut = i;
       return PoolResult::Ready;
