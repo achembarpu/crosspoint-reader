@@ -27,6 +27,16 @@ description = "Run isolated headless Picco reading and settings checks"
 depends = ["build-sim"]
 run = "python3 tools/picco/smoke.py"
 
+[tasks.test-picco-drivers]
+description = "Run Picco simulator profile and SDK hardware-model tests"
+run = [
+  "sh ../crosspoint-simulator/tests/run-picco.sh",
+  "sh freeink-sdk/libs/hardware/InputManager/test/host/run_picco_touch.sh",
+  "sh freeink-sdk/libs/hardware/FrontlightManager/test/host/run.sh",
+  "sh freeink-sdk/libs/hardware/BatteryMonitor/test/host/run.sh",
+  "python3 freeink-sdk/libs/display/FreeInkDisplay/test/host/run_picco.py",
+]
+
 [tasks.test-host]
 description = "Build and run the upstream host tests"
 run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
