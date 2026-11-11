@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-build_dir="${TMPDIR:-/tmp}/crosspoint-font-manifest-tests"
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/crosspoint-font-manifest.XXXXXX")
+trap 'rm -rf "$build_dir"' EXIT
 json_dir="${ARDUINOJSON_DIR:-.pio/libdeps/picco/ArduinoJson/src}"
-mkdir -p "$build_dir"
 c++ -std=c++20 -Wall -Wextra -Werror -fno-exceptions \
   -I"$json_dir" -Ilib/FontManifest -Ilib/Memory \
   -Ifreeink-sdk/libs/network/JsonSax/include \
