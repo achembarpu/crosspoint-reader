@@ -114,6 +114,15 @@ TEST_F(FontDecompressorTest, ExtractsAndFindsContiguousGroupGlyphsAndLigature) {
   EXPECT_EQ(decompressor.getStats().cacheMisses, 1u);
 }
 
+TEST_F(FontDecompressorTest, ExtractsInterleavedGroupOffsets) {
+  Fixture fixture(true);
+  FontDecompressor decompressor;
+  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "JIHGFEDCBA"), 0);
+  EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 10u * 8u);
+  for (size_t i = 0; i < 10; ++i) fixture.expectGlyph(decompressor, i);
+  EXPECT_EQ(decompressor.getStats().cacheHits, 10u);
+}
+
 TEST_F(FontDecompressorTest, FallsBackForGroupThatCouldNotBePrewarmed) {
   Fixture fixture(true);
   FontDecompressor decompressor;
