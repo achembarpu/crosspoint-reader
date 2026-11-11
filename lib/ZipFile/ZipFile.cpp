@@ -254,6 +254,20 @@ bool ZipFile::loadZipDetails() {
     return false;  // Minimum EOCD size is 22 bytes
   }
 
+  // An archive without a comment has its EOCD in the final 22 bytes.
+  uint8_t footer[22];
+  if (!file.seek(fileSize - sizeof(footer)) || file.read(footer, sizeof(footer)) != static_cast<int>(sizeof(footer))) {
+    LOG_ERR("ZIP", "Failed to read zip footer");
+    return false;
+  }
+  constexpr uint32_t signature = 0x06054b50;
+  if (readLe32(footer) == signature) {
+    zipDetails.totalEntries = readLe16(footer + 10);
+    zipDetails.centralDirOffset = readLe32(footer + 16);
+    zipDetails.isSet = true;
+    return true;
+  }
+
   // We scan the last 1KB (or the whole file if smaller) for the EOCD signature
   // 0x06054b50 is stored as 0x50, 0x4b, 0x05, 0x06 in little-endian
   const int scanRange = fileSize > 1024 ? 1024 : fileSize;
@@ -263,14 +277,16 @@ bool ZipFile::loadZipDetails() {
     return false;
   }
 
-  file.seek(fileSize - scanRange);
-  file.read(buffer, scanRange);
+  if (!file.seek(fileSize - scanRange) || file.read(buffer, scanRange) != scanRange) {
+    LOG_ERR("ZIP", "Failed to read EOCD scan buffer");
+    free(buffer);
+    return false;
+  }
 
   // Scan backwards for the signature
   int foundOffset = -1;
   for (int i = scanRange - 22; i >= 0; i--) {
-    constexpr uint32_t signature = 0x06054b50;
-    if (*reinterpret_cast<uint32_t*>(&buffer[i]) == signature) {
+    if (readLe32(&buffer[i]) == signature) {
       foundOffset = i;
       break;
     }
@@ -286,8 +302,8 @@ bool ZipFile::loadZipDetails() {
   // Relative positions within EOCD:
   // Offset 10: Total number of entries (2 bytes)
   // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
-  zipDetails.totalEntries = *reinterpret_cast<uint16_t*>(&buffer[foundOffset + 10]);
-  zipDetails.centralDirOffset = *reinterpret_cast<uint32_t*>(&buffer[foundOffset + 16]);
+  zipDetails.totalEntries = readLe16(&buffer[foundOffset + 10]);
+  zipDetails.centralDirOffset = readLe32(&buffer[foundOffset + 16]);
   zipDetails.isSet = true;
 
   free(buffer);

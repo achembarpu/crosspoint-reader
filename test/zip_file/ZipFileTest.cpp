@@ -140,11 +140,14 @@ class ZipFileTest : public ::testing::Test {
   // ZipFile keeps a reference to its path, so the fixture owns the string.
   const std::string path = "/books/sample.epub";
 
-  void install(ZipBuilder& builder) {
+  void install(ZipBuilder& builder, const std::string& archiveComment = "") {
     std::vector<uint8_t> bytes = builder.build();
     centralDirOffset = builder.centralDirOffset;
     // the end-of-central-directory record is the last 22 bytes
     endOfDirectoryOffset = static_cast<uint32_t>(bytes.size()) - 22;
+    bytes[bytes.size() - 2] = static_cast<uint8_t>(archiveComment.size());
+    bytes[bytes.size() - 1] = static_cast<uint8_t>(archiveComment.size() >> 8);
+    bytes.insert(bytes.end(), archiveComment.begin(), archiveComment.end());
     Storage.setFile(path, std::move(bytes));
   }
 
@@ -330,6 +333,74 @@ TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
   Storage.setFile(path, std::vector<uint8_t>(8, 'P'));
   ZipFile tiny(path);
   EXPECT_FALSE(tiny.getInflatedFileSize("anything", &size));
+}
+
+TEST_F(ZipFileTest, ReadsNoCommentFooterWithoutScanningArchiveTail) {
+  ZipBuilder builder;
+  builder.addStored("content", std::string(2048, 'a'));
+  install(builder);
+  ZipFile zip(path);
+  EXPECT_EQ(sizeOf(zip, "content"), 2048u);
+  ASSERT_FALSE(HalFile::readOffsets.empty());
+  EXPECT_EQ(HalFile::readOffsets.front(), endOfDirectoryOffset);
+}
+
+TEST_F(ZipFileTest, SupportsArchiveCommentsWithinExistingScanLimit) {
+  for (size_t length : {1u, 21u, 22u, 1002u}) {
+    ZipBuilder builder;
+    builder.addStored("content", std::string(2048, 'a'));
+    install(builder, std::string(length, 'c'));
+    ZipFile zip(path);
+    EXPECT_EQ(sizeOf(zip, "content"), 2048u) << length;
+  }
+  ZipBuilder builder;
+  builder.addStored("content", std::string(2048, 'a'));
+  install(builder, std::string(1003, 'c'));
+  ZipFile tooLong(path);
+  size_t size = 0;
+  EXPECT_FALSE(tooLong.getInflatedFileSize("content", &size));
+}
+
+TEST_F(ZipFileTest, PreservesBackwardsFirstSignatureSelectionInComments) {
+  ZipBuilder builder;
+  builder.addStored("content", std::string(2048, 'a'));
+  std::string comment(22, '\0');
+  comment.replace(0, 4, "PK\x05\x06", 4);
+  install(builder, comment);
+  ZipFile zip(path);
+  size_t size = 0;
+  // The legacy scan finds this later signature before the actual footer.
+  EXPECT_FALSE(zip.getInflatedFileSize("content", &size));
+}
+
+TEST_F(ZipFileTest, RejectsShortFooterReadsAndFailedSeeks) {
+  ZipBuilder builder;
+  builder.addStored("content", std::string(2048, 'a'));
+  install(builder);
+  HalFile::shortReadCall = 1;
+  ZipFile shortFooter(path);
+  size_t size = 0;
+  EXPECT_FALSE(shortFooter.getInflatedFileSize("content", &size));
+
+  install(builder);
+  HalFile::failSeekCall = 1;
+  ZipFile badSeek(path);
+  EXPECT_FALSE(badSeek.getInflatedFileSize("content", &size));
+
+  install(builder);
+  HalFile::failReadCall = 1;
+  ZipFile failedFooterRead(path);
+  EXPECT_FALSE(failedFooterRead.getInflatedFileSize("content", &size));
+
+  install(builder, "comment");
+  HalFile::shortReadCall = 2;
+  ZipFile shortFallback(path);
+  EXPECT_FALSE(shortFallback.getInflatedFileSize("content", &size));
+
+  install(builder, "comment");
+  HalFile::failSeekCall = 2;
+  ZipFile badFallbackSeek(path);
+  EXPECT_FALSE(badFallbackSeek.getInflatedFileSize("content", &size));
 }
 
 }  // namespace
