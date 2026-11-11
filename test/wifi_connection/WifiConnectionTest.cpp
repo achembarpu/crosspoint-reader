@@ -21,3 +21,10 @@ TEST(WifiConnection, ReportsAuthenticationFailureAndTimeout) {
 TEST(WifiConnection, AcceptsSuccessAtOrAfterTheDeadline) {
   EXPECT_EQ(wifiConnectionOutcome(WL_CONNECTED, 7001, 7000), WifiConnectionOutcome::Connected);
 }
+
+TEST(WifiConnection, SavedNetworkHasTimeToFinishAllChannelScan) {
+  EXPECT_EQ(wifiConnectionOutcome(WL_DISCONNECTED, 9000, WIFI_CONNECTION_TIMEOUT_MS), WifiConnectionOutcome::Pending);
+  EXPECT_EQ(wifiConnectionOutcome(WL_CONNECTED, 12000, WIFI_CONNECTION_TIMEOUT_MS), WifiConnectionOutcome::Connected);
+  EXPECT_EQ(wifiConnectionOutcome(WL_DISCONNECTED, WIFI_CONNECTION_TIMEOUT_MS + 1, WIFI_CONNECTION_TIMEOUT_MS),
+            WifiConnectionOutcome::TimedOut);
+}
