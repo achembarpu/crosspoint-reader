@@ -22,7 +22,7 @@ def run_scenario(root: Path, name: str, steps: list[str], checks: list[str], sho
                  fixture: Path = FIXTURE) -> None:
     output = root / name
     sd = output / "sd"
-    (sd / "books").mkdir(parents=True)
+    (sd / "books").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(fixture, sd / "books/sample.epub")
     routes = output / "routes.json"
     routes.write_text(json.dumps({"unmatched": "fail", "routes": []}))
