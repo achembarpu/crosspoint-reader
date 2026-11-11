@@ -119,10 +119,9 @@ bool Xtc::hasChapters() const {
   return parser->hasChapters();
 }
 
-const std::vector<xtc::ChapterInfo>& Xtc::getChapters() {
-  static const std::vector<xtc::ChapterInfo> kEmpty;
+std::span<const xtc::ChapterInfo> Xtc::getChapters() {
   if (!loaded || !parser) {
-    return kEmpty;
+    return {};
   }
   return parser->getChapters();
 }
