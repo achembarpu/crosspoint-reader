@@ -41,6 +41,7 @@ class FontDecompressor {
   };
   void logStats(const char* label = "FDC");
   void resetStats();
+  const Stats& getStats() const { return stats; }
 
  private:
   Stats stats;
@@ -49,10 +50,11 @@ class FontDecompressor {
   // Page buffer slots: each style gets its own flat glyph buffer with sorted lookup.
   // Up to MAX_PAGE_SLOTS font/style pairs can be prewarmed simultaneously.
   struct PageGlyphEntry {
-    uint32_t glyphIndex;
-    uint32_t bufferOffset;
-    uint32_t alignedOffset;  // byte-aligned offset within its decompressed group (set during prewarm pre-scan)
+    uint32_t glyphIndex : 31;  // findGlyphIndex returns a nonnegative int32_t
+    uint32_t extracted : 1;
+    uint32_t offset;  // Aligned group offset during construction, then packed page offset.
   };
+  static_assert(sizeof(PageGlyphEntry) == 8);
   struct PageSlot {
     uint8_t* buffer = nullptr;
     const EpdFontData* fontData = nullptr;

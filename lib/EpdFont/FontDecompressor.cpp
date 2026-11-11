@@ -165,10 +165,10 @@ const uint8_t* FontDecompressor::getBitmap(const EpdFontData* fontData, const Ep
     while (left <= right) {
       int mid = left + (right - left) / 2;
       if (slot.glyphs[mid].glyphIndex == glyphIndex) {
-        if (slot.glyphs[mid].bufferOffset != UINT32_MAX) {
+        if (slot.glyphs[mid].extracted) {
           stats.cacheHits++;
           stats.getBitmapTimeUs += micros() - tStart;
-          return &slot.buffer[slot.glyphs[mid].bufferOffset];
+          return &slot.buffer[slot.glyphs[mid].offset];
         }
         break;  // Not extracted during prewarm; fall through to hot-group path
       }
@@ -382,9 +382,9 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
   slot.glyphCount = glyphCount;
   pageSlotCount++;
 
-  // Initialize lookup entries (bufferOffset = UINT32_MAX means not yet extracted)
+  // Initialize lookup entries; offset holds the aligned group offset until extraction.
   for (uint16_t i = 0; i < glyphCount; i++) {
-    slot.glyphs[i] = {neededGlyphs[i], UINT32_MAX, 0};
+    slot.glyphs[i] = {neededGlyphs[i], 0, 0};
   }
 
   // Sort by glyphIndex for binary search in getBitmap()
@@ -426,7 +426,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
       while (left <= right) {
         const int mid = left + (right - left) / 2;
         if (slot.glyphs[mid].glyphIndex == i) {
-          slot.glyphs[mid].alignedOffset = groupAlignedTracker[gpPos];
+          slot.glyphs[mid].offset = groupAlignedTracker[gpPos];
           break;
         }
         if (slot.glyphs[mid].glyphIndex < i)
@@ -452,7 +452,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
         while (left <= right) {
           const int mid = left + (right - left) / 2;
           if (slot.glyphs[mid].glyphIndex == glyphI) {
-            slot.glyphs[mid].alignedOffset = alignedOff;
+            slot.glyphs[mid].offset = alignedOff;
             break;
           }
           if (slot.glyphs[mid].glyphIndex < glyphI)
@@ -493,14 +493,15 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     }
 
     // Extract needed glyphs directly from the byte-aligned temp buffer, compacting on the fly.
-    // alignedOffset was pre-computed in step 3b — no full-group compact scan needed.
+    // The aligned offset was computed in step 3b — no full-group compact scan needed.
     for (uint16_t i = 0; i < slot.glyphCount; i++) {
-      if (slot.glyphs[i].bufferOffset != UINT32_MAX) continue;  // already extracted
+      if (slot.glyphs[i].extracted) continue;  // already extracted
       if (getGroupIndex(fontData, slot.glyphs[i].glyphIndex) != groupIdx) continue;
 
       const EpdGlyph& glyph = fontData->glyphAt(slot.glyphs[i].glyphIndex, scratch);
-      compactSingleGlyph(&tempBuf[slot.glyphs[i].alignedOffset], &slot.buffer[writeOffset], glyph.width, glyph.height);
-      slot.glyphs[i].bufferOffset = writeOffset;
+      compactSingleGlyph(&tempBuf[slot.glyphs[i].offset], &slot.buffer[writeOffset], glyph.width, glyph.height);
+      slot.glyphs[i].offset = writeOffset;
+      slot.glyphs[i].extracted = 1;
       writeOffset += glyph.dataLength;
     }
 
