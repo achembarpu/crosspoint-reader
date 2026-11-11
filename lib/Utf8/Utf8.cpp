@@ -1,6 +1,7 @@
 #include "Utf8.h"
 
 #include <cstring>
+#include <utility>
 
 #include "Utf8ComposeTable.h"
 
@@ -39,14 +40,15 @@ uint32_t utf8DecomposedBase(const uint32_t cp) {
   return 0;
 }
 
-std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, void*), void* context) {
+namespace {
+std::string utf8ComposeNfcImpl(const std::string& in, std::string* owned, bool (*onAbsorbed)(uint32_t, void*),
+                               void* context) {
   // Fast path: NFC composition can only change text that contains a combining
   // diacritical mark U+0300-036F (UTF-8 lead byte 0xCC or 0xCD) or conjoining
   // Hangul jamo (lead byte 0xE1 for U+1000-1FFF). Plain ASCII and
   // already-precomposed (NFC) text -- the vast majority of words -- have none, so
-  // return them untouched without walking codepoints or allocating. A 0xCD or
-  // 0xE1 that is actually a non-composing codepoint (e.g. Georgian, Cherokee)
-  // just falls through to the full pass below.
+  // return them untouched without walking codepoints. An owned input can reuse
+  // its storage. Other codepoints using 0xCD or 0xE1 take the full pass below.
   bool maybeHasMarks = false;
   for (const unsigned char c : in) {
     if (c == 0xCC || c == 0xCD || c == 0xE1) {
@@ -54,7 +56,10 @@ std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, v
       break;
     }
   }
-  if (!maybeHasMarks) return in;
+  if (!maybeHasMarks) {
+    if (owned) return std::move(*owned);
+    return in;
+  }
 
   std::string out;
   out.reserve(in.size());
@@ -89,6 +94,15 @@ std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, v
   }
   if (haveBase) utf8AppendCodepoint(base, out);
   return out;
+}
+}  // namespace
+
+std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, void*), void* context) {
+  return utf8ComposeNfcImpl(in, nullptr, onAbsorbed, context);
+}
+
+std::string utf8ComposeNfc(std::string&& in, bool (*onAbsorbed)(uint32_t, void*), void* context) {
+  return utf8ComposeNfcImpl(in, &in, onAbsorbed, context);
 }
 
 void utf8ComposeNfcInPlace(char* buffer) {

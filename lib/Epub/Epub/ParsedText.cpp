@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "CjkBreaks.h"
@@ -456,7 +457,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
     uint32_t start;
   } sourceContext{this, visibleTextOffset};
   word = utf8ComposeNfc(
-      word,
+      std::move(word),
       [](const uint32_t offset, void* context) {
         const auto& source = *static_cast<SourceContext*>(context);
         return source.text->recordAbsorbedSourceOffset(source.start + offset);
