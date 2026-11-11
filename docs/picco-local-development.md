@@ -45,7 +45,7 @@ mise run test-sim       # rebuild, then isolated headless scenarios
 mise run test-guide-cover # exercise EPUB guide-cover selection in the simulator
 mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-picco-drivers # simulator profile and SDK driver models
-mise run test-host      # upstream CMake/CTest suite
+mise run test-host      # upstream and Picco host regression tests
 ```
 
 The application binary is `.pio/build/picco/firmware.bin`. Do not use
