@@ -46,8 +46,14 @@ mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-host      # upstream CMake/CTest suite
 ```
 
-The firmware binary is `.pio/build/picco/firmware.bin`. `test-sim` uses a fresh
-simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
+The application binary is `.pio/build/picco/firmware.bin`. Do not use
+`pio run -e picco -t upload`: [issue #4248](https://github.com/crosspoint-reader/crosspoint-reader/issues/4248)
+reports that it can overwrite the vendor bootloader and part of NVS. The
+app-only web flasher is not affected by that issue. Picco cannot use the
+firmware's SD or Wi-Fi updater. Preserve a stock flash backup and verify the
+selected device and mode before separately authorized flashing.
+
+`test-sim` uses a fresh simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
 that reject unmatched requests, log-synchronized input and a bounded timeout. It
 checks book opening, a page turn and saved progress, plus settings navigation and
 the slide switch. Each run prints its artifact directory under
