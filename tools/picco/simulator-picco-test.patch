@@ -1,0 +1,21 @@
+diff --git a/tests/picco-input.cpp b/tests/picco-input.cpp
+index e0f1a23..9d1241b 100644
+--- a/tests/picco-input.cpp
++++ b/tests/picco-input.cpp
+@@ -21,3 +21,4 @@
+ #include <cstring>
+-
++#include <regex>
++
+ GfxRenderer renderer;
+@@ -24,3 +25,9 @@
+ std::atomic<bool> quitRequested{false};
+-
++
++namespace sim_log {
++bool findSince(unsigned long, const std::regex &, std::string *) { return false; }
++} // namespace sim_log
++
++void scheduleSimulatorScreenshot(const std::string &) {}
++
+ static int presses[7] = {};
