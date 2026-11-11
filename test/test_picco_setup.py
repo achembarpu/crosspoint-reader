@@ -2,6 +2,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -107,6 +108,74 @@ class NestedPlatformioTest(unittest.TestCase):
                     setup.setup_nested_platformio()
             run.assert_not_called()
             self.assertEqual(sentinel.read_text(), "keep")
+
+
+class SimulatorPatchTest(unittest.TestCase):
+    def test_clean_legacy_and_locally_modified_simulators(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve() / "simulator"
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            files = setup.SIMULATOR_TEST_FILES
+            for path in files:
+                target = repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("base\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            (repo / files[1]).write_text("legacy\n")
+            git("add", ".")
+            git("commit", "-qm", "legacy")
+            legacy = git("rev-parse", "HEAD")
+            legacy_blob = git("rev-parse", f"HEAD:{files[1]}")
+            for path in files:
+                (repo / path).write_text("final " + path + "\n")
+            git("add", ".")
+            git("commit", "-qm", "final")
+            final = git("rev-parse", "HEAD")
+            final_blobs = tuple(git("rev-parse", f"HEAD:{path}") for path in files)
+            full_patch = repo.parent / "full.patch"
+            wake_patch = repo.parent / "wake.patch"
+            legacy_patch = repo.parent / "legacy.patch"
+            full_patch.write_text(git("diff", "--binary", base, final) + "\n")
+            wake_patch.write_text(git("diff", "--binary", legacy, final) + "\n")
+            legacy_patch.write_text(git("diff", "--binary", base, legacy) + "\n")
+            with patch.object(setup, "SIMULATOR", repo), patch.object(setup, "SIMULATOR_REVISION", base), \
+                    patch.object(setup, "SIMULATOR_PREVIOUS_FIXED_REVISION", legacy), \
+                    patch.object(setup, "SIMULATOR_FIXED_REVISION", final), \
+                    patch.object(setup, "SIMULATOR_PREVIOUS_TEST_BLOB", legacy_blob), \
+                    patch.object(setup, "SIMULATOR_FIXED_BLOBS", final_blobs), \
+                    patch.object(setup, "SIMULATOR_TEST_PATCH", full_patch), \
+                    patch.object(setup, "SIMULATOR_WAKE_PATCH", wake_patch):
+                for revision, apply_legacy in ((base, False), (base, True), (legacy, False), (final, False)):
+                    with self.subTest(revision=revision, apply_legacy=apply_legacy):
+                        git("reset", "--hard", "-q", final)
+                        git("checkout", "--detach", "-q", revision)
+                        if apply_legacy:
+                            git("apply", str(legacy_patch))
+                        setup.prepare_simulator()
+                        self.assertEqual(tuple(git("hash-object", path) for path in files), final_blobs)
+                        setup.prepare_simulator()  # idempotent
+                git("reset", "--hard", "-q", final)
+                git("checkout", "--detach", "-q", base)
+                modified = repo / files[0]
+                modified.write_text("user edit\n")
+                with self.assertRaises(SystemExit):
+                    setup.prepare_simulator()
+                self.assertEqual(modified.read_text(), "user edit\n")
+                git("reset", "--hard", "-q", final)
+                git("checkout", "--detach", "-q", final)
+                modified.write_text("different user edit\n")
+                with self.assertRaises(SystemExit):
+                    setup.prepare_simulator()
+                self.assertEqual(modified.read_text(), "different user edit\n")
 
 
 if __name__ == "__main__":

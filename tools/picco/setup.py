@@ -10,9 +10,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SIMULATOR = ROOT.parent / "crosspoint-simulator"
 SIMULATOR_REVISION = "84c3421da6f707d6ebe919b3fafca7387ff06464"
-SIMULATOR_FIXED_REVISION = "9b3704936a4be9e8459c9fccc49981007e9560b4"
+SIMULATOR_PREVIOUS_FIXED_REVISION = "9b3704936a4be9e8459c9fccc49981007e9560b4"
+SIMULATOR_FIXED_REVISION = "aa589bea190c4c018679c221872feb24a84e1a5c"
 SIMULATOR_URL = "https://github.com/crosspoint-reader/crosspoint-simulator.git"
 SIMULATOR_TEST_PATCH = ROOT / "tools/picco/simulator-picco-test.patch"
+SIMULATOR_WAKE_PATCH = ROOT / "tools/picco/simulator-wake.patch"
+SIMULATOR_TEST_FILES = ("src/HalGPIO.cpp", "tests/picco-input.cpp", "tests/run-picco.sh")
+SIMULATOR_PREVIOUS_TEST_BLOB = "9d1241b587965566104d63f458e050467cee3361"
+SIMULATOR_FIXED_BLOBS = ("470ac2ca6228666059da79c34d5aef86469dcfc5",
+                         "1c5b3104b658ef69d387dd97442150cb97d42d04",
+                         "2371eb21ab2775c435ed2c82ae7f210b508ab815")
 PIOARDUINO_VERSION = "6.1.19"
 
 
@@ -81,6 +88,41 @@ def setup_nested_platformio() -> None:
         sys.exit(f"Unexpected nested PlatformIO launcher version: {launcher_version!r}")
 
 
+def prepare_simulator() -> None:
+    if not SIMULATOR.exists():
+        run("git", "clone", SIMULATOR_URL, str(SIMULATOR))
+        run("git", "checkout", "--detach", SIMULATOR_REVISION, cwd=SIMULATOR)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SIMULATOR, text=True).strip()
+    if revision not in (SIMULATOR_REVISION, SIMULATOR_PREVIOUS_FIXED_REVISION, SIMULATOR_FIXED_REVISION):
+        sys.exit(f"Simulator revision is {revision}; expected {SIMULATOR_REVISION}, "
+                 f"{SIMULATOR_PREVIOUS_FIXED_REVISION} or {SIMULATOR_FIXED_REVISION}")
+
+    def blob(path: str) -> str:
+        return subprocess.check_output(["git", "hash-object", path], cwd=SIMULATOR, text=True).strip()
+
+    current = tuple(blob(path) for path in SIMULATOR_TEST_FILES)
+    if current == SIMULATOR_FIXED_BLOBS:
+        return  # a previous setup already applied the patch
+    if revision == SIMULATOR_FIXED_REVISION:
+        sys.exit("Simulator test files have local changes; inspect them before setup")
+    clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *SIMULATOR_TEST_FILES],
+                           cwd=SIMULATOR).returncode == 0
+    if revision == SIMULATOR_REVISION and not clean:
+        # Setup versions before the wake fix applied exactly this one test edit.
+        original = tuple(subprocess.check_output(["git", "rev-parse", f"HEAD:{path}"], cwd=SIMULATOR,
+                                                 text=True).strip() for path in SIMULATOR_TEST_FILES)
+        previous = (original[0], SIMULATOR_PREVIOUS_TEST_BLOB, original[2])
+        if current != previous:
+            sys.exit("Simulator test files have local changes; inspect them before setup")
+        patch = SIMULATOR_WAKE_PATCH
+    elif clean:
+        patch = SIMULATOR_TEST_PATCH if revision == SIMULATOR_REVISION else SIMULATOR_WAKE_PATCH
+    else:
+        sys.exit("Simulator test files have local changes; inspect them before setup")
+    run("git", "apply", "--check", str(patch), cwd=SIMULATOR)
+    run("git", "apply", str(patch), cwd=SIMULATOR)
+
+
 def main() -> None:
     # Native PlatformIO looks for gcc/g++; on macOS these can be slow xcrun
     # shims. Prefer the installed Xcode compiler when it is in its usual place.
@@ -95,25 +137,7 @@ def main() -> None:
             if not link.exists():
                 link.symlink_to(toolchain / compiler)
 
-    if not SIMULATOR.exists():
-        run("git", "clone", SIMULATOR_URL, str(SIMULATOR))
-        run("git", "checkout", "--detach", SIMULATOR_REVISION, cwd=SIMULATOR)
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=SIMULATOR, text=True
-    ).strip()
-    if revision == SIMULATOR_REVISION:
-        already_applied = subprocess.run(
-            ["git", "apply", "--reverse", "--check", str(SIMULATOR_TEST_PATCH)],
-            cwd=SIMULATOR, capture_output=True,
-        ).returncode == 0
-        if not already_applied:
-            if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "tests/picco-input.cpp"],
-                              cwd=SIMULATOR).returncode:
-                sys.exit("Simulator Picco test has local changes; inspect them before applying the test fix")
-            run("git", "apply", "--check", str(SIMULATOR_TEST_PATCH), cwd=SIMULATOR)
-            run("git", "apply", str(SIMULATOR_TEST_PATCH), cwd=SIMULATOR)
-    elif revision != SIMULATOR_FIXED_REVISION:
-        sys.exit(f"Simulator revision is {revision}; expected {SIMULATOR_REVISION} or {SIMULATOR_FIXED_REVISION}")
+    prepare_simulator()
 
     sample = (SIMULATOR / "sample-platformio-macos.ini").read_text()
     remote = "simulator=https://github.com/crosspoint-reader/crosspoint-simulator"
