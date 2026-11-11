@@ -13,11 +13,10 @@
 
 #if CROSSPOINT_ACCELERATED_IMAGES
 #include <ImagePackedWriter.h>
-
-#include <algorithm>
 #include <optional>
 #endif
 
+#include <algorithm>
 #include <cstring>
 
 #include "DirectPixelWriter.h"
@@ -41,7 +40,6 @@ struct GifContext {
   const uint8_t* activePalette24{nullptr};
   uint8_t grayPalette[256] = {0};
   std::unique_ptr<uint8_t[]> grayRow;
-  std::unique_ptr<uint8_t[]> whiteRow;
   PixelCache cache;
   bool caching{false};
   bool success{true};
@@ -203,8 +201,11 @@ void renderCanvasRow(const uint8_t* grayRow, int srcY, GifContext& ctx) {
 }
 
 void processGapRowsUpTo(int canvasY, GifContext& ctx) {
+  if (ctx.success && ctx.nextExpectedSrcY < canvasY && ctx.nextExpectedSrcY < ctx.srcHeight) {
+    memset(ctx.grayRow.get(), 255, static_cast<size_t>(ctx.srcWidth));
+  }
   while (ctx.success && ctx.nextExpectedSrcY < canvasY && ctx.nextExpectedSrcY < ctx.srcHeight) {
-    renderCanvasRow(ctx.whiteRow.get(), ctx.nextExpectedSrcY, ctx);
+    renderCanvasRow(ctx.grayRow.get(), ctx.nextExpectedSrcY, ctx);
     ctx.nextExpectedSrcY++;
   }
 }
@@ -263,7 +264,7 @@ int32_t gifSeekWithHandle(GIFFILE* pFile, int32_t position) {
 
 void gifDrawCallback(GIFDRAW* pDraw) {
   auto* ctx = reinterpret_cast<GifContext*>(pDraw->pUser);
-  if (!ctx || !ctx->success || !ctx->grayRow || !ctx->whiteRow) return;
+  if (!ctx || !ctx->success || !ctx->grayRow) return;
 
   ImageToFramebufferDecoder::yieldDuringDecode(ctx->lastYieldMs);
 
@@ -276,20 +277,24 @@ void gifDrawCallback(GIFDRAW* pDraw) {
   processGapRowsUpTo(canvasY, *ctx);
   if (!ctx->success) return;
 
-  memcpy(ctx->grayRow.get(), ctx->whiteRow.get(), static_cast<size_t>(ctx->srcWidth));
   updateGrayPalette(pDraw, *ctx);
 
   const uint8_t* pixels = pDraw->pPixels;
   const int startX = pDraw->iX;
   const int endX = startX + pDraw->iWidth;
+  const int visibleStart = std::clamp(startX, 0, ctx->srcWidth);
+  const int visibleEnd = std::clamp(endX, visibleStart, ctx->srcWidth);
   const bool hasTransparency = pDraw->ucHasTransparency != 0;
   const uint8_t transparent = pDraw->ucTransparent;
 
-  for (int srcX = startX, i = 0; srcX < endX && srcX < ctx->srcWidth; ++srcX, ++i) {
-    if (srcX < 0) continue;
-    const uint8_t index = pixels[i];
-    if (hasTransparency && index == transparent) continue;
-    ctx->grayRow[srcX] = ctx->grayPalette[index];
+  // Every canvas pixel must be set; gaps and transparent pixels are white.
+  if (visibleStart > 0) memset(ctx->grayRow.get(), 255, static_cast<size_t>(visibleStart));
+  if (visibleEnd < ctx->srcWidth) {
+    memset(ctx->grayRow.get() + visibleEnd, 255, static_cast<size_t>(ctx->srcWidth - visibleEnd));
+  }
+  for (int srcX = visibleStart; srcX < visibleEnd; ++srcX) {
+    const uint8_t index = pixels[srcX - startX];
+    ctx->grayRow[srcX] = hasTransparency && index == transparent ? 255 : ctx->grayPalette[index];
   }
 
   renderCanvasRow(ctx->grayRow.get(), canvasY, *ctx);
@@ -385,12 +390,10 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   }
 
   ctx.grayRow = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
-  ctx.whiteRow = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
-  if (!ctx.grayRow || !ctx.whiteRow) {
-    LOG_ERR("GIF", "OOM: GIF row buffers (%d bytes each)", ctx.srcWidth);
+  if (!ctx.grayRow) {
+    LOG_ERR("GIF", "OOM: GIF row buffer (%d bytes)", ctx.srcWidth);
     return false;
   }
-  memset(ctx.whiteRow.get(), 255, static_cast<size_t>(ctx.srcWidth));
 
   gif->begin(GIF_PALETTE_RGB888);
   gif->setDrawType(GIF_DRAW_RAW);
