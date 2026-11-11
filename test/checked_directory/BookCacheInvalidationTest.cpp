@@ -1,0 +1,65 @@
+#include <cassert>
+#include <string>
+
+#include "BookCacheUtils.h"
+#include "HalStorage.h"
+
+FakeStorage Storage;
+int main() {
+  const std::string root = "/.crosspoint/epub_123";
+  Storage.entries[root] = true;
+  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "book.bin", "img_0_0.jpg",
+                           "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache"})
+    Storage.entries[root + "/" + name] = false;
+  Storage.entries[root + "/sections"] = true;
+  Storage.entries[root + "/sections/0.bin"] = false;
+  Storage.entries[root + "/sections/notes.user"] = false;
+  assert(invalidateBookDerivedCache("/book.epub"));
+  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user"})
+    assert(Storage.entries.count(root + "/" + name));
+  assert(Storage.entries.count(root + "/sections/notes.user"));
+  for (const char* name :
+       {"book.bin", "img_0_0.jpg", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache", "sections/0.bin"})
+    assert(!Storage.entries.count(root + "/" + name));
+  assert(invalidateBookDerivedCache("/book.epub"));
+  Storage.entries[root + "/book.bin"] = false;
+  Storage.failRemove = root + "/book.bin";
+  assert(!invalidateBookDerivedCache("/book.epub"));
+  assert(Storage.entries.count(root + "/progress.bin"));
+  Storage.failRemove.clear();
+  Storage.failScan = Storage.scans + 2;
+  assert(!invalidateBookDerivedCache("/book.epub"));
+  assert(Storage.entries.count(root + "/progress.bin"));
+  Storage.failScan = Storage.scans + 3;
+  assert(!invalidateBookDerivedCache("/book.epub"));
+  assert(Storage.entries.count(root + "/sections/notes.user"));
+  Storage.entries.clear();
+  Storage.failScan = 0;
+  assert(invalidateBookDerivedCache("/book.epub"));
+
+  // An unreadable transaction cannot identify its book. All generated caches
+  // are invalidated without deleting any saved state or unrelated directory.
+  const std::string other = "/.crosspoint/XTC_456";
+  Storage.entries[root] = true;
+  Storage.entries[other] = true;
+  for (const auto& cache : {root, other}) {
+    Storage.entries[cache + "/book.bin"] = false;
+    Storage.entries[cache + "/progress.bin"] = false;
+    Storage.entries[cache + "/progress.bin.tmp"] = false;
+    Storage.entries[cache + "/links.bin"] = false;
+    Storage.entries[cache + "/unknown"] = false;
+  }
+  Storage.entries["/.crosspoint/epub_notes"] = true;
+  Storage.entries["/.crosspoint/epub_notes/book.bin"] = false;
+  assert(invalidateAllBookDerivedCaches());
+  for (const auto& cache : {root, other}) {
+    assert(!Storage.entries.count(cache + "/book.bin"));
+    for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown"})
+      assert(Storage.entries.count(cache + "/" + name));
+  }
+  assert(Storage.entries.count("/.crosspoint/epub_notes/book.bin"));
+  Storage.entries[root + "/book.bin"] = false;
+  Storage.failRemove = root + "/book.bin";
+  assert(!invalidateAllBookDerivedCaches());
+  assert(Storage.entries.count(root + "/progress.bin"));
+}

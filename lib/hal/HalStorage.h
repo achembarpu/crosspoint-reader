@@ -21,6 +21,16 @@ enum class UsbDriveState : uint8_t {
 
 class HalStorage {
  public:
+  // Hold across a short compound storage operation. All nested HAL operations
+  // on the same task re-enter the recursive storage mutex.
+  class ExclusiveStorage {
+   public:
+    ExclusiveStorage();
+    ~ExclusiveStorage();
+    ExclusiveStorage(const ExclusiveStorage&) = delete;
+    ExclusiveStorage& operator=(const ExclusiveStorage&) = delete;
+  };
+
   HalStorage();
   bool begin();
   // Stop the SD card for deep sleep: unmount, stop the SDMMC host, and release
@@ -63,6 +73,14 @@ class HalStorage {
   bool replaceFile(const char* tmpPath, const char* path);
   bool rmdir(const char* path);
 
+  // Holds the recursive storage lock during the complete checked scan and each
+  // callback. A false result includes malformed entries and I/O failures.
+  using DirectoryVisitor = bool (*)(const char* name, bool isDirectory, void* context);
+  bool visitDirectoryChecked(const char* path, DirectoryVisitor visitor, void* context);
+  // Caller must exclude concurrent mutations until the destination is created.
+  bool isPathDefinitelyAbsent(const std::string& path);
+  bool hasExactPathSpelling(const std::string& path, bool leafMayBeMissing);
+
   bool openFileForRead(const char* moduleName, const char* path, HalFile& file);
   bool openFileForRead(const char* moduleName, const std::string& path, HalFile& file);
   bool openFileForWrite(const char* moduleName, const char* path, HalFile& file);
@@ -101,6 +119,8 @@ class HalFile : public Print {
   size_t size();
   size_t fileSize();
   uint64_t fileSize64();
+  // Zero means no allocated cluster or unavailable identity.
+  uint32_t firstCluster();
   uint32_t modificationTime();
   bool seek(size_t pos);
   bool seek64(uint64_t pos);

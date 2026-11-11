@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Exercise Manage Fonts using the built Picco simulator and isolated storage.
+
+Run after `mise run build-sim`: python3 /path/to/test_picco_font_flow.py \
+  --firmware-root /path/to/crosspoint-dev [--require-hint]
+
+Artifacts are retained in a temporary directory printed on success and failure.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+
+STEPS = [
+    '0:WAIT:Entering activity: Home',
+    '200:TAP:180,560',
+    '0:WAIT:SCREEN:.*Settings.*Controls',
+    '200:TAP:180,295',
+    '0:WAIT:SCREEN:.*Reader.*Manage Fonts',
+    '200:TAP:180,201',
+]
+MANIFEST = {
+    'version': 1,
+    'baseUrl': 'https://fonts.invalid/',
+    'scriptGroups': [],
+    'families': [{
+        'name': 'Test Font',
+        'description': 'Simulator font',
+        'scripts': ['latin'],
+        'files': [{'name': 'regular.cpfont', 'size': 123, 'crc32': 1234}],
+    }],
+}
+OK_ROUTES = {
+    'unmatched': 'fail',
+    'routes': [{'method': 'GET', 'url': 'https://github.com/*/fonts.json', 'body': MANIFEST}],
+}
+FAIL_ROUTES = {
+    'unmatched': 'fail',
+    'routes': [{'method': 'GET', 'url': 'https://github.com/*/fonts.json', 'status': 503, 'body': 'Try later'}],
+}
+
+
+def write_routes(path, routes):
+    tmp = path.with_suffix('.next')
+    tmp.write_text(json.dumps(routes))
+    os.replace(tmp, path)
+
+
+def port_number():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    return port if port < 65535 else 49152
+
+
+def run(root, artifacts, name, initial_routes, steps, trigger=None):
+    output = artifacts / name
+    sd = output / 'sd'
+    (sd / '.crosspoint').mkdir(parents=True)
+    (sd / '.crosspoint' / 'wifi.json').write_text(json.dumps({
+        'lastConnectedSsid': 'Simulator WiFi (fake)',
+        'credentials': [{'ssid': 'Simulator WiFi (fake)', 'password': '',
+                         'password_len': 0, 'password_crc32': 0}],
+    }))
+    routes = output / 'routes.json'
+    log = output / 'simulator.log'
+    write_routes(routes, initial_routes)
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('CROSSPOINT_SIM_')}
+    environment.update(
+        SDL_VIDEODRIVER='dummy',
+        CROSSPOINT_SIM_SD=str(sd),
+        CROSSPOINT_SIM_SCREEN_TEXT='1',
+        CROSSPOINT_SIM_HTTP_ROUTES=str(routes),
+        CROSSPOINT_SIM_HTTP_PORT=str(port_number()),
+        CROSSPOINT_SIM_WAIT_TIMEOUT_MS='15000',
+        CROSSPOINT_SIM_INPUT_SCRIPT=';'.join(STEPS + steps),
+    )
+    with log.open('wb') as output_file:
+        process = subprocess.Popen([str(root / '.pio/build/simulator_picco/program')], cwd=root,
+                                   env=environment, stdout=output_file, stderr=subprocess.STDOUT)
+        try:
+            if trigger is not None:
+                deadline = time.monotonic() + 25
+                while time.monotonic() < deadline:
+                    if trigger in log.read_bytes():
+                        write_routes(routes, OK_ROUTES)
+                        break
+                    if process.poll() is not None:
+                        raise RuntimeError(f'{name}: simulator exited before route trigger')
+                    time.sleep(0.005)
+                else:
+                    raise RuntimeError(f'{name}: timed out waiting for route trigger')
+            status = process.wait(timeout=25)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    text = log.read_text(errors='replace')
+    if status:
+        raise RuntimeError(f'{name}: simulator exited with {status}')
+    if 'Attempting saved network: Simulator WiFi (fake)' not in text:
+        raise RuntimeError(f'{name}: did not auto-connect to the saved network')
+    if 'Connected with saved/open credentials' not in text:
+        raise RuntimeError(f'{name}: saved network did not connect')
+    return text
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--firmware-root', type=Path, default=Path.cwd())
+    parser.add_argument('--require-hint', action='store_true')
+    args = parser.parse_args()
+    root = args.firmware_root.resolve()
+    if not (root / '.pio/build/simulator_picco/program').is_file():
+        raise SystemExit('Picco simulator missing; run mise run build-sim first')
+    artifacts = Path(tempfile.mkdtemp(prefix='picco-font-flow-'))
+    print(f'Artifacts: {artifacts}', flush=True)
+    try:
+        transient = run(root, artifacts, 'transient', {'unmatched': 'fail', 'routes': []},
+                        ['0:WAIT:SCREEN:.*Test Font', '400:QUIT'], b'No HTTP route for GET')
+        if transient.count('No HTTP route for GET') != 1 or 'Retrying font list after connection failure' not in transient:
+            raise RuntimeError('transient: expected one refused request and one automatic retry')
+        if not re.search(r'SCREEN:.*Font Browser.*Test Font', transient):
+            raise RuntimeError('transient: recovered catalog was not displayed')
+        print('PASS: first transport failure automatically retries and shows font')
+
+        manual = run(root, artifacts, 'manual', FAIL_ROUTES,
+                     ['0:WAIT:SCREEN:.*Failed to fetch font list', '1200:TAP:240,450',
+                      '0:WAIT:SCREEN:.*Test Font', '400:QUIT'],
+                     b'Font installation failed | Failed to fetch font list')
+        if 'Retrying font list after connection failure' in manual:
+            raise RuntimeError('manual: 503 should not automatically retry')
+        if manual.count('[HTTP] Downloading:') != 2 or not re.search(r'SCREEN:.*Font Browser.*Test Font', manual):
+            raise RuntimeError('manual: tapping error did not reload the catalog')
+        if args.require_hint and not re.search(r'SCREEN:.*Font installation failed.*Tap to retry', manual):
+            raise RuntimeError('manual: touch retry hint was not displayed')
+        print('PASS: tapping error retries a 503 and shows font')
+
+        back = run(root, artifacts, 'back', FAIL_ROUTES,
+                   ['0:WAIT:SCREEN:.*Failed to fetch font list', '200:TAP:28,60',
+                    '0:WAIT:SCREEN:.*Reader.*Manage Fonts', '400:QUIT'])
+        readers = re.findall(r'SCREEN:.*Reader.*Manage Fonts', back)
+        if len(readers) < 2:
+            raise RuntimeError('back: did not return to Reader settings')
+        if args.require_hint and not re.search(r'SCREEN:.*Font installation failed.*Tap to retry', back):
+            raise RuntimeError('back: touch retry hint was not displayed')
+        print('PASS: Back after font-list failure returns to Reader settings')
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f'{error}; artifacts: {artifacts}')
+
+
+if __name__ == '__main__':
+    main()
