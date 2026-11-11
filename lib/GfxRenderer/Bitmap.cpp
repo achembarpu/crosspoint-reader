@@ -31,6 +31,7 @@ Bitmap::~Bitmap() {
 }
 
 namespace {
+constexpr size_t BITMAP_HEADER_BYTES = 54;
 uint16_t readLE16(const uint8_t* p) { return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8); }
 
 uint32_t readLE32(const uint8_t* p) {
@@ -81,6 +82,68 @@ const char* Bitmap::errorToString(BmpReaderError err) {
   return "Unknown";
 }
 
+BmpReaderError Bitmap::readHeader(HalFile& file, HeaderInfo& info) {
+  if (!file) return BmpReaderError::FileInvalid;
+  if (!file.seek(0)) return BmpReaderError::SeekStartFailed;
+  uint8_t header[BITMAP_HEADER_BYTES];
+  if (file.read(header, sizeof(header)) != sizeof(header)) return BmpReaderError::InvalidHeader;
+
+  // --- BMP FILE HEADER ---
+  const uint16_t bfType = readLE16(header);
+  if (bfType != 0x4D42) return BmpReaderError::NotBMP;
+
+  info.dataOffset = readLE32(header + 10);
+
+  // --- DIB HEADER ---
+  const uint32_t biSize = readLE32(header + 14);
+  if (biSize < 40) return BmpReaderError::DIBTooSmall;
+
+  info.width = static_cast<int32_t>(readLE32(header + 18));
+  const auto rawHeight = static_cast<int32_t>(readLE32(header + 22));
+  if (rawHeight == std::numeric_limits<int32_t>::min()) return BmpReaderError::BadDimensions;
+  info.topDown = rawHeight < 0;
+  info.height = info.topDown ? -rawHeight : rawHeight;
+
+  const uint16_t planes = readLE16(header + 26);
+  info.bpp = readLE16(header + 28);
+  const uint32_t comp = readLE32(header + 30);
+  const bool validBpp =
+      info.bpp == 1 || info.bpp == 2 || info.bpp == 4 || info.bpp == 8 || info.bpp == 24 || info.bpp == 32;
+
+  if (planes != 1) return BmpReaderError::BadPlanes;
+  if (!validBpp) return BmpReaderError::UnsupportedBpp;
+  // Allow BI_RGB (0) for all, and BI_BITFIELDS (3) for 32bpp which is common for BGRA masks.
+  if (!(comp == 0 || (info.bpp == 32 && comp == 3))) return BmpReaderError::UnsupportedCompression;
+
+  info.colorsUsed = readLE32(header + 46);
+  // BMP spec: colorsUsed==0 means default (2^bpp for paletted formats)
+  if (info.colorsUsed == 0 && info.bpp <= 8) info.colorsUsed = 1u << info.bpp;
+  if (info.colorsUsed > 256u) return BmpReaderError::PaletteTooLarge;
+
+  if (info.width <= 0 || info.height <= 0) return BmpReaderError::BadDimensions;
+
+  // Safety limits to prevent memory issues on ESP32
+  constexpr int MAX_IMAGE_WIDTH = 2048;
+  constexpr int MAX_IMAGE_HEIGHT = 3072;
+  if (info.width > MAX_IMAGE_WIDTH || info.height > MAX_IMAGE_HEIGHT) {
+    return BmpReaderError::ImageTooLarge;
+  }
+
+  // Pre-calculate Row Bytes to avoid doing this every row
+  info.rowBytes = (info.width * info.bpp + 31) / 32 * 4;
+
+  // Extended DIB headers precede the palette; reject overlap and overflow.
+  // BITMAPINFOHEADER stores BI_BITFIELDS masks between the header and palette.
+  // Extended DIB headers contain the masks within the header.
+  const uint32_t externalMasks = comp == 3 && biSize == 40 ? 12 : 0;
+  if (comp == 3 && biSize > 40 && biSize < 52) return BmpReaderError::InvalidHeader;
+  const uint64_t paletteStart = 14ull + biSize + externalMasks;
+  const uint64_t paletteEnd = paletteStart + 4ull * info.colorsUsed;
+  if (paletteEnd > info.dataOffset || info.dataOffset > file.fileSize64()) return BmpReaderError::InvalidHeader;
+  info.paletteOffset = static_cast<uint32_t>(paletteStart);
+  return BmpReaderError::Ok;
+}
+
 BmpReaderError Bitmap::parseHeaders() {
   // Any ditherer left from a previous file must go before this parse decides
   // anything: the read path keys off the raw pointers, and a row buffer sized
@@ -91,63 +154,17 @@ BmpReaderError Bitmap::parseHeaders() {
   fsDitherer = nullptr;
   rowWindow_.invalidate();  // this parse seeks the file; the window no longer matches it
   rowWindowFailed = false;
-  if (!file) return BmpReaderError::FileInvalid;
-  if (!file.seek(0)) return BmpReaderError::SeekStartFailed;
-  uint8_t header[54];
-  if (file.read(header, sizeof(header)) != sizeof(header)) return BmpReaderError::InvalidHeader;
-
-  // --- BMP FILE HEADER ---
-  const uint16_t bfType = readLE16(header);
-  if (bfType != 0x4D42) return BmpReaderError::NotBMP;
-
-  bfOffBits = readLE32(header + 10);
-
-  // --- DIB HEADER ---
-  const uint32_t biSize = readLE32(header + 14);
-  if (biSize < 40) return BmpReaderError::DIBTooSmall;
-
-  width = static_cast<int32_t>(readLE32(header + 18));
-  const auto rawHeight = static_cast<int32_t>(readLE32(header + 22));
-  if (rawHeight == std::numeric_limits<int32_t>::min()) return BmpReaderError::BadDimensions;
-  topDown = rawHeight < 0;
-  height = topDown ? -rawHeight : rawHeight;
-
-  const uint16_t planes = readLE16(header + 26);
-  bpp = readLE16(header + 28);
-  const uint32_t comp = readLE32(header + 30);
-  const bool validBpp = bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8 || bpp == 24 || bpp == 32;
-
-  if (planes != 1) return BmpReaderError::BadPlanes;
-  if (!validBpp) return BmpReaderError::UnsupportedBpp;
-  // Allow BI_RGB (0) for all, and BI_BITFIELDS (3) for 32bpp which is common for BGRA masks.
-  if (!(comp == 0 || (bpp == 32 && comp == 3))) return BmpReaderError::UnsupportedCompression;
-
-  colorsUsed = readLE32(header + 46);
-  // BMP spec: colorsUsed==0 means default (2^bpp for paletted formats)
-  if (colorsUsed == 0 && bpp <= 8) colorsUsed = 1u << bpp;
-  if (colorsUsed > 256u) return BmpReaderError::PaletteTooLarge;
-
-  if (width <= 0 || height <= 0) return BmpReaderError::BadDimensions;
-
-  // Safety limits to prevent memory issues on ESP32
-  constexpr int MAX_IMAGE_WIDTH = 2048;
-  constexpr int MAX_IMAGE_HEIGHT = 3072;
-  if (width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT) {
-    return BmpReaderError::ImageTooLarge;
-  }
-
-  // Pre-calculate Row Bytes to avoid doing this every row
-  rowBytes = (width * bpp + 31) / 32 * 4;
-
-  // Extended DIB headers precede the palette; reject overlap and overflow.
-  // BITMAPINFOHEADER stores BI_BITFIELDS masks between the header and palette.
-  // Extended DIB headers contain the masks within the header.
-  const uint32_t externalMasks = comp == 3 && biSize == 40 ? 12 : 0;
-  if (comp == 3 && biSize > 40 && biSize < 52) return BmpReaderError::InvalidHeader;
-  const uint64_t paletteStart = 14ull + biSize + externalMasks;
-  const uint64_t paletteEnd = paletteStart + 4ull * colorsUsed;
-  if (paletteEnd > bfOffBits || bfOffBits > file.fileSize64()) return BmpReaderError::InvalidHeader;
-  if (colorsUsed > 0 && paletteStart != sizeof(header) && !file.seek(static_cast<size_t>(paletteStart))) {
+  HeaderInfo info;
+  const BmpReaderError headerError = readHeader(file, info);
+  if (headerError != BmpReaderError::Ok) return headerError;
+  width = info.width;
+  height = info.height;
+  rowBytes = info.rowBytes;
+  bfOffBits = info.dataOffset;
+  colorsUsed = info.colorsUsed;
+  bpp = info.bpp;
+  topDown = info.topDown;
+  if (colorsUsed > 0 && info.paletteOffset != BITMAP_HEADER_BYTES && !file.seek(info.paletteOffset)) {
     return BmpReaderError::InvalidHeader;
   }
 
