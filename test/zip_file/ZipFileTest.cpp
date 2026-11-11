@@ -135,6 +135,39 @@ class VectorSink : public Print {
   std::vector<uint8_t> bytes;
 };
 
+class BoundedSink : public Print {
+ public:
+  size_t write(uint8_t byte) override {
+    bytes.push_back(byte);
+    return 1;
+  }
+  size_t write(const uint8_t* data, size_t size) override {
+    if (size > maxWrite) {
+      oversizedWrite = true;
+      return 0;
+    }
+    bytes.insert(bytes.end(), data, data + size);
+    return size;
+  }
+  size_t maxWrite = 8;
+  bool oversizedWrite = false;
+  std::vector<uint8_t> bytes;
+};
+
+class PartialSink : public Print {
+ public:
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* data, size_t size) override {
+    ++calls;
+    const size_t count = std::min(size, maxWrite);
+    bytes.insert(bytes.end(), data, data + count);
+    return count;
+  }
+  size_t maxWrite = 3;
+  size_t calls = 0;
+  std::vector<uint8_t> bytes;
+};
+
 class ZipFileTest : public ::testing::Test {
  protected:
   // ZipFile keeps a reference to its path, so the fixture owns the string.
@@ -214,6 +247,150 @@ TEST_F(ZipFileTest, StreamsEntriesInChunks) {
   VectorSink stored;
   ASSERT_TRUE(zip.readFileToStream("mimetype", stored, 7));
   EXPECT_EQ(stored.text(), "application/epub+zip");
+}
+
+TEST_F(ZipFileTest, StoredReadFailureNeverCallsSinkOrReportsEarlyStopSuccess) {
+  for (const bool earlyStop : {false, true}) {
+    ZipBuilder builder;
+    builder.addStored("content", "payload");
+    install(builder);
+    ZipFile zip(path);
+    ASSERT_TRUE(zip.open());
+    ASSERT_EQ(sizeOf(zip, "content"), 7u);
+    // Local header succeeds; the next read of stored payload returns -1.
+    HalFile::failReadCall = HalFile::readCalls + 2;
+    BoundedSink sink;
+    EXPECT_FALSE(zip.readFileToStream("content", sink, 8, earlyStop));
+    EXPECT_FALSE(sink.oversizedWrite);
+    EXPECT_TRUE(sink.bytes.empty());
+  }
+}
+
+TEST_F(ZipFileTest, ContinuesAfterPositiveShortStoredRead) {
+  ZipBuilder builder;
+  builder.addStored("content", "payload");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  ASSERT_EQ(sizeOf(zip, "content"), 7u);
+  HalFile::shortReadCall = HalFile::readCalls + 2;
+  VectorSink sink;
+  EXPECT_TRUE(zip.readFileToStream("content", sink, 8));
+  EXPECT_EQ(sink.text(), "payload");
+}
+
+TEST_F(ZipFileTest, StreamsEmptyAndAllowsDeliberateEarlyStopForValidStoredEntries) {
+  ZipBuilder builder;
+  builder.addStored("empty", "").addStored("content", "payload");
+  install(builder);
+  ZipFile zip(path);
+  PartialSink sink;
+  EXPECT_TRUE(zip.readFileToStream("empty", sink, 8, true));
+  EXPECT_EQ(sink.calls, 0u);
+  EXPECT_TRUE(zip.readFileToStream("content", sink, 8, true));
+  EXPECT_EQ(sink.calls, 1u);
+  EXPECT_EQ(std::string(sink.bytes.begin(), sink.bytes.end()), "pay");
+}
+
+TEST_F(ZipFileTest, FailedPayloadSeekDoesNotReturnFilenameBytes) {
+  for (const bool compressed : {false, true}) {
+    for (const bool stream : {false, true}) {
+      ZipBuilder builder;
+      if (compressed)
+        builder.addDeflated("content", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+      else
+        builder.addStored("content", "payload");
+      install(builder);
+      ZipFile zip(path);
+      ASSERT_TRUE(zip.open());
+      ASSERT_EQ(sizeOf(zip, "content"), compressed ? DEFLATED_TEXT.size() : 7u);
+      const size_t readsBeforeExtraction = HalFile::readCalls;
+      // The first seek reads the local header; fail the seek to its payload.
+      HalFile::failSeekCall = HalFile::seekCalls + 2;
+      if (stream) {
+        BoundedSink sink;
+        EXPECT_FALSE(zip.readFileToStream("content", sink, 8));
+        EXPECT_TRUE(sink.bytes.empty());
+      } else {
+        uint8_t* data = zip.readFileToMemory("content");
+        EXPECT_EQ(data, nullptr);
+        free(data);
+      }
+      EXPECT_EQ(HalFile::readCalls, readsBeforeExtraction + 1);
+    }
+  }
+}
+
+TEST_F(ZipFileTest, FailedLocalHeaderSeekIsReported) {
+  ZipBuilder builder;
+  builder.addStored("content", "payload");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  ASSERT_EQ(sizeOf(zip, "content"), 7u);
+  HalFile::failSeekCall = HalFile::seekCalls + 1;
+  BoundedSink sink;
+  EXPECT_FALSE(zip.readFileToStream("content", sink, 8));
+  EXPECT_TRUE(sink.bytes.empty());
+}
+
+TEST_F(ZipFileTest, StreamingRejectsZeroChunkSize) {
+  ZipBuilder builder;
+  builder.addStored("plain", "payload")
+      .addDeflated("compressed", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+  install(builder);
+  ZipFile zip(path);
+  BoundedSink sink;
+  EXPECT_FALSE(zip.readFileToStream("plain", sink, 0));
+  EXPECT_FALSE(zip.readFileToStream("compressed", sink, 0));
+  EXPECT_TRUE(sink.bytes.empty());
+}
+
+TEST_F(ZipFileTest, RejectsCorruptLocalSignatureWithHighBit) {
+  ZipBuilder builder;
+  builder.addStored("content", "payload");
+  auto bytes = builder.build();
+  bytes[3] = 0x84;
+  Storage.setFile(path, std::move(bytes));
+  ZipFile zip(path);
+  BoundedSink sink;
+  EXPECT_FALSE(zip.readFileToStream("content", sink, 8));
+  EXPECT_TRUE(sink.bytes.empty());
+}
+
+TEST_F(ZipFileTest, RejectsHugeStoredEntryBeforeAllocatingOrReadingPayload) {
+  ZipBuilder builder;
+  builder.addStored("content", "payload");
+  auto bytes = builder.build();
+  // The central-directory record claims a 4 GiB uncompressed stored item.
+  std::fill_n(bytes.begin() + builder.centralDirOffset + 24, 4, 0xff);
+  Storage.setFile(path, std::move(bytes));
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  size_t inflatedSize = 0;
+  ASSERT_TRUE(zip.getInflatedFileSize("content", &inflatedSize));
+  ASSERT_EQ(inflatedSize, 0xffffffffu);
+  const size_t readsBeforeExtraction = HalFile::readCalls;
+  // If an implementation reaches the huge read, fail it before touching the buffer.
+  HalFile::failReadCall = readsBeforeExtraction + 2;
+  uint8_t* data = zip.readFileToMemory("content", nullptr, true);
+  EXPECT_EQ(data, nullptr);
+  EXPECT_EQ(HalFile::readCalls, readsBeforeExtraction + 1);
+  free(data);
+}
+
+TEST_F(ZipFileTest, RejectsImpossibleStoredStreamBeforeCallingEarlyStopSink) {
+  ZipBuilder builder;
+  builder.addStored("content", "payload");
+  auto bytes = builder.build();
+  // Claim more stored bytes than remain in the entire archive.
+  std::fill_n(bytes.begin() + builder.centralDirOffset + 24, 4, 0xff);
+  Storage.setFile(path, std::move(bytes));
+  ZipFile zip(path);
+  PartialSink sink;
+  EXPECT_FALSE(zip.readFileToStream("content", sink, 8, true));
+  EXPECT_EQ(sink.calls, 0u);
+  EXPECT_TRUE(sink.bytes.empty());
 }
 
 TEST_F(ZipFileTest, LookupCacheDoesNotOutliveTheOpenArchive) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 struct ZipInflateCtx {
   HalFile* file = nullptr;
@@ -221,23 +222,27 @@ long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
   uint8_t pLocalHeader[localHeaderSize];
   const uint64_t fileOffset = fileStat.localHeaderOffset;
 
-  file.seek(fileOffset);
-  const size_t read = file.read(pLocalHeader, localHeaderSize);
+  if (!file.seek(fileOffset)) {
+    LOG_ERR("ZIP", "Failed to seek to local header");
+    return -1;
+  }
+  const int read = file.read(pLocalHeader, localHeaderSize);
 
   if (read != localHeaderSize) {
     LOG_ERR("ZIP", "Something went wrong reading the local header");
     return -1;
   }
 
-  if (pLocalHeader[0] + (pLocalHeader[1] << 8) + (pLocalHeader[2] << 16) + (pLocalHeader[3] << 24) !=
-      0x04034b50 /* ZIP local file header signature */) {
+  if (readLe32(pLocalHeader) != 0x04034b50 /* ZIP local file header signature */) {
     LOG_ERR("ZIP", "Not a valid zip file header");
     return -1;
   }
 
   const uint16_t filenameLength = pLocalHeader[26] + (pLocalHeader[27] << 8);
   const uint16_t extraOffset = pLocalHeader[28] + (pLocalHeader[29] << 8);
-  return fileOffset + localHeaderSize + filenameLength + extraOffset;
+  const uint64_t dataOffset = fileOffset + localHeaderSize + filenameLength + extraOffset;
+  if (dataOffset > file.size() || dataOffset > static_cast<uint64_t>(std::numeric_limits<long>::max())) return -1;
+  return static_cast<long>(dataOffset);
 }
 
 bool ZipFile::loadZipDetails() {
@@ -417,10 +422,22 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return nullptr;
 
-  file.seek(fileOffset);
+  if (!file.seek(fileOffset)) {
+    LOG_ERR("ZIP", "Failed to seek to file data");
+    return nullptr;
+  }
 
   const auto deflatedDataSize = fileStat.compressedSize;
-  const auto inflatedDataSize = fileStat.uncompressedSize;
+  const size_t inflatedDataSize = fileStat.uncompressedSize;
+  if (trailingNullByte && inflatedDataSize == std::numeric_limits<size_t>::max()) return nullptr;
+  if (fileStat.method == ZIP_METHOD_STORED) {
+    const size_t archiveSize = file.size();
+    if (static_cast<size_t>(fileOffset) > archiveSize ||
+        inflatedDataSize > archiveSize - static_cast<size_t>(fileOffset)) {
+      LOG_ERR("ZIP", "Stored file exceeds archive size");
+      return nullptr;
+    }
+  }
   const auto dataSize = trailingNullByte ? inflatedDataSize + 1 : inflatedDataSize;
   const auto data = static_cast<uint8_t*>(malloc(dataSize));
   if (data == nullptr) {
@@ -485,6 +502,7 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
 }
 
 bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t chunkSize, const bool allowEarlyStop) {
+  if (chunkSize == 0) return false;
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
@@ -494,11 +512,20 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return false;
 
-  file.seek(fileOffset);
+  if (!file.seek(fileOffset)) {
+    LOG_ERR("ZIP", "Failed to seek to file data");
+    return false;
+  }
   const auto deflatedDataSize = fileStat.compressedSize;
   const auto inflatedDataSize = fileStat.uncompressedSize;
 
   if (fileStat.method == ZIP_METHOD_STORED) {
+    const size_t archiveSize = file.size();
+    if (static_cast<size_t>(fileOffset) > archiveSize ||
+        inflatedDataSize > archiveSize - static_cast<size_t>(fileOffset)) {
+      LOG_ERR("ZIP", "Stored file exceeds archive size");
+      return false;
+    }
     // no deflation, just read content
     const auto buffer = static_cast<uint8_t*>(malloc(chunkSize));
     if (!buffer) {
@@ -508,13 +535,14 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 
     size_t remaining = inflatedDataSize;
     while (remaining > 0) {
-      const int readResult = file.read(buffer, remaining < chunkSize ? remaining : chunkSize);
-      if (readResult <= 0) {  // read() returns -1 on an SD error
+      const size_t requested = remaining < chunkSize ? remaining : chunkSize;
+      const int result = file.read(buffer, requested);
+      if (result <= 0 || static_cast<size_t>(result) > requested) {
         LOG_ERR("ZIP", "Could not read more bytes");
         free(buffer);
         return false;
       }
-      const auto dataRead = static_cast<size_t>(readResult);
+      const size_t dataRead = static_cast<size_t>(result);
 
       if (out.write(buffer, dataRead) != dataRead) {
         free(buffer);
