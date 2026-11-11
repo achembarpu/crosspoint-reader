@@ -518,8 +518,8 @@ void WifiSelectionActivity::checkConnectionStatus() {
   }
 
   const wl_status_t status = WiFi.status();
-  const unsigned long timeoutMs = autoConnecting ? AUTO_CONNECTION_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
-  const WifiConnectionOutcome outcome = wifiConnectionOutcome(status, millis() - connectionStartTime, timeoutMs);
+  const WifiConnectionOutcome outcome =
+      wifiConnectionOutcome(status, millis() - connectionStartTime, WIFI_CONNECTION_TIMEOUT_MS);
 
   if (outcome == WifiConnectionOutcome::Connected) {
     // Successfully connected
@@ -608,10 +608,14 @@ void WifiSelectionActivity::loop() {
       onComplete(false);
       return;
     }
-    if (autoConnecting && mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    int tapX = 0;
+    int tapY = 0;
+    if (autoConnecting &&
+        (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(tapX, tapY))) {
       autoConnecting = false;
       manualNetworkListRequested = true;
       requestUpdate();
+      return;
     }
     processWifiScanResults();
     return;
@@ -625,7 +629,9 @@ void WifiSelectionActivity::loop() {
         onComplete(false);
         return;
       }
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      int tapX = 0;
+      int tapY = 0;
+      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(tapX, tapY)) {
         showNetworkListFromAutoConnect();
         return;
       }
@@ -1076,6 +1082,13 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
       const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_SHOW_NETWORKS), "", "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     }
+  }
+  if (autoConnecting && mappedInput.hasTouch()) {
+    char hint[80];
+    snprintf(hint, sizeof(hint), "%s: %s", tr(STR_STATE_TAP), tr(STR_WIFI_NETWORKS));
+    GUI.drawHelpText(renderer,
+                     Rect{screen->x, screen->y + screen->height - metrics->contentSidePadding - 15, screen->width, 20},
+                     hint);
   }
 }
 
