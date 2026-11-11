@@ -11,8 +11,8 @@
 
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
-#include <vector>
 
 #include "XtcTypes.h"
 
@@ -75,7 +75,7 @@ class XtcParser {
   const std::string& getAuthor() const { return m_author; }
 
   bool hasChapters() const { return m_hasChapters; }
-  const std::vector<ChapterInfo>& getChapters();
+  std::span<const ChapterInfo> getChapters();
 
   // Validation
   static bool isValidXtcFile(const char* filepath);
@@ -88,7 +88,8 @@ class XtcParser {
   std::string m_filepath;
   bool m_isOpen;
   XtcHeader m_header;
-  std::vector<ChapterInfo> m_chapters;
+  std::unique_ptr<ChapterInfo[]> m_chapters;
+  size_t m_chapterCount = 0;
   std::string m_title;
   std::string m_author;
   uint16_t m_defaultWidth;
