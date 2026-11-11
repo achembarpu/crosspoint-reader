@@ -170,8 +170,7 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
     size_t coverPageSize;
     uint8_t* coverPageData = readItemContentsToBytes(opfParser.guideCoverPageHref, &coverPageSize, true);
     if (coverPageData) {
-      const std::string coverPageHtml(reinterpret_cast<char*>(coverPageData), coverPageSize);
-      free(coverPageData);
+      const std::string_view coverPageHtml(reinterpret_cast<char*>(coverPageData), coverPageSize);
 
       // Determine base path of the cover page for resolving relative image references
       std::string coverPageBase;
@@ -188,7 +187,7 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
           pos += strlen(pattern);
           const auto endPos = coverPageHtml.find('"', pos);
           if (endPos != std::string::npos) {
-            const auto ref = std::string_view{coverPageHtml}.substr(pos, endPos - pos);
+            const auto ref = coverPageHtml.substr(pos, endPos - pos);
             // Cover BMP generation supports JPG/PNG/GIF. Skip unsupported wrappers so a later
             // supported raster image can still be selected.
             if (FsHelpers::hasPngExtension(ref) || FsHelpers::hasJpgExtension(ref) || FsHelpers::hasGifExtension(ref)) {
@@ -200,6 +199,8 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
         }
         if (!imageRef.empty()) break;
       }
+
+      free(coverPageData);
 
       if (!imageRef.empty()) {
         bookMetadata.coverItemHref = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(coverPageBase + imageRef));
