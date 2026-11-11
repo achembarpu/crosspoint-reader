@@ -65,7 +65,20 @@ enum class BmpReaderError : uint8_t {
 
 class Bitmap {
  public:
+  struct HeaderInfo {
+    int width = 0;
+    int height = 0;
+    int rowBytes = 0;
+    uint32_t dataOffset = 0;
+    uint32_t paletteOffset = 0;
+    uint32_t colorsUsed = 0;
+    uint16_t bpp = 0;
+    bool topDown = false;
+  };
+
   static const char* errorToString(BmpReaderError err);
+  // Validates the shared BMP header and layout without allocating a palette.
+  static BmpReaderError readHeader(HalFile& file, HeaderInfo& info);
 
   explicit Bitmap(HalFile& file, bool dithering = false, bool originalThresholds = false)
       : file(file), dithering(dithering), originalThresholds(originalThresholds) {}

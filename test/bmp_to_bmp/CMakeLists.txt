@@ -18,6 +18,8 @@ foreach(variant IN ITEMS Default C3Enabled S3Model)
   target_compile_definitions(${target} PRIVATE BMP_ROW_TEST_VARIANT="${variant}")
   if(variant STREQUAL "Default")
     target_sources(${target} PRIVATE BmpToBmpTest.cpp ${REPO_ROOT}/lib/BmpToBmpConverter/BmpToBmpConverter.cpp)
+    target_sources(${target} PRIVATE ${REPO_ROOT}/src/activities/boot_sleep/OverlayBmp.cpp)
+    target_include_directories(${target} PRIVATE ${REPO_ROOT}/src/activities/boot_sleep)
     target_include_directories(${target} BEFORE PRIVATE ${REPO_ROOT}/test/gif_support/stubs)
     target_include_directories(${target} PRIVATE
       ${REPO_ROOT}/lib/BmpToBmpConverter
