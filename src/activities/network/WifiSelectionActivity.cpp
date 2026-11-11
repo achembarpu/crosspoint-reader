@@ -12,6 +12,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "WifiConnectionStatus.h"
 #include "WifiCredentialStore.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -500,8 +501,10 @@ void WifiSelectionActivity::checkConnectionStatus() {
   }
 
   const wl_status_t status = WiFi.status();
+  const unsigned long timeoutMs = autoConnecting ? AUTO_CONNECTION_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
+  const WifiConnectionOutcome outcome = wifiConnectionOutcome(status, millis() - connectionStartTime, timeoutMs);
 
-  if (status == WL_CONNECTED) {
+  if (outcome == WifiConnectionOutcome::Connected) {
     // Successfully connected
     IPAddress ip = WiFi.localIP();
     char ipStr[16];
@@ -561,25 +564,15 @@ void WifiSelectionActivity::checkConnectionStatus() {
     return;
   }
 
-  if (status == WL_CONNECT_FAILED || status == WL_NO_SSID_AVAIL) {
+  if (outcome == WifiConnectionOutcome::Failed || outcome == WifiConnectionOutcome::NetworkNotFound ||
+      outcome == WifiConnectionOutcome::TimedOut) {
+    if (outcome != WifiConnectionOutcome::Failed) WiFi.disconnect();
     connectionError = tr(STR_ERROR_GENERAL_FAILURE);
-    if (status == WL_NO_SSID_AVAIL) {
+    if (outcome == WifiConnectionOutcome::NetworkNotFound) {
       connectionError = tr(STR_ERROR_NETWORK_NOT_FOUND);
+    } else if (outcome == WifiConnectionOutcome::TimedOut) {
+      connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
     }
-    if (autoConnecting) {
-      handleAutoConnectFailure();
-      return;
-    }
-    state = WifiSelectionState::CONNECTION_FAILED;
-    requestUpdate();
-    return;
-  }
-
-  // Check for timeout
-  const unsigned long timeoutMs = autoConnecting ? AUTO_CONNECTION_TIMEOUT_MS : CONNECTION_TIMEOUT_MS;
-  if (millis() - connectionStartTime > timeoutMs) {
-    WiFi.disconnect();
-    connectionError = tr(STR_ERROR_CONNECTION_TIMEOUT);
     if (autoConnecting) {
       handleAutoConnectFailure();
       return;
