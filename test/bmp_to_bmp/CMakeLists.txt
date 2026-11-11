@@ -1,5 +1,6 @@
 add_executable(BmpToBmpTest BmpToBmpTest.cpp
   ${REPO_ROOT}/lib/BmpToBmpConverter/BmpToBmpConverter.cpp
+  ${REPO_ROOT}/src/activities/boot_sleep/OverlayBmp.cpp
   ${REPO_ROOT}/lib/GfxRenderer/Bitmap.cpp
   ${REPO_ROOT}/lib/GfxRenderer/BitmapHelpers.cpp)
 target_include_directories(BmpToBmpTest PRIVATE
@@ -8,6 +9,7 @@ target_include_directories(BmpToBmpTest PRIVATE
   ${REPO_ROOT}/lib/BmpToBmpConverter
   ${REPO_ROOT}/lib/GifSupport
   ${REPO_ROOT}/lib/GfxRenderer
+  ${REPO_ROOT}/src/activities/boot_sleep
   ${REPO_ROOT}/lib/Memory)
 target_link_libraries(BmpToBmpTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(BmpToBmpTest)
