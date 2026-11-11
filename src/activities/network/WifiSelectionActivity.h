@@ -91,7 +91,7 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   // True from the Confirm press that stops auto-connect until that button is released.
   bool manualNetworkListRequested = false;
 
-  // Saved SSIDs already attempted during the current auto-connect session.
+  // Saved SSIDs attempted in the current direct-or-scanned connection phase.
   std::vector<std::string> autoAttemptedSsids;
 
   // Save/forget prompt selection (0 = Yes, 1 = No)

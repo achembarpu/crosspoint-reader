@@ -441,6 +441,9 @@ void WifiSelectionActivity::handleAutoConnectFailure() {
     return;
   }
 
+  // The direct last-network attempt happened before a scan. A visible result
+  // gets one fresh attempt, just like selecting that network from the list.
+  autoAttemptedSsids.clear();
   startWifiScan(true);
 }
 

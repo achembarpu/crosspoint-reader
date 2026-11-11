@@ -60,11 +60,13 @@ struct WifiSelectionActivity {
   void checkConnectionStatus() { ++connectionChecks; }
   bool tryAutoConnectCredential(const WifiCredential&);
   bool tryNextSavedNetworkFromScan();
+  void handleAutoConnectFailure();
   void showNetworkListFromAutoConnect();
   void loop();
 };
 ''' + method("bool WifiSelectionActivity::tryAutoConnectCredential(const WifiCredential& cred)") + method(
     "bool WifiSelectionActivity::tryNextSavedNetworkFromScan()") + method(
+    "void WifiSelectionActivity::handleAutoConnectFailure()") + method(
     "void WifiSelectionActivity::showNetworkListFromAutoConnect()") + loop + r'''
 int main() {
   WIFI_STORE.credentials = {{"a", "password"}, {"b", "password"}, {"c", "password"}};
@@ -74,6 +76,19 @@ int main() {
   assert(joins.tryNextSavedNetworkFromScan() && joins.selectedSSID == "b");
   assert(joins.tryNextSavedNetworkFromScan() && joins.selectedSSID == "c");
   assert(!joins.tryNextSavedNetworkFromScan() && joins.tries == 3);
+
+  WifiSelectionActivity retry;
+  assert(retry.tryAutoConnectCredential(WIFI_STORE.credentials[0]));
+  retry.handleAutoConnectFailure();
+  assert(retry.state == WifiSelectionState::SCANNING && retry.autoAttemptedSsids.empty());
+  retry.networks = {{"a", true}, {"b", true}, {"c", true}};
+  assert(retry.tryNextSavedNetworkFromScan() && retry.selectedSSID == "a");
+  retry.handleAutoConnectFailure();
+  assert(retry.selectedSSID == "b");
+  retry.handleAutoConnectFailure();
+  assert(retry.selectedSSID == "c");
+  retry.handleAutoConnectFailure();
+  assert(retry.state == WifiSelectionState::NETWORK_LIST && retry.tries == 4);
 
   WifiSelectionActivity scan;
   scan.mappedInput.tap = true; scan.loop();
