@@ -264,6 +264,10 @@ void WifiSelectionActivity::processWifiScanResults() {
     }
   }
 
+  // The SDK's scan records are no longer used; release them before building
+  // the persistent list and its row/status strings.
+  WiFi.scanDelete();
+
   // Sort: saved-password networks first, then by signal strength (strongest first)
   std::sort(networks.begin(), networks.end(), [](const WifiNetworkInfo& a, const WifiNetworkInfo& b) {
     if (a.hasSavedPassword != b.hasSavedPassword) {
@@ -275,8 +279,6 @@ void WifiSelectionActivity::processWifiScanResults() {
   realNetworkCount = networks.size();
   appendHiddenNetworkEntry();
   rebuildNetworkRowItems();
-
-  WiFi.scanDelete();
 
   if (autoConnecting && !manualNetworkListRequested && tryNextSavedNetworkFromScan()) {
     return;
