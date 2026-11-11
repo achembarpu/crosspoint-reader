@@ -8,8 +8,8 @@
 #pragma once
 
 #include <memory>
+#include <span>
 #include <string>
-#include <vector>
 
 #include "Xtc/XtcParser.h"
 #include "Xtc/XtcTypes.h"
@@ -57,7 +57,7 @@ class Xtc {
   std::string getTitle() const;
   std::string getAuthor() const;
   bool hasChapters() const;
-  const std::vector<xtc::ChapterInfo>& getChapters();
+  std::span<const xtc::ChapterInfo> getChapters();
 
   // Cover image support (for sleep screen)
   std::string getCoverBmpPath() const;
