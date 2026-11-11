@@ -186,9 +186,9 @@ void trimSurroundingPunctuationAndFootnote(std::vector<CodepointInfo>& cps) {
     }
   }
 
-  while (!cps.empty() && isPunctuation(cps.front().value)) {
-    cps.erase(cps.begin());
-  }
+  size_t leading = 0;
+  while (leading < cps.size() && isPunctuation(cps[leading].value)) ++leading;
+  if (leading != 0) cps.erase(cps.begin(), cps.begin() + leading);
   while (!cps.empty() && isPunctuation(cps.back().value)) {
     cps.pop_back();
   }

@@ -96,7 +96,7 @@ void appendSegmentPatternBreaks(const std::vector<CodepointInfo>& cps, const Lan
     }
 
     if (i > segStart) {
-      std::vector<CodepointInfo> segment(cps.begin() + segStart, cps.begin() + i);
+      const auto segment = std::span<const CodepointInfo>(cps).subspan(segStart, i - segStart);
       auto segIndexes = hyphenator.breakIndexes(segment);
 
       if (includeFallback && segIndexes.empty()) {
