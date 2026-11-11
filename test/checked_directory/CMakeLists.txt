@@ -1,0 +1,8 @@
+add_executable(CheckedDirectoryTest CheckedDirectoryTest.cpp)
+target_include_directories(CheckedDirectoryTest PRIVATE ${REPO_ROOT}/lib/hal ${REPO_ROOT}/src/util)
+target_compile_options(CheckedDirectoryTest PRIVATE -UNDEBUG)
+add_test(NAME CheckedDirectoryTest COMMAND CheckedDirectoryTest)
+add_executable(BookCacheInvalidationTest BookCacheInvalidationTest.cpp ${REPO_ROOT}/src/util/BookCacheUtils.cpp)
+target_include_directories(BookCacheInvalidationTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${REPO_ROOT}/src/util)
+target_compile_options(BookCacheInvalidationTest PRIVATE -UNDEBUG)
+add_test(NAME BookCacheInvalidationTest COMMAND BookCacheInvalidationTest)

@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "ProtectedFileReplacement.h"
+
 // Structure to hold file information
 struct FileInfo {
   String name;
@@ -34,15 +36,15 @@ class CrossPointWebServer {
 
   // Used by POST upload handler
   struct UploadState {
-    HalFile file;
     String fileName;
     String path = "/";
     size_t size = 0;
     bool success = false;
     String error = "";
-    // Overwriting an existing file: data goes to "<file>.part", which replaces
-    // the file only after the whole upload is written.
-    bool staged = false;
+    bool destinationExisted = false;
+    bool admission = false;
+    bool transaction = false;
+    ProtectedFileReplacement replacement;
 
     // Upload write buffer - batches small writes into larger SD card operations
     // 4KB is a good balance: large enough to reduce syscall overhead, small enough
