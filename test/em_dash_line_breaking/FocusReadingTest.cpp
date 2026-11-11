@@ -53,3 +53,54 @@ TEST(FocusReading, PreservesLetterOrderAndRunPlacement) {
     }
   }
 }
+
+TEST(FocusReading, AlternatingSegmentsKeepNfcSourceRangesAndEmphasis) {
+  GfxRenderer renderer;
+  ParsedText text(false, true);
+  text.addWord("ab!cafe\xCC\x81?xyz—p", EpdFontFamily::REGULAR, false, false, 100);
+  const std::vector<std::string> expected = {"ab", "!", "café", "?", "xyz", "—", "p"};
+  const uint32_t starts[] = {100, 102, 103, 108, 109, 112, 113};
+  const uint32_t ends[] = {102, 103, 108, 109, 112, 113, 114};
+  const uint8_t boundaries[] = {1, 0, 1, 0, 1, 0, 0};
+  size_t count = 0;
+  text.layoutAndExtractLines(renderer, 0, 600, [&](std::unique_ptr<TextBlock> block, auto) {
+    for (uint16_t i = 0; i < block->wordCount(); ++i) {
+      ASSERT_LT(count, expected.size());
+      EXPECT_EQ(block->wordText(i), expected[count]);
+      EXPECT_EQ(block->wordSourceRange(i).start, starts[count]);
+      EXPECT_EQ(block->wordSourceRange(i).end, ends[count]);
+      EXPECT_EQ(block->focusBoundary(i), boundaries[count]);
+      if (count == expected.size() - 1) EXPECT_TRUE(block->wordStyle(i) & EpdFontFamily::BOLD);
+      ++count;
+    }
+  });
+  EXPECT_EQ(count, expected.size());
+}
+
+TEST(FocusReading, HandlesEmptyPunctuationAndLongWords) {
+  std::string alternating;
+  for (int i = 0; i < 100; ++i) alternating += "a!";
+  const std::vector<std::pair<std::string, size_t>> cases = {
+      {"", 0}, {"!?123", 1}, {std::string(180, 'a'), 1}, {alternating, 200}};
+  for (const auto& [word, expectedTokens] : cases) {
+    SCOPED_TRACE(word);
+    GfxRenderer renderer;
+    ParsedText text(false, true);
+    text.addWord(word, EpdFontFamily::REGULAR, false, false, 100);
+    std::string actual;
+    size_t tokens = 0;
+    uint32_t previousEnd = 100;
+    text.layoutAndExtractLines(renderer, 0, 4000, [&](std::unique_ptr<TextBlock> block, auto) {
+      for (uint16_t i = 0; i < block->wordCount(); ++i) {
+        actual += block->wordText(i);
+        EXPECT_EQ(block->wordSourceRange(i).start, previousEnd);
+        previousEnd = block->wordSourceRange(i).end;
+        if (word == "!?123") EXPECT_EQ(block->focusBoundary(i), 0);
+        ++tokens;
+      }
+    });
+    EXPECT_EQ(actual, word);
+    EXPECT_EQ(tokens, expectedTokens);
+    EXPECT_EQ(previousEnd, 100 + word.size());
+  }
+}
