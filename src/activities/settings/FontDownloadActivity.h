@@ -1,8 +1,9 @@
 #pragma once
 
+#include <FontManifestList.h>
+
 #include <memory>
 #include <string>
-#include <vector>
 
 #include "FontInstaller.h"
 #include "SdCardFont.h"
@@ -88,16 +89,16 @@ class FontDownloadActivity final : public UiListActivity {
   std::unique_ptr<char[]> stringArena_;
   uint32_t arenaUsed_ = 0;
   uint32_t arenaCapacity_ = 0;
-  std::vector<ManifestFamily> families_;
+  FontManifestList<ManifestFamily> families_;
   // Every family's files back to back; sized once from the manifest, so it is
   // allocated nothrow like the arena rather than through vector::reserve.
   std::unique_ptr<ManifestFile[]> files_;
   uint32_t fileEntryCount_ = 0;
   // Manifest-defined labels are dynamic; cap them at the 32-bit membership
   // mask and retain only labels after parsing so group tags consume no steady-state heap.
-  std::vector<StrRef> scriptGroupLabels_;
+  FontManifestList<StrRef> scriptGroupLabels_;
   // One 4-byte index per manifest family, allocated once and reused for every group.
-  std::vector<int> filteredIndices_;
+  FontManifestList<int> filteredIndices_;
   freeink::ui::ListNav groupNav_;
 
   // Download progress
@@ -115,8 +116,8 @@ class FontDownloadActivity final : public UiListActivity {
 
   // Shared cache for group and family rows. It is rebuilt only when the visible
   // list changes, never for cursor movement or tap flash repaints.
-  std::vector<std::string> rowLabels_;
-  std::vector<freeink::ui::ListItem> rowItems_;
+  FontManifestList<std::string> rowLabels_;
+  FontManifestList<freeink::ui::ListItem> rowItems_;
   bool rowsDirty_ = true;
   void rebuildRowItems();
   void rebuildGroupRowItems();
@@ -137,7 +138,6 @@ class FontDownloadActivity final : public UiListActivity {
 
   void onWifiSelectionComplete(bool success);
   bool fetchAndParseManifest();
-  bool parseManifest(HalFile& manifestFile);
   // cppcheck-suppress arithOperationsOnVoidPointer // unique_ptr<char[]>::get() is char*, not void*
   const char* str(StrRef ref) const { return stringArena_ ? stringArena_.get() + ref : ""; }
   // Returns false if the string does not fit the arena reserved for the manifest.
