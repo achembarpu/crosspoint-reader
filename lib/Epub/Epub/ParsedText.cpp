@@ -611,34 +611,14 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
 
   // --- FOCUS READING LOGIC BELOW ---
 
-  // Worst case: a segment boundary on each byte (highly punctuated UTF-8 text).
-  ensureTokenCapacity(word.length());
-
-  // Lambda helper to process and push individual sub-segments of the string
-  // Use std::string_view to avoid heap allocations when slicing
-  auto processSegment = [&](std::string_view segment, bool isWord, bool attach, bool noSpaceBefore) {
-    const unsigned char* wordBegin = reinterpret_cast<const unsigned char*>(word.data());
-    const unsigned char* segmentBegin = reinterpret_cast<const unsigned char*>(segment.data());
-    uint32_t segmentLength = 0;
-    const unsigned char* offsetPtr = wordBegin;
-    while (offsetPtr < segmentBegin) {
-      utf8NextCodepoint(&offsetPtr);
-      segmentLength++;
-    }
-    const uint32_t segmentOffset = sourceOffsetAfter(visibleTextOffset, segmentLength);
+  // Count codepoints while finding segment boundaries. Reserve only for the
+  // tokens actually produced, rather than for every byte in the input word.
+  auto processSegment = [&](std::string_view segment, const bool isWord, const bool attach, const bool noSpaceBefore,
+                            const uint32_t segmentOffset, const size_t charCount) {
     if (!isWord) {
       // Punctuation and Numbers stay regular
       pushStyledToken(segment, baseStyle, attach, noSpaceBefore, /*focusBoundary=*/0, segmentOffset, false);
     } else {
-      size_t charCount = 0;
-      const unsigned char* countPtr = reinterpret_cast<const unsigned char*>(segment.data());
-      const unsigned char* countEnd = countPtr + segment.length();
-
-      while (countPtr < countEnd) {
-        utf8NextCodepoint(&countPtr);
-        charCount++;
-      }
-
       // Target 45% for 1-bold at 4 chars and 3-bold at 7 chars with floor truncation
       constexpr size_t FOCUS_READING_PERCENT = 45;
       size_t targetBoldChars = (charCount * FOCUS_READING_PERCENT) / 100;
@@ -649,7 +629,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
         pushStyledToken(segment, static_cast<EpdFontFamily::Style>(baseStyle | EpdFontFamily::BOLD), attach,
                         noSpaceBefore, /*focusBoundary=*/0, segmentOffset, false);
       } else {
-        countPtr = reinterpret_cast<const unsigned char*>(segment.data());
+        const unsigned char* countPtr = reinterpret_cast<const unsigned char*>(segment.data());
         for (size_t i = 0; i < targetBoldChars; ++i) {
           utf8NextCodepoint(&countPtr);
         }
@@ -672,6 +652,8 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
   bool inWordSegment = isWordCharacter(firstCp);
 
   bool isFirstSegment = true;
+  uint32_t segmentOffset = visibleTextOffset;
+  uint32_t segmentCodepoints = 1;
 
   while (ptr < end) {
     const unsigned char* currentCpStart = ptr;
@@ -680,6 +662,21 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
 
     // Whenever the character type flips, slice off the segment we just completed and process it
     if (isWordChar != inWordSegment) {
+      if (isFirstSegment) {
+        // Only words containing a boundary need a second scan. Count the
+        // remaining transitions before growing the parallel token arrays.
+        size_t tokenCount = 2;
+        bool nextIsWord = isWordChar;
+        const unsigned char* lookahead = ptr;
+        while (lookahead < end) {
+          const bool isWord = isWordCharacter(utf8NextCodepoint(&lookahead));
+          if (isWord != nextIsWord) {
+            ++tokenCount;
+            nextIsWord = isWord;
+          }
+        }
+        ensureTokenCapacity(tokenCount);
+      }
       size_t segmentLen = currentCpStart - segmentStart;
       std::string_view segment(reinterpret_cast<const char*>(segmentStart), segmentLen);
 
@@ -690,22 +687,27 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
       const bool breakAfterPrev =
           !isFirstSegment && !words.empty() && endsWithBreakableHyphen(wordStore.view(words.back()));
       processSegment(segment, inWordSegment, isFirstSegment ? effectiveAttachToPrevious : true,
-                     isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev);
+                     isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev, segmentOffset, segmentCodepoints);
 
       // Setup for the next segment
+      segmentOffset = sourceOffsetAfter(segmentOffset, segmentCodepoints);
+      segmentCodepoints = 1;
       segmentStart = currentCpStart;
       inWordSegment = isWordChar;
       isFirstSegment = false;
+    } else {
+      ++segmentCodepoints;
     }
   }
 
   // Process the final remaining segment
+  if (isFirstSegment) ensureTokenCapacity(1);
   size_t segmentLen = end - segmentStart;
   std::string_view segment(reinterpret_cast<const char*>(segmentStart), segmentLen);
   const bool breakAfterPrev =
       !isFirstSegment && !words.empty() && endsWithBreakableHyphen(wordStore.view(words.back()));
   processSegment(segment, inWordSegment, isFirstSegment ? effectiveAttachToPrevious : true,
-                 isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev);
+                 isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev, segmentOffset, segmentCodepoints);
   if (wordStartsRtl) {
     hasRtlWord = true;
   }
