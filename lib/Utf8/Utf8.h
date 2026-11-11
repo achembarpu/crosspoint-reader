@@ -21,6 +21,8 @@ void utf8TruncateChars(std::string& str, size_t numChars);
 // Report absorbed input codepoint positions when requested; return empty if the callback fails.
 std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, void*) = nullptr,
                            void* context = nullptr);
+// Reuse the input's storage when an owned string needs no composition.
+std::string utf8ComposeNfc(std::string&& in, bool (*onAbsorbed)(uint32_t, void*) = nullptr, void* context = nullptr);
 
 // Compose a null-terminated display buffer without allocating or growing it.
 // Uncomposed bytes (including malformed UTF-8) are preserved unchanged.
