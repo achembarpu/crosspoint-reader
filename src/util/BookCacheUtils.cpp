@@ -2,9 +2,13 @@
 
 #include <Epub.h>
 #include <FsHelpers.h>
+#include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <Xtc.h>
+#include <strings.h>
 
+#include "BookCacheDerived.h"
 #include "ClippingStore.h"
 
 bool isBookCacheDirectoryName(const char* name) {
@@ -30,6 +34,87 @@ void clearBookCache(const std::string& path) {
     return;
   }
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
+}
+
+namespace {
+struct CacheSearch {
+  const char* name;
+  bool found = false;
+  bool directory = false;
+};
+
+bool findCacheRoot(const char* name, bool isDir, void* context) {
+  auto& search = *static_cast<CacheSearch*>(context);
+  if (!strcasecmp(name, search.name)) {
+    if (search.found) return false;
+    search.found = true;
+    search.directory = isDir;
+  }
+  return true;
+}
+
+struct GeneratedDirectory {
+  std::string path;
+  bool sections;
+};
+
+bool removeGeneratedChild(const char* name, bool isDir, void* context) {
+  auto& directory = *static_cast<GeneratedDirectory*>(context);
+  if (isDir) return true;  // Preserve unknown user directories.
+  const char* p = name;
+  if (!directory.sections && !strncasecmp(p, ".tmp_", 5)) p += 5;
+  if (!book_cache_derived::digits(p)) return true;
+  const bool generated =
+      directory.sections ? (!strcasecmp(p, ".bin") || !strcasecmp(p, ".bin.part")) : !strcasecmp(p, ".html");
+  if (!generated) return true;
+  return Storage.remove((directory.path + "/" + name).c_str());
+}
+
+bool removeDerived(const char* name, bool isDir, void* context) {
+  const auto kind = book_cache_derived::classify(name, isDir);
+  if (kind == book_cache_derived::Kind::Keep) return true;
+  const std::string path = *static_cast<const std::string*>(context) + "/" + name;
+  if (kind == book_cache_derived::Kind::File) return Storage.remove(path.c_str());
+  GeneratedDirectory directory{path, !strcasecmp(name, "sections")};
+  return Storage.visitDirectoryChecked(path.c_str(), removeGeneratedChild, &directory);
+}
+
+bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
+  if (!isDir) return true;
+  const char* suffix = nullptr;
+  if (!strncasecmp(name, "epub_", 5)) suffix = name + 5;
+  if (!strncasecmp(name, "xtc_", 4) || !strncasecmp(name, "txt_", 4)) suffix = name + 4;
+  if (!suffix || !book_cache_derived::digits(suffix) || *suffix != '\0') return true;
+  std::string root = std::string("/.crosspoint/") + name;
+  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &root);
+}
+}  // namespace
+
+bool invalidateBookDerivedCache(const std::string& path) {
+  std::string root;
+  if (FsHelpers::hasReflowableBookExtension(path)) {
+    auto book = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+    if (!book) return false;
+    root = book->getCachePath();
+  } else if (FsHelpers::hasXtcExtension(path)) {
+    auto book = makeUniqueNoThrow<Xtc>(path, "/.crosspoint");
+    if (!book) return false;
+    root = book->getCachePath();
+  } else {
+    return true;
+  }
+
+  const auto slash = root.find_last_of('/');
+  if (slash == std::string::npos) return false;
+  CacheSearch search{root.c_str() + slash + 1};
+  if (!Storage.visitDirectoryChecked("/.crosspoint", findCacheRoot, &search)) return false;
+  if (!search.found) return true;
+  if (!search.directory) return false;
+  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &root);
+}
+
+bool invalidateAllBookDerivedCaches() {
+  return Storage.visitDirectoryChecked("/.crosspoint", invalidateCacheDirectory, nullptr);
 }
 
 bool removeBookFile(const std::string& path) {

@@ -3,11 +3,22 @@
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <HiddenItems.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
+#include <Memory.h>
+#include <strings.h>
+
+#include <algorithm>
+#include <functional>
 
 #include "ClippingStore.h"
+#include "CrossPointState.h"
 #include "ProtectedPaths.h"
+#include "RecentBooksStore.h"
+#include "TransferAdmission.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookmarkUtil.h"
+#include "util/StoragePathUtils.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
@@ -47,80 +58,106 @@ bool WebDAVHandler::canRaw(WebServer& server, const String& uri) {
 
 void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   (void)uri;
+  const auto endAdmission = [this]() {
+    if (_putAdmission) transferadmission::end();
+    _putAdmission = false;
+  };
+  const auto cancelReplacement = [this, &endAdmission]() {
+    _replacement.abort();
+    const auto recovered = ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+    if (recovered == ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
+      transferadmission::setRecoveryRequired();
+      _putAdmission = false;
+      _putUnavailable = true;
+    } else {
+      endAdmission();
+    }
+    _putTransaction = false;
+  };
   if (raw.status == RAW_START) {
+    _putOk = false;
+    _putExisted = false;
+    _putAdmission = false;
+    _putTransaction = false;
+    _putUnavailable = false;
     _putPath = getRequestPath(server);
-    if (isProtectedPath(_putPath)) {
-      _putOk = false;
+    if (isProtectedPath(_putPath)) return;
+    if (!transferadmission::tryBegin(false)) {
+      _putUnavailable = true;
       return;
     }
-
-    // Ensure parent directory exists
-    int lastSlash = _putPath.lastIndexOf('/');
+    _putAdmission = true;
+    const int lastSlash = _putPath.lastIndexOf('/');
     if (lastSlash > 0) {
-      String parentPath = _putPath.substring(0, lastSlash);
-      if (!Storage.exists(parentPath.c_str())) {
-        _putOk = false;
+      const String parent = _putPath.substring(0, lastSlash);
+      if (!parent.isEmpty() && !Storage.exists(parent.c_str())) {
+        endAdmission();
         return;
       }
     }
-
-    if (_putFile) _putFile.close();
-    _putExisted = Storage.exists(_putPath.c_str());
-
-    if (_putExisted) {
-      HalFile existing = Storage.open(_putPath.c_str());
-      if (existing && existing.isDirectory()) {
-        existing.close();
-        _putOk = false;
+    HalFile existing = Storage.open(_putPath.c_str());
+    if (existing) {
+      if (existing.isDirectory() || !existing.close()) {
+        endAdmission();
         return;
       }
-      if (existing) existing.close();
+      _putExisted = true;
+    } else if (!isPathDefinitelyAbsent(_putPath.c_str())) {
+      endAdmission();
+      return;
     }
-
-    // Write to a temp file to avoid destroying the original on failed upload
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
-    _putOk = Storage.openFileForWrite("DAV", tempPath, _putFile);
-    LOG_DBG("DAV", "PUT START: %s", _putPath.c_str());
-
-  } else if (raw.status == RAW_WRITE) {
-    if (_putFile && _putOk) {
-      resetTaskWatchdogIfSubscribed();
-      size_t written = _putFile.write(raw.buf, raw.currentSize);
-      if (written != raw.currentSize) {
-        _putOk = false;
-      }
-    }
-
-  } else if (raw.status == RAW_END) {
-    if (_putFile && !_putFile.close()) {
-      LOG_ERR("DAV", "PUT close failed: %s", _putPath.c_str());
-      _putOk = false;
-    }
-    if (_putOk) {
-      String tempPath = _putPath + ".davtmp";
-      if (_putExisted) Storage.remove(_putPath.c_str());
-      HalFile tmp = Storage.open(tempPath.c_str());
-      if (tmp) {
-        _putOk = tmp.rename(_putPath.c_str());
-        tmp.close();
+    const auto result = _replacement.begin(_putPath.c_str(), _putExisted, isPathDefinitelyAbsent);
+    if (result != ProtectedFileReplacement::BeginResult::Ready) {
+      if (result == ProtectedFileReplacement::BeginResult::RecoveryRequired) {
+        transferadmission::setRecoveryRequired();
+        _putAdmission = false;
+        _putUnavailable = true;
       } else {
-        _putOk = false;
+        endAdmission();
       }
-      if (!_putOk) Storage.remove(tempPath.c_str());
+      return;
     }
-    LOG_DBG("DAV", "PUT END: %u bytes, ok=%d", raw.totalSize, _putOk);
-
+    _putTransaction = true;
+    _putOk = true;
+  } else if (raw.status == RAW_WRITE) {
+    if (!_putOk || !_putTransaction) return;
+    HalFile& file = _replacement.stagedFile();
+    resetTaskWatchdogIfSubscribed();
+    if (!file || file.write(raw.buf, raw.currentSize) != raw.currentSize) _putOk = false;
+  } else if (raw.status == RAW_END) {
+    if (!_putTransaction) {
+      endAdmission();
+    } else if (!_putOk) {
+      cancelReplacement();
+    } else {
+      const auto result = _replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+      _putTransaction = false;
+      _putOk = result == ProtectedFileReplacement::Result::Installed;
+      if (result == ProtectedFileReplacement::Result::NotInstalled) {
+        endAdmission();
+      } else if (!_putOk) {
+        transferadmission::setRecoveryRequired();
+        _putAdmission = false;
+        _putUnavailable = true;
+      } else {
+        endAdmission();
+      }
+    }
   } else if (raw.status == RAW_ABORTED) {
-    if (_putFile) _putFile.close();
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
     _putOk = false;
+    if (_putTransaction)
+      cancelReplacement();
+    else
+      endAdmission();
   }
 }
 
 bool WebDAVHandler::handle(WebServer& server, HTTPMethod method, const String& uri) {
   (void)uri;
+  if (transferadmission::needsRecovery() || transferadmission::isBusy()) {
+    server.send(503, "text/plain", "Transfer recovery required or upload in progress");
+    return true;
+  }
   switch (method) {
     case HTTP_OPTIONS:
       handleOptions(server);
@@ -405,13 +442,11 @@ void WebDAVHandler::handlePut(WebServer& s) {
   }
 
   if (!_putOk) {
-    String tempPath = path + ".davtmp";
-    Storage.remove(tempPath.c_str());
-    s.send(500, "text/plain", "Write failed - incomplete upload or disk full");
+    s.send(_putUnavailable ? 503 : 500, "text/plain", "Write failed or recovery required");
     return;
   }
 
-  clearBookCache(path.c_str());
+  if (library::isLibraryBookFile(path.c_str())) library::markLibraryIndexDirty();
   s.send(_putExisted ? 204 : 201);
   LOG_DBG("DAV", "PUT complete: %s", path.c_str());
 }
@@ -508,171 +543,209 @@ void WebDAVHandler::handleMkcol(WebServer& s) {
   }
 }
 
-// ── MOVE ─────────────────────────────────────────────────────────────────────
-
-void WebDAVHandler::handleMove(WebServer& s) {
-  String srcPath = getRequestPath(s);
-  String dstPath = getDestinationPath(s);
-  bool overwrite = getOverwrite(s);
-
-  LOG_DBG("DAV", "MOVE %s -> %s (overwrite=%d)", srcPath.c_str(), dstPath.c_str(), overwrite);
-
-  if (srcPath == "/" || srcPath.isEmpty()) {
-    s.send(403, "text/plain", "Cannot move root");
-    return;
+// MOVE of reader state needs a separate transaction. Do not detach existing
+// progress, clipping records, or book protection sidecars from their source.
+namespace {
+bool pathOrParentDefinitelyAbsent(std::string path) {
+  if (path.empty() || path.front() != '/') return false;
+  while (path.size() > 1) {
+    if (isPathDefinitelyAbsent(path)) return true;
+    const auto slash = path.find_last_of('/');
+    if (slash == std::string::npos || slash == 0) return false;
+    path.resize(slash);
   }
-
-  if (isProtectedPath(srcPath) || isProtectedPath(dstPath)) {
-    s.send(403, "text/plain", "Forbidden");
-    return;
-  }
-
-  if (dstPath.isEmpty()) {
-    s.send(400, "text/plain", "Missing Destination header");
-    return;
-  }
-
-  if (srcPath == dstPath) {
-    s.send(204);
-    return;
-  }
-
-  if (!Storage.exists(srcPath.c_str())) {
-    s.send(404, "text/plain", "Source not found");
-    return;
-  }
-
-  // Check destination parent exists
-  int lastSlash = dstPath.lastIndexOf('/');
-  if (lastSlash > 0) {
-    String parentPath = dstPath.substring(0, lastSlash);
-    if (!parentPath.isEmpty() && !Storage.exists(parentPath.c_str())) {
-      s.send(409, "text/plain", "Destination parent does not exist");
-      return;
-    }
-  }
-
-  bool dstExists = Storage.exists(dstPath.c_str());
-  if (dstExists && !overwrite) {
-    s.send(412, "text/plain", "Destination exists and Overwrite is F");
-    return;
-  }
-
-  if (dstExists && !removeBookFile(dstPath.c_str())) {
-    s.send(500, "text/plain", "Failed to remove destination");
-    return;
-  }
-
-  HalFile file = Storage.open(srcPath.c_str());
-  if (!file) {
-    s.send(500, "text/plain", "Failed to open source");
-    return;
-  }
-
-  clearBookCache(srcPath.c_str());
-  file.close();
-  const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
-
-  if (success) {
-    s.send(dstExists ? 204 : 201);
-  } else {
-    s.send(500, "text/plain", "Move failed");
-  }
+  return false;
 }
 
-// ── COPY ─────────────────────────────────────────────────────────────────────
+bool referencedByReadingState(const std::string& path, HalFile& source) {
+  const auto referencesSource = [&](const std::string& savedPath) {
+    if (savedPath.empty()) return false;
+    if (savedPath == path) return true;
+    HalFile saved = Storage.open(savedPath.c_str());
+    if (!saved) return !pathOrParentDefinitelyAbsent(savedPath);
+    if (saved.isDirectory()) return !saved.close();
+    const bool sourceEmpty = source.fileSize64() == 0;
+    const bool savedEmpty = saved.fileSize64() == 0;
+    const auto sourceCluster = source.firstCluster();
+    const auto savedCluster = saved.firstCluster();
+    if (!saved.close()) return true;
+    if (sourceEmpty && savedEmpty) return true;
+    if (sourceEmpty != savedEmpty) {
+      const auto nonemptyCluster = sourceEmpty ? savedCluster : sourceCluster;
+      const auto emptyCluster = sourceEmpty ? sourceCluster : savedCluster;
+      return nonemptyCluster < 2 || (emptyCluster >= 2 && emptyCluster == nonemptyCluster);
+    }
+    return sourceCluster < 2 || savedCluster < 2 || sourceCluster == savedCluster;
+  };
+  if (referencesSource(APP_STATE.openEpubPath)) return true;
+  for (const auto& recent : RECENT_BOOKS.getBooks()) {
+    if (referencesSource(recent.path)) return true;
+  }
+  return false;
+}
 
-void WebDAVHandler::handleCopy(WebServer& s) {
-  String srcPath = getRequestPath(s);
-  String dstPath = getDestinationPath(s);
-  bool overwrite = getOverwrite(s);
+bool sourceWithoutState(const std::string& path) {
+  const auto dot = path.find_last_of('.');
+  if (dot != std::string::npos &&
+      (!strcasecmp(path.c_str() + dot, ".key") || !strcasecmp(path.c_str() + dot, ".rights")))
+    return false;
+  if (!isPathDefinitelyAbsent(path + ".key") || !isPathDefinitelyAbsent(path + ".rights")) return false;
+  if (isPathDefinitelyAbsent("/.crosspoint")) return true;
+  HalFile root = Storage.open("/.crosspoint");
+  if (!root || !root.isDirectory() || !root.close()) return false;
+  const std::string hash = std::to_string(std::hash<std::string>{}(path));
+  for (const char* prefix : {"epub_", "txt_", "xtc_"}) {
+    if (!isPathDefinitelyAbsent(std::string("/.crosspoint/") + prefix + hash)) return false;
+  }
+  const std::string bookmarksDir = "/.crosspoint/bookmarks";
+  if (!isPathDefinitelyAbsent(bookmarksDir)) {
+    HalFile bookmarks = Storage.open(bookmarksDir.c_str());
+    if (!bookmarks || !bookmarks.isDirectory() || !bookmarks.close()) return false;
+    const std::string bookmark = BookmarkUtil::getBookmarkPath(path);
+    for (const char* suffix : {"", ".tmp", ".bak"}) {
+      if (!isPathDefinitelyAbsent(bookmark + suffix)) return false;
+    }
+  }
+  const std::string directory = "/.crosspoint/clippings";
+  if (isPathDefinitelyAbsent(directory)) return true;
+  HalFile parent = Storage.open(directory.c_str());
+  if (!parent || !parent.isDirectory() || !parent.close()) return false;
+  const std::string clipping = directory + "/epub_" + hash + ".bin";
+  for (const char* suffix : {"", ".bak", ".tmp", ".deleted", ".migrate.bak"}) {
+    if (!isPathDefinitelyAbsent(clipping + suffix)) return false;
+  }
+  return true;
+}
+}  // namespace
 
-  LOG_DBG("DAV", "COPY %s -> %s (overwrite=%d)", srcPath.c_str(), dstPath.c_str(), overwrite);
+void WebDAVHandler::handleMove(WebServer& s) { copyOrMove(s, true); }
+void WebDAVHandler::handleCopy(WebServer& s) { copyOrMove(s, false); }
 
-  if (isProtectedPath(srcPath) || isProtectedPath(dstPath)) {
+void WebDAVHandler::copyOrMove(WebServer& s, bool move) {
+  const String srcPath = getRequestPath(s);
+  const String dstPath = getDestinationPath(s);
+  if (srcPath == "/" || srcPath.isEmpty() || isProtectedPath(srcPath) || isProtectedPath(dstPath)) {
     s.send(403, "text/plain", "Forbidden");
     return;
   }
-
   if (dstPath.isEmpty()) {
     s.send(400, "text/plain", "Missing Destination header");
     return;
   }
-
+  HalStorage::ExclusiveStorage storage;
+  HalFile source = Storage.open(srcPath.c_str());
+  if (!source) {
+    s.send(isPathDefinitelyAbsent(srcPath.c_str()) ? 404 : 500, "text/plain", "Source unavailable");
+    return;
+  }
+  if (source.isDirectory()) {
+    s.send(403, "text/plain", "Cannot copy or move directories");
+    return;
+  }
+  if (!Storage.hasExactPathSpelling(srcPath.c_str(), false)) {
+    s.send(409, "text/plain", "Source path spelling cannot be verified");
+    return;
+  }
   if (srcPath == dstPath) {
     s.send(204);
     return;
   }
-
-  if (!Storage.exists(srcPath.c_str())) {
-    s.send(404, "text/plain", "Source not found");
+  if (move && (referencedByReadingState(srcPath.c_str(), source) || !sourceWithoutState(srcPath.c_str()))) {
+    s.send(409, "text/plain", "Source has reader state, sidecars, or cannot be checked");
     return;
   }
-
-  HalFile srcFile = Storage.open(srcPath.c_str());
-  if (!srcFile) {
-    s.send(500, "text/plain", "Failed to open source");
-    return;
-  }
-
-  if (srcFile.isDirectory()) {
-    srcFile.close();
-    s.send(403, "text/plain", "Cannot copy directories");
-    return;
-  }
-
-  // Check destination parent exists
-  int lastSlash = dstPath.lastIndexOf('/');
-  if (lastSlash > 0) {
-    String parentPath = dstPath.substring(0, lastSlash);
-    if (!parentPath.isEmpty() && !Storage.exists(parentPath.c_str())) {
-      srcFile.close();
-      s.send(409, "text/plain", "Destination parent does not exist");
+  const int slash = dstPath.lastIndexOf('/');
+  if (slash > 0) {
+    const String parentPath = dstPath.substring(0, slash);
+    HalFile parent = Storage.open(parentPath.c_str());
+    if (!parent || !parent.isDirectory() || !parent.close()) {
+      s.send(409, "text/plain", "Destination parent unavailable");
       return;
     }
   }
-
-  bool dstExists = Storage.exists(dstPath.c_str());
-  if (dstExists && !overwrite) {
-    srcFile.close();
-    s.send(412, "text/plain", "Destination exists and Overwrite is F");
+  HalFile destination = Storage.open(dstPath.c_str());
+  const bool existed = static_cast<bool>(destination);
+  if (existed) {
+    if (!getOverwrite(s)) {
+      s.send(412, "text/plain", "Destination exists and Overwrite is F");
+      return;
+    }
+    if (destination.isDirectory()) {
+      s.send(409, "text/plain", "Destination is a directory");
+      return;
+    }
+    // A failed FAT rename can leave two names sharing a cluster chain.
+    const auto sourceCluster = source.firstCluster();
+    const auto destinationCluster = destination.firstCluster();
+    if (sourceCluster < 2 || destinationCluster < 2 || sourceCluster == destinationCluster || !destination.close()) {
+      s.send(409, "text/plain", "Source and destination cannot be proven independent");
+      return;
+    }
+  } else if (!isPathDefinitelyAbsent(dstPath.c_str())) {
+    s.send(409, "text/plain", "Destination cannot be checked");
     return;
   }
-
-  if (dstExists) {
-    Storage.remove(dstPath.c_str());
-  }
-
-  HalFile dstFile;
-  if (!Storage.openFileForWrite("DAV", dstPath, dstFile)) {
-    srcFile.close();
-    s.send(500, "text/plain", "Failed to create destination");
+  if (!transferadmission::tryBegin(false)) {
+    s.send(503, "text/plain", "Transfer busy or recovery required");
     return;
   }
-
-  // Streaming copy with 4KB buffer on stack
-  uint8_t buf[4096];
-  bool copyOk = true;
-  while (srcFile.available()) {
-    resetTaskWatchdogIfSubscribed();
-    int bytesRead = srcFile.read(buf, sizeof(buf));
-    if (bytesRead <= 0) break;
-    size_t written = dstFile.write(buf, bytesRead);
-    if (written != (size_t)bytesRead) {
-      copyOk = false;
+  ProtectedFileReplacement replacement;
+  const auto begin = replacement.begin(dstPath.c_str(), existed, isPathDefinitelyAbsent);
+  if (begin != ProtectedFileReplacement::BeginResult::Ready) {
+    if (begin == ProtectedFileReplacement::BeginResult::RecoveryRequired)
+      transferadmission::setRecoveryRequired();
+    else
+      transferadmission::end();
+    s.send(503, "text/plain", "Cannot start copy");
+    return;
+  }
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(4096);
+  uint64_t remaining = source.fileSize64();
+  bool ok = static_cast<bool>(buffer);
+  TaskWatchdogYield watchdog;
+  while (ok && remaining) {
+    watchdog.tick();
+    const auto count = static_cast<size_t>(std::min<uint64_t>(remaining, 4096));
+    const int read = source.read(buffer.get(), count);
+    if (read <= 0 || static_cast<size_t>(read) > count ||
+        replacement.stagedFile().write(buffer.get(), read) != static_cast<size_t>(read)) {
+      ok = false;
       break;
     }
+    remaining -= static_cast<size_t>(read);
   }
-
-  srcFile.close();
-  dstFile.close();
-
-  if (copyOk) {
-    s.send(dstExists ? 204 : 201);
-  } else {
-    Storage.remove(dstPath.c_str());
-    s.send(500, "text/plain", "Copy failed - disk full?");
+  if (!source.close()) ok = false;
+  if (!ok) {
+    replacement.abort();
+    if (ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent) ==
+        ProtectedFileReplacement::RecoveryResult::RecoveryRequired)
+      transferadmission::setRecoveryRequired();
+    else
+      transferadmission::end();
+    s.send(500, "text/plain", "Source read or staged copy failed");
+    return;
   }
+  buffer.reset();
+  const auto result = replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+  if (result == ProtectedFileReplacement::Result::NotInstalled) {
+    transferadmission::end();
+    s.send(500, "text/plain", "Copy failed; storage may be full");
+    return;
+  }
+  if (result != ProtectedFileReplacement::Result::Installed) {
+    transferadmission::setRecoveryRequired();
+    s.send(503, "text/plain", "Transfer recovery required");
+    return;
+  }
+  if (library::isLibraryBookFile(srcPath.c_str()) || library::isLibraryBookFile(dstPath.c_str()))
+    library::markLibraryIndexDirty();
+  if (move && !Storage.remove(srcPath.c_str())) {
+    transferadmission::end();
+    s.send(500, "text/plain", "Destination saved, but source could not be removed");
+    return;
+  }
+  transferadmission::end();
+  s.send(existed ? 204 : 201);
 }
 
 // ── LOCK / UNLOCK (dummy for client compatibility) ───────────────────────────

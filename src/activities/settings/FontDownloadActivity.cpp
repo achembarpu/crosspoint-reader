@@ -1083,6 +1083,10 @@ void FontDownloadActivity::render(RenderLock&& lock) {
     }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_RETRY), "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    if (mappedInput.hasTouch()) {
+      GUI.drawHelpText(renderer, Rect{0, pageHeight - metrics.contentSidePadding - 18, pageWidth, 20},
+                       tr(STR_TAP_TO_RETRY));
+    }
   }
 
   renderer.displayBuffer();
