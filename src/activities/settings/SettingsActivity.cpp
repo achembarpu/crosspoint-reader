@@ -100,7 +100,7 @@ void SettingsActivity::rebuildSettings() {
     return sectionFor(setting) == section && showOnDevice(setting);
   });
   settings.clear();
-  settings.reserve(count + EXTRA_ROWS_PER_SECTION);
+  settings.reserve(count + EXTRA_ROWS_PER_SECTION + (section == SettingsSection::General ? 1 : 0));
 
   const auto addAction = [this](SettingsSection target, StrId name, SettingAction action) {
     if (target == section) settings.push_back(SettingInfo::Action(name, action));
@@ -146,6 +146,7 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
+  addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
   rebuildRowItems();
 }
@@ -399,6 +400,18 @@ void SettingsActivity::toggleSelectedSetting() {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
         }
         break;
+      case SettingAction::Restart: {
+        static constexpr StrId OPTIONS[] = {StrId::STR_CANCEL, StrId::STR_RESTART_DEVICE};
+        optionPopup.show(StrId::STR_RESTART_CONFIRM, OPTIONS, 2, 0, [](const int idx) {
+          if (idx != 1) return;
+          // The popup runs on the loop task; serialize the restart overlay
+          // with the shared render task before rebooting to Home.
+          RenderLock lock;
+          silentRestart();
+        });
+        requestUpdate();
+        return;
+      }
       case SettingAction::About:
         if (auto activity = makeUniqueNoThrow<AboutActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(activity), nullptr);
