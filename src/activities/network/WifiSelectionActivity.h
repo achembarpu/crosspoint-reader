@@ -98,9 +98,6 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   int savePromptSelection = 0;
   int forgetPromptSelection = 0;
 
-  // Connection timeout
-  static constexpr unsigned long CONNECTION_TIMEOUT_MS = 15000;
-  static constexpr unsigned long AUTO_CONNECTION_TIMEOUT_MS = 7000;
   unsigned long connectionStartTime = 0;
 
   // A scan that fails is asked for again this many times before the list is shown without it.
