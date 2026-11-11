@@ -145,14 +145,9 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
 
     const uint32_t packed = (static_cast<uint32_t>(fontSlot) << SCAN_FONT_SHIFT) |
                             (static_cast<uint32_t>(resolvedStyle) << SCAN_STYLE_SHIFT) | codepoint;
-    bool found = false;
-    for (uint16_t i = 0; i < scanCodepointCount_; i++) {
-      if (scanCodepoints_[i] == packed) {
-        found = true;
-        break;
-      }
-    }
-    if (found) continue;
+    uint32_t* const end = scanCodepoints_ + scanCodepointCount_;
+    uint32_t* const pos = std::lower_bound(scanCodepoints_, end, packed);
+    if (pos != end && *pos == packed) continue;
 
     if (scanCodepointCount_ >= MAX_SCAN_CODEPOINTS) {
       if (!scanOverflowWarned_) {
@@ -163,7 +158,9 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
       continue;
     }
 
-    scanCodepoints_[scanCodepointCount_++] = packed;
+    std::memmove(pos + 1, pos, static_cast<size_t>(end - pos) * sizeof(*pos));
+    *pos = packed;
+    ++scanCodepointCount_;
     scanGroupCounts_[group]++;
   }
 }
@@ -183,8 +180,6 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
 void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
   manager_->scanMode_ = ScanMode::None;
   if (manager_->scanCodepointCount_ == 0) return;
-
-  std::sort(manager_->scanCodepoints_, manager_->scanCodepoints_ + manager_->scanCodepointCount_);
 
   uint16_t groupStarts[SCAN_GROUP_COUNT] = {};
   for (uint8_t group = 1; group < SCAN_GROUP_COUNT; group++) {
