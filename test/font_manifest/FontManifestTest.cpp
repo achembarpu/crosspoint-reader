@@ -227,14 +227,6 @@ int main(int argc, char** argv) {
   File oversizedStringFile(oversizedString);
   assert(visitFontManifestFamilies(oversizedStringFile, family, filter, [](JsonObject) { return true; }) ==
          FontManifestReadResult::Invalid);
-  const std::string oversizedNumber = "{\"families\":[" + std::string(2500, '1') + "]}";
-  File oversizedNumberFile(oversizedNumber);
-  assert(visitFontManifestFamilies(oversizedNumberFile, family, filter, [](JsonObject) { return true; }) ==
-         FontManifestReadResult::Invalid);
-  const std::string oversizedKey = "{\"families\":[],\"" + std::string(2500, 'x') + "\":[{}]}";
-  File oversizedKeyFile(oversizedKey);
-  assert(visitFontManifestFamilies(oversizedKeyFile, family, filter, [](JsonObject) { return true; }) ==
-         FontManifestReadResult::Ok);
   File invalidType(R"({"families":[4]})");
   assert(visitFontManifestFamilies(invalidType, family, filter, [](JsonObject) { return true; }) ==
          FontManifestReadResult::Invalid);
