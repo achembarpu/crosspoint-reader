@@ -54,17 +54,22 @@
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "activities/network/TransferRecoveryActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/ProtectedFileReplacement.h"
+#include "network/TransferAdmission.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
+#include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
 #include "util/TaskWatchdog.h"
+#include "util/StoragePathUtils.h"
 #include "util/Timezones.h"
 
 #if CROSSPOINT_VECTOR_FONTS
@@ -84,6 +89,7 @@ FontDecompressor fontDecompressor;
 SdCardFontSystem sdFontSystem;
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts(), renderer.getTtfFonts());
 static unsigned long allowSleepAt = 0;
+static bool transferRecoveryMode = false;
 
 // Debug hook: CMD:WIFI:<ssid>:<password> over serial joins WiFi and starts
 // the web server directly, bypassing on-device button navigation. Useful for
@@ -776,6 +782,16 @@ void setup() {
     return;
   }
 
+  // Do not open a reader, serve files, or expose USB until any interrupted
+  // replacement has been recovered or the user enters the recovery screen.
+  if (ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent) ==
+      ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
+    transferRecoveryMode = true;
+    setupDisplayAndFonts(isSilentReboot);
+    activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager));
+    return;
+  }
+
   HalSystem::checkPanic();
 
   APP_STATE.loadFromFile();
@@ -1008,6 +1024,19 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+
+  if (transferadmission::needsRecovery()) {
+    ESP.restart();
+    return;
+  }
+
+  if (transferRecoveryMode) {
+    // No other activity or background storage consumer may run while an
+    // incomplete replacement needs attention. USB exit always restarts.
+    activityManager.loop();
+    delay(20);
+    return;
+  }
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
   // before anything else.

@@ -3,6 +3,8 @@
 #include <HalStorage.h>
 #include <WebServer.h>
 
+#include "ProtectedFileReplacement.h"
+
 class WebDAVHandler : public RequestHandler {
  public:
   // RequestHandler interface
@@ -13,10 +15,13 @@ class WebDAVHandler : public RequestHandler {
 
  private:
   // PUT streaming state (raw() is called in chunks)
-  HalFile _putFile;
   String _putPath;
   bool _putOk = false;
   bool _putExisted = false;
+  bool _putAdmission = false;
+  bool _putTransaction = false;
+  bool _putUnavailable = false;
+  ProtectedFileReplacement _replacement;
 
   // WebDAV method handlers
   void handleOptions(WebServer& s);
@@ -28,6 +33,7 @@ class WebDAVHandler : public RequestHandler {
   void handleMkcol(WebServer& s);
   void handleMove(WebServer& s);
   void handleCopy(WebServer& s);
+  void copyOrMove(WebServer& s, bool move);
   void handleLock(WebServer& s);
   void handleUnlock(WebServer& s);
 
