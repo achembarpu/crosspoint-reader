@@ -43,6 +43,7 @@ mise run build-sim      # native Picco simulator
 mise run sim            # interactive SDL window; T toggles the slide switch
 mise run test-sim       # rebuild, then isolated headless scenarios
 mise run test-guide-cover # exercise EPUB guide-cover selection in the simulator
+mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-host      # upstream CMake/CTest suite
 ```

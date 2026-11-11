@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Verify first-open and saved-position behavior for an EPUB text reference."""
+
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+
+from smoke import ARTIFACTS, run_scenario
+
+
+def make_book(path: Path) -> None:
+    container = '''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+ <rootfiles><rootfile full-path="OPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>'''
+    package = '''<?xml version="1.0"?>
+<package version="2.0" unique-identifier="uid" xmlns="http://www.idpf.org/2007/opf">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>Resume test</dc:title><dc:identifier id="uid">resume-test</dc:identifier>
+  <dc:language>en</dc:language><dc:creator>Test</dc:creator>
+ </metadata>
+ <manifest><item id="preface" href="preface.xhtml" media-type="application/xhtml+xml"/>
+  <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="preface"/><itemref idref="body"/></spine>
+ <guide><reference type="start" href="body.xhtml"/></guide>
+</package>'''
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        book.writestr("META-INF/container.xml", container)
+        book.writestr("OPS/package.opf", package)
+        book.writestr("OPS/preface.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
+                      '<body><p>PREFACE TOKEN</p></body></html>')
+        book.writestr("OPS/body.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
+                      '<body><p>BODY TOKEN</p></body></html>')
+
+
+def main() -> None:
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="spine-resume-", dir=ARTIFACTS))
+    fixture = root / "resume.epub"
+    make_book(fixture)
+    steps = [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/1", "400:QUIT",
+    ]
+    name = "resume"
+
+    def check(label: str, checks: list[str]) -> None:
+        run_scenario(root, name, steps, checks, [], fixture)
+        output = root / name
+        shutil.copyfile(output / "simulator.log", output / f"{label}.log")
+
+    check("first-open", [r"Opened for first time, navigating to text reference at index 1",
+                         r"SCREEN:.*BODY.*TOKEN"])
+    cache_dirs = list((root / name / "sd" / ".crosspoint").glob("epub_*"))
+    if len(cache_dirs) != 1:
+        raise RuntimeError(f"expected one EPUB cache directory, got {cache_dirs}")
+    progress = cache_dirs[0] / "progress.bin"
+    for size in (4, 6, 10):
+        progress.write_bytes(bytes(size))
+        check(f"spine-zero-{size}-bytes", [r"Loaded cache: 0, 0", r"SCREEN:.*PREFACE.*TOKEN"])
+    progress.write_bytes(b"\1\0\0\0")
+    check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
+    progress.write_bytes(b"\0\0\0")
+    check("invalid-progress", [r"Opened for first time, navigating to text reference at index 1",
+                               r"SCREEN:.*BODY.*TOKEN"])
+
+
+if __name__ == "__main__":
+    main()
