@@ -10,8 +10,11 @@
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <cstring>
+#include <limits>
+#include <vector>
 
 namespace xtc {
 
@@ -102,7 +105,8 @@ void XtcParser::close() {
   closeFile();
   m_isOpen = false;
   m_chaptersLoaded = false;
-  m_chapters.clear();
+  m_chapters.reset();
+  m_chapterCount = 0;
   m_title.clear();
   m_author.clear();
   m_hasChapters = false;
@@ -275,7 +279,8 @@ bool XtcParser::readPageTableEntry(uint32_t pageIndex, PageInfo& info) {
 }
 
 XtcError XtcParser::readChapters() {
-  m_chapters.clear();
+  m_chapters.reset();
+  m_chapterCount = 0;
 
   if (!ensureFileOpen()) {
     return XtcError::READ_ERROR;
@@ -324,79 +329,88 @@ XtcError XtcParser::readChapters() {
 
   constexpr size_t chapterSize = 96;
   const uint64_t available = maxOffset - chapterOffset;
-  const size_t chapterCount = static_cast<size_t>(available / chapterSize);
+  const uint64_t chapterCount = available / chapterSize;
   if (chapterCount == 0) {
     return XtcError::OK;
   }
 
-  if (!m_file.seek64(chapterOffset)) {
-    return XtcError::READ_ERROR;
-  }
-
-  m_chapters.reserve(chapterCount);
-  std::vector<uint8_t> chapterBuf(chapterSize);
-  for (size_t i = 0; i < chapterCount; i++) {
-    if (m_file.read(chapterBuf.data(), chapterSize) != chapterSize) {
+  uint8_t chapterBuf[chapterSize];
+  size_t validCount = 0;
+  size_t written = 0;
+  std::unique_ptr<ChapterInfo[]> chapters;
+  // Count usable entries before allocating: the gap may contain large padding.
+  for (int pass = 0; pass < 2; ++pass) {
+    if (!m_file.seek64(chapterOffset)) {
       return XtcError::READ_ERROR;
     }
+    for (uint64_t i = 0; i < chapterCount; ++i) {
+      if (m_file.read(chapterBuf, chapterSize) != chapterSize) {
+        return XtcError::READ_ERROR;
+      }
+      const auto* name = reinterpret_cast<const char*>(chapterBuf);
+      const size_t nameLen = strnlen(name, 80);
+      uint16_t startPage = 0;
+      uint16_t endPage = 0;
+      memcpy(&startPage, chapterBuf + 0x50, sizeof(startPage));
+      memcpy(&endPage, chapterBuf + 0x52, sizeof(endPage));
+      if (nameLen == 0 && startPage == 0 && endPage == 0) {
+        break;
+      }
+      if (startPage > 0) --startPage;
+      if (endPage > 0) --endPage;
+      if (startPage >= m_header.pageCount) continue;
+      if (endPage >= m_header.pageCount) endPage = m_header.pageCount - 1;
+      if (startPage > endPage) continue;
 
-    char nameBuf[81];
-    memcpy(nameBuf, chapterBuf.data(), 80);
-    nameBuf[80] = '\0';
-    const size_t nameLen = strnlen(nameBuf, 80);
-    std::string name(nameBuf, nameLen);
-
-    uint16_t startPage = 0;
-    uint16_t endPage = 0;
-    memcpy(&startPage, chapterBuf.data() + 0x50, sizeof(startPage));
-    memcpy(&endPage, chapterBuf.data() + 0x52, sizeof(endPage));
-
-    if (name.empty() && startPage == 0 && endPage == 0) {
-      break;
+      if (pass == 0) {
+        if (validCount >= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(ChapterInfo)) {
+          LOG_ERR("XTC", "Too many chapter entries");
+          return XtcError::MEMORY_ERROR;
+        }
+        ++validCount;
+      } else {
+        if (written >= validCount) return XtcError::READ_ERROR;
+        chapters[written].name.assign(name, nameLen);
+        chapters[written].startPage = startPage;
+        chapters[written].endPage = endPage;
+        ++written;
+      }
     }
-
-    if (startPage > 0) {
-      startPage--;
+    if (pass == 0) {
+      if (validCount == 0) {
+        m_hasChapters = false;
+        return XtcError::OK;
+      }
+      chapters = makeUniqueNoThrow<ChapterInfo[]>(validCount);
+      if (!chapters) {
+        LOG_ERR("XTC", "OOM: %zu bytes for chapter entries", validCount * sizeof(ChapterInfo));
+        return XtcError::MEMORY_ERROR;
+      }
     }
-    if (endPage > 0) {
-      endPage--;
-    }
-
-    if (startPage >= m_header.pageCount) {
-      continue;
-    }
-
-    if (endPage >= m_header.pageCount) {
-      endPage = m_header.pageCount - 1;
-    }
-
-    if (startPage > endPage) {
-      continue;
-    }
-
-    ChapterInfo chapter{std::move(name), startPage, endPage};
-    m_chapters.push_back(std::move(chapter));
   }
-
-  m_hasChapters = !m_chapters.empty();
-  LOG_DBG("XTC", "Chapters: %u", static_cast<unsigned int>(m_chapters.size()));
+  if (written != validCount) return XtcError::READ_ERROR;
+  m_chapters = std::move(chapters);
+  m_chapterCount = written;
+  m_hasChapters = true;
+  LOG_DBG("XTC", "Chapters: %u", static_cast<unsigned int>(m_chapterCount));
   return XtcError::OK;
 }
 
-const std::vector<ChapterInfo>& XtcParser::getChapters() {
+std::span<const ChapterInfo> XtcParser::getChapters() {
   // Lazy load chapters on first access
   if (!m_chaptersLoaded && m_hasChapters) {
     const XtcError err = readChapters();
     if (err != XtcError::OK) {
       LOG_ERR("XTC", "Failed to lazy-load chapters: %s", errorToString(err));
       m_hasChapters = false;
-      m_chapters.clear();
+      m_chapters.reset();
+      m_chapterCount = 0;
     }
     m_chaptersLoaded = true;
     // Close file after chapter read to free buffers for rendering
     closeFile();
   }
-  return m_chapters;
+  return {m_chapters.get(), m_chapterCount};
 }
 
 bool XtcParser::getPageInfo(uint32_t pageIndex, PageInfo& info) { return readPageTableEntry(pageIndex, info); }
