@@ -2,6 +2,7 @@ find_package(ZLIB REQUIRED)
 
 add_executable(FontDecompressorTest
   FontDecompressorTest.cpp
+  FontPrewarmTest.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFontFamily.cpp
   ${REPO_ROOT}/lib/EpdFont/FontDecompressor.cpp
