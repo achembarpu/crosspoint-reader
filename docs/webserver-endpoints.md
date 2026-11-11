@@ -143,11 +143,14 @@ Notes:
 - Without `overwrite`, an existing file with the same name is kept and the
   request fails with `400` "File already exists: <name>".
 - With `overwrite`, the upload is written to `<name>.part` and replaces the
-  existing file only when it is complete, so a failed upload keeps the old file.
+  existing file only when it is complete. Replacement removes the old file
+  before renaming the staged file, so an error or interruption can leave the
+  original unavailable. Keep an independent backup before replacing a file.
   The card needs free space for both copies while the upload runs. A file
   already named `<name>.part` is replaced. If a folder has the name, the
   request fails with `400` "A folder with this name already exists: <name>".
-- EPUB cache data for the uploaded path is cleared after a successful upload.
+- A successful book upload clears its cache, including saved reading position
+  and EPUB link history for that path.
 - Uploading a book file (`.epub`, `.txt`, `.md`, `.xtc`), here or through the
   WebSocket upload, marks the Library index stale, so the book appears the next
   time the Library opens. Hidden files and folders (names that start with `.`)
