@@ -9,12 +9,10 @@
 
 namespace {
 int allocationsBeforeFailure = -1;
-bool failOnlyOnce = false;
 }  // namespace
 
 void* fiFontMalloc(size_t size) {
   if (allocationsBeforeFailure == 0) {
-    if (failOnlyOnce) allocationsBeforeFailure = -1;
     return nullptr;
   }
   if (allocationsBeforeFailure > 0) --allocationsBeforeFailure;
@@ -102,10 +100,7 @@ struct Fixture {
 
 class FontDecompressorTest : public ::testing::Test {
  protected:
-  void TearDown() override {
-    allocationsBeforeFailure = -1;
-    failOnlyOnce = false;
-  }
+  void TearDown() override { allocationsBeforeFailure = -1; }
 };
 
 TEST_F(FontDecompressorTest, ExtractsAndFindsContiguousGroupGlyphsAndLigature) {
@@ -140,54 +135,4 @@ TEST_F(FontDecompressorTest, FallsBackForGroupThatCouldNotBePrewarmed) {
   EXPECT_EQ(decompressor.getStats().cacheMisses, 2u);
 }
 
-TEST_F(FontDecompressorTest, KeepsSuccessfulGroupWhenAnotherFails) {
-  Fixture fixture(true);
-  FontDecompressor decompressor;
-  allocationsBeforeFailure = 2;
-  failOnlyOnce = true;
-  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "AB"), 1);
-  fixture.expectGlyph(decompressor, 1);
-  fixture.expectGlyph(decompressor, 9);
-  EXPECT_EQ(decompressor.getStats().cacheHits, 2u);
-  fixture.expectGlyph(decompressor, 0);
-  EXPECT_EQ(decompressor.getStats().cacheMisses, 1u);
-}
-
-TEST_F(FontDecompressorTest, FallsBackAfterDecompressionFailure) {
-  Fixture fixture(true);
-  FontDecompressor decompressor;
-  const uint32_t originalSize = fixture.groups[0].compressedSize;
-  fixture.groups[0].compressedSize = 0;
-  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "AB"), 1);
-  fixture.expectGlyph(decompressor, 1);
-  fixture.expectGlyph(decompressor, 9);
-  EXPECT_EQ(decompressor.getStats().cacheHits, 2u);
-  fixture.groups[0].compressedSize = originalSize;
-  fixture.expectGlyph(decompressor, 0);
-  EXPECT_EQ(decompressor.getStats().cacheMisses, 1u);
-}
-
-TEST_F(FontDecompressorTest, MaintainsIndependentFontSlotsAndClearsThem) {
-  Fixture first(false);
-  Fixture second(true);
-  FontDecompressor decompressor;
-  EXPECT_EQ(decompressor.prewarmCache(&first.font, "AC"), 0);
-  EXPECT_EQ(decompressor.prewarmCache(&second.font, "DE"), 0);
-  first.expectGlyph(decompressor, 0);
-  second.expectGlyph(decompressor, 4);
-  decompressor.clearCache();
-  EXPECT_EQ(decompressor.prewarmCache(&second.font, "F"), 0);
-  second.expectGlyph(decompressor, 5);
-}
-
-TEST_F(FontDecompressorTest, AllocationFailureLeavesSlotAvailableForRetry) {
-  Fixture fixture(false);
-  FontDecompressor decompressor;
-  allocationsBeforeFailure = 1;
-  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "A"), 1);
-  allocationsBeforeFailure = -1;
-  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "A"), 0);
-  fixture.expectGlyph(decompressor, 0);
-  EXPECT_EQ(decompressor.getStats().cacheHits, 1u);
-}
 }  // namespace

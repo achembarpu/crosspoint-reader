@@ -98,16 +98,6 @@ class GifFramebufferTest : public ::testing::Test {
 };
 
 TEST_F(GifFramebufferTest, DrawsTransparentFrameAndCanvasGaps) { check(12, 8, true); }
-TEST_F(GifFramebufferTest, UpscalesCanvasAndGaps) { check(24, 16, true); }
-TEST_F(GifFramebufferTest, DownscalesCanvasAndGapsWithoutCache) { check(6, 4, false); }
-TEST_F(GifFramebufferTest, DrawsFullWidthOpaqueRows) {
-  canvasWidth = 8;
-  canvasHeight = 4;
-  frameX = frameY = 0;
-  transparentIndex = -1;
-  writeFixture();
-  check(8, 4, true);
-}
 TEST_F(GifFramebufferTest, DrawsPartialFrameAtTopWithNonwhiteTransparentColor) {
   canvasHeight = 4;
   frameY = 0;

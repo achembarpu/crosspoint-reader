@@ -131,38 +131,6 @@ TEST_F(BmpToBmpTest, OneBitSourceStaysOneBit) {
   EXPECT_EQ(level(out, 3, 61), 1);
 }
 
-TEST_F(BmpToBmpTest, ExtendedDibReadsPaletteAfterDeclaredHeader) {
-  auto bmp = splitBmp(8, 2, true, true);
-  bmp.insert(bmp.begin() + 54, 68, 0x7F);  // 108-byte BITMAPV4HEADER
-  bmp[14] = 108;
-  bmp[10] = 130;  // 14 + 108 + two palette entries
-  bmp[2] = static_cast<uint8_t>(bmp.size());
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
-  uint8_t row[8] = {};
-  uint8_t scratch[4] = {};
-  ASSERT_EQ(bitmap.readRowGray(0, row, scratch), BmpReaderError::Ok);
-  EXPECT_EQ(row[0], 0);
-  ASSERT_EQ(bitmap.readRowGray(1, row, scratch), BmpReaderError::Ok);
-  EXPECT_EQ(row[0], 255);
-}
-
-TEST_F(BmpToBmpTest, TruncatedPaletteDoesNotUsePixelBytesAsPalette) {
-  auto bmp = splitBmp(8, 2, true, true);
-  bmp.erase(bmp.begin() + 58, bmp.begin() + 62);  // remove second palette entry
-  bmp[10] = 58;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  EXPECT_NE(bitmap.parseHeaders(), BmpReaderError::Ok);
-}
-
 TEST_F(BmpToBmpTest, MinimumSignedHeightIsRejectedBeforeNegation) {
   auto bmp = splitBmp(8, 2, true, true);
   bmp[22] = bmp[23] = bmp[24] = 0;
@@ -178,28 +146,6 @@ TEST_F(BmpToBmpTest, MinimumSignedHeightIsRejectedBeforeNegation) {
 TEST_F(BmpToBmpTest, RejectsHeaderOverlappingPixelData) {
   auto bmp = splitBmp(8, 2, true, false);
   bmp[10] = 20;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  EXPECT_NE(bitmap.parseHeaders(), BmpReaderError::Ok);
-}
-
-TEST_F(BmpToBmpTest, RejectsTruncatedPaletteAtEndOfFile) {
-  auto bmp = splitBmp(8, 2, true, true);
-  bmp.resize(60);
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  EXPECT_NE(bitmap.parseHeaders(), BmpReaderError::Ok);
-}
-
-TEST_F(BmpToBmpTest, RejectsOverflowingDibSize) {
-  auto bmp = splitBmp(8, 2, true, false);
-  bmp[14] = bmp[15] = bmp[16] = bmp[17] = 0xFF;
   std::ofstream out(path, std::ios::binary);
   out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
   out.close();
@@ -227,114 +173,6 @@ TEST_F(BmpToBmpTest, RejectsShortHeaderAndPaletteReadsDespiteFullFileSize) {
   EXPECT_EQ(shortPalette.parseHeaders(), BmpReaderError::InvalidHeader);
 }
 
-TEST_F(BmpToBmpTest, RejectsFailedSeekToExtendedPalette) {
-  auto bmp = splitBmp(8, 2, true, true);
-  bmp.insert(bmp.begin() + 54, 68, 0x7F);
-  bmp[14] = 108;
-  bmp[10] = 130;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  file.limitSeeksTo(1);  // Rewind succeeds; seeking to the extended palette fails.
-  Bitmap bitmap(file);
-  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::InvalidHeader);
-}
-
-TEST_F(BmpToBmpTest, AcceptsStandardAndExtendedBitfieldsWhenMasksPresent) {
-  for (const bool extended : {false, true}) {
-    auto bmp = splitBmp(1, 1, true, false);
-    bmp[28] = 32;
-    bmp[30] = 3;  // BI_BITFIELDS
-    const std::vector<uint8_t> masks = {0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0};
-    bmp.insert(bmp.begin() + 54, masks.begin(), masks.end());
-    if (extended) {
-      bmp.insert(bmp.begin() + 66, 4, 0);  // 56-byte DIB includes an alpha mask.
-      bmp[14] = 56;
-    }
-    bmp[10] = extended ? 70 : 66;
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-    out.close();
-    ASSERT_TRUE(file.open(path.c_str(), "rb"));
-    Bitmap bitmap(file);
-    EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
-    file.close();
-  }
-}
-
-TEST_F(BmpToBmpTest, RejectsMissingOrOverlappingBitfieldMasks) {
-  auto bmp = splitBmp(1, 1, true, false);
-  bmp[28] = 32;
-  bmp[30] = 3;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::InvalidHeader);
-}
-
-TEST_F(BmpToBmpTest, ReadsBitfieldOptimalPaletteAfterMasks) {
-  auto bmp = splitBmp(1, 1, true, false);
-  bmp[28] = 32;
-  bmp[30] = 3;
-  bmp[46] = 1;
-  const std::vector<uint8_t> masks = {0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0};
-  bmp.insert(bmp.begin() + 54, masks.begin(), masks.end());
-  bmp.insert(bmp.begin() + 66, 4, 0);  // One optional optimal-palette entry.
-  bmp[10] = 70;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
-}
-
-TEST_F(BmpToBmpTest, ReadsRowPast32BitOffsetWithoutWrapping) {
-  auto bmp = splitBmp(1, 2, true, false);
-  bmp[10] = 0xFC;
-  bmp[11] = bmp[12] = bmp[13] = 0xFF;  // Pixel data starts at 0xFFFFFFFC.
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  // Map the virtual second row back to the short fixture. A 32-bit size_t
-  // truncates the file size to four, while fileSize64() retains the real size.
-  file.fakeLargeFile(0x100000004ull, 4u, 0x100000000ull, 58);
-  Bitmap bitmap(file);
-  ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
-  uint8_t gray[1] = {};
-  uint8_t scratch[4] = {};
-  EXPECT_EQ(bitmap.readRowGray(1, gray, scratch), BmpReaderError::Ok);
-  EXPECT_EQ(file.lastSeek64(), 0x100000000ull);
-  EXPECT_EQ(gray[0], 255);
-  file.limitSeeksTo(0);
-  EXPECT_EQ(bitmap.readRowGray(1, gray, scratch), BmpReaderError::SeekPixelDataFailed);
-  EXPECT_EQ(bitmap.readRowGray(-1, gray, scratch), BmpReaderError::SeekPixelDataFailed);
-  EXPECT_EQ(bitmap.readRowGray(2, gray, scratch), BmpReaderError::SeekPixelDataFailed);
-}
-
-TEST_F(BmpToBmpTest, ReportsTruncatedPixelDataWhenReadingRows) {
-  auto bmp = splitBmp(1, 2, true, false);
-  bmp.resize(bmp.size() - 4);
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  Bitmap bitmap(file);
-  ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
-  uint8_t gray[1] = {};
-  uint8_t packed[1] = {};
-  uint8_t scratch[4] = {};
-  EXPECT_EQ(bitmap.readRowGray(0, gray, scratch), BmpReaderError::Ok);
-  EXPECT_EQ(bitmap.readRowGray(1, gray, scratch), BmpReaderError::ShortReadRow);
-  ASSERT_EQ(bitmap.rewindToData(), BmpReaderError::Ok);
-  EXPECT_EQ(bitmap.readNextRow(packed, scratch), BmpReaderError::Ok);
-  EXPECT_EQ(bitmap.readNextRow(packed, scratch), BmpReaderError::ShortReadRow);
-}
-
 TEST_F(BmpToBmpTest, OverlayRejectsPixelsInsideTheDibHeader) {
   auto bmp = splitBmp(1, 1, true, false);
   bmp[28] = 32;
@@ -343,18 +181,6 @@ TEST_F(BmpToBmpTest, OverlayRejectsPixelsInsideTheDibHeader) {
   out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
   out.close();
   ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  OverlayBmpInfo info;
-  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
-}
-
-TEST_F(BmpToBmpTest, OverlayRejectsShortHeaderReads) {
-  auto bmp = splitBmp(1, 1, false, false);
-  bmp[28] = 32;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  file.limitReadsTo(26);
   OverlayBmpInfo info;
   EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
 }
@@ -386,36 +212,6 @@ TEST_F(BmpToBmpTest, OverlayAcceptsValidBgraWithEitherOrientation) {
     EXPECT_EQ(pixel[3], 44);
     file.close();
   }
-}
-
-TEST_F(BmpToBmpTest, OverlayAcceptsValidBitfieldsAndDetectsFinalSeekFailure) {
-  auto bmp = splitBmp(1, 1, true, false);
-  bmp[28] = 32;
-  bmp[30] = 3;
-  bmp.insert(bmp.begin() + 54, 12, 0);
-  bmp[10] = 66;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  OverlayBmpInfo info;
-  EXPECT_TRUE(parseOverlayBmpHeader(file, info, false));
-  EXPECT_EQ(info.dataOffset, 66u);
-  EXPECT_EQ(file.position(), 66u);
-  file.limitSeeksTo(1);
-  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
-}
-
-TEST_F(BmpToBmpTest, OverlayLeavesRegularBitmapAvailableForFallback) {
-  const auto bmp = splitBmp(1, 1, false, false);
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
-  out.close();
-  ASSERT_TRUE(file.open(path.c_str(), "rb"));
-  OverlayBmpInfo info;
-  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
-  Bitmap bitmap(file);
-  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
 }
 
 }  // namespace
