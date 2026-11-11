@@ -1,6 +1,7 @@
 #include <Bitmap.h>
 #include <BmpToBmpConverter.h>
 #include <HalStorage.h>
+#include <OverlayBmp.h>
 #include <Print.h>
 #include <gtest/gtest.h>
 
@@ -452,6 +453,89 @@ TEST_F(BmpToBmpTest, ReportsTruncatedPixelDataWhenReadingRows) {
   ASSERT_EQ(bitmap.rewindToData(), BmpReaderError::Ok);
   EXPECT_EQ(bitmap.readNextRow(packed, scratch), BmpReaderError::Ok);
   EXPECT_EQ(bitmap.readNextRow(packed, scratch), BmpReaderError::ShortReadRow);
+}
+
+TEST_F(BmpToBmpTest, OverlayRejectsPixelsInsideTheDibHeader) {
+  auto bmp = splitBmp(1, 1, true, false);
+  bmp[28] = 32;
+  bmp[10] = 18;  // Pixel bytes would point into the DIB header.
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  OverlayBmpInfo info;
+  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
+}
+
+TEST_F(BmpToBmpTest, OverlayRejectsShortHeaderReads) {
+  auto bmp = splitBmp(1, 1, false, false);
+  bmp[28] = 32;
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  file.limitReadsTo(26);
+  OverlayBmpInfo info;
+  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
+}
+
+TEST_F(BmpToBmpTest, OverlayAcceptsValidBgraWithEitherOrientation) {
+  for (const bool topDown : {false, true}) {
+    auto bmp = splitBmp(1, 1, topDown, false);
+    bmp[28] = 32;
+    bmp[54] = 11;
+    bmp[55] = 22;
+    bmp[56] = 33;
+    bmp[57] = 44;
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+    out.close();
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    OverlayBmpInfo info;
+    ASSERT_TRUE(parseOverlayBmpHeader(file, info, false));
+    EXPECT_EQ(info.width, 1);
+    EXPECT_EQ(info.height, 1);
+    EXPECT_EQ(info.topDown, topDown);
+    EXPECT_EQ(info.dataOffset, 54u);
+    EXPECT_EQ(info.rowBytes, 4u);
+    uint8_t pixel[4] = {};
+    ASSERT_EQ(file.read(pixel, sizeof(pixel)), sizeof(pixel));
+    EXPECT_EQ(pixel[0], 11);
+    EXPECT_EQ(pixel[1], 22);
+    EXPECT_EQ(pixel[2], 33);
+    EXPECT_EQ(pixel[3], 44);
+    file.close();
+  }
+}
+
+TEST_F(BmpToBmpTest, OverlayAcceptsValidBitfieldsAndDetectsFinalSeekFailure) {
+  auto bmp = splitBmp(1, 1, true, false);
+  bmp[28] = 32;
+  bmp[30] = 3;
+  bmp.insert(bmp.begin() + 54, 12, 0);
+  bmp[10] = 66;
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  OverlayBmpInfo info;
+  EXPECT_TRUE(parseOverlayBmpHeader(file, info, false));
+  EXPECT_EQ(info.dataOffset, 66u);
+  EXPECT_EQ(file.position(), 66u);
+  file.limitSeeksTo(1);
+  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
+}
+
+TEST_F(BmpToBmpTest, OverlayLeavesRegularBitmapAvailableForFallback) {
+  const auto bmp = splitBmp(1, 1, false, false);
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  OverlayBmpInfo info;
+  EXPECT_FALSE(parseOverlayBmpHeader(file, info, false));
+  Bitmap bitmap(file);
+  EXPECT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
 }
 
 }  // namespace
