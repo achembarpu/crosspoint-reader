@@ -5,7 +5,7 @@ desktop simulator. The baseline was established on Apple Silicon macOS with
 CrossPoint `fd4dbe41b165a028e4c3258a22c553eb27033a08` and its pinned recursive
 FreeInk SDK submodules. The simulator is pinned by `tools/picco/setup.py` to
 `84c3421da6f707d6ebe919b3fafca7387ff06464`, plus the local Picco profile-test
-patch. Updating either checkout requires rechecking their compatibility.
+and sleep-wake patches. Updating either checkout requires rechecking their compatibility.
 
 ## First-time setup
 
@@ -29,8 +29,9 @@ inspect those rather than overwriting local work. It writes the upstream macOS
 simulator sample to that ignored local file with paths adjusted to the sibling
 checkout. Run setup and PlatformIO through mise so both use the same core
 directory. On the upstream simulator revision, setup also applies the tracked
-test patch to `tests/picco-input.cpp` after checking for conflicting edits.
-Alternatively it accepts the local simulator fix commit recorded by setup.
+patches to the simulator after checking for conflicting edits. It also upgrades
+the previous local Picco test fix, and accepts the newer local simulator fix
+commit recorded by setup.
 Do not run two PlatformIO builds in this checkout simultaneously:
 PlatformIO manages a shared build directory and configuration checksum.
 

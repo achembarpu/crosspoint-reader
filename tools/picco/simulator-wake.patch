@@ -1,0 +1,167 @@
+diff --git a/src/HalGPIO.cpp b/src/HalGPIO.cpp
+index e36a7d5..470ac2c 100644
+--- a/src/HalGPIO.cpp
++++ b/src/HalGPIO.cpp
+@@ -528,9 +528,10 @@ bool waitFinished(SyntheticEvent &event, unsigned long now) {
+   return false;
+ }
+ 
+-void processSyntheticEvents() {
++bool processSyntheticEvents() {
+   initializeSyntheticEvents();
+   const unsigned long now = millis();
++  bool keyPressed = false;
+   for (auto &event : syntheticEvents) {
+     const long segmentStart = segmentStartMs[event.segment];
+     if (event.handled || segmentStart < 0 ||
+@@ -558,6 +559,7 @@ void processSyntheticEvents() {
+     case SyntheticAction::KeyDown:
+       if (!buttonAvailable(event.button))
+         break;
++      keyPressed = true;
+       // Held-time calculations use SDL_GetTicks() for real keyboard events;
+       // synthetic presses must use the same clock origin to avoid unsigned
+       // underflow being mistaken for an immediate long press.
+@@ -611,6 +613,7 @@ void processSyntheticEvents() {
+       break;
+     }
+   }
++  return keyPressed;
+ }
+ 
+ } // namespace
+@@ -1010,14 +1013,17 @@ void HalGPIO::startDeepSleep() {
+   clearButtonState();
+ 
+   while (true) {
+-    processSyntheticEvents();
++    bool syntheticWake = processSyntheticEvents();
+     if (quitRequested.load())
+       return;
+-    for (int button = 0; button < NUM_BUTTONS; button++) {
+-      if (syntheticButtonDown[button]) {
+-        clearButtonState();
+-        SimulatorLifecycle::rebootAsPowerWake();
+-      }
++    // A press and its release can both be overdue after the host stalls. The
++    // final held level alone then misses the wake event. Also retain the held
++    // level check for the scripted Sleep shortcut, which drives Power directly.
++    for (int button = 0; button < NUM_BUTTONS; ++button)
++      syntheticWake = syntheticWake || syntheticButtonDown[button];
++    if (syntheticWake) {
++      clearButtonState();
++      SimulatorLifecycle::rebootAsPowerWake();
+     }
+ 
+     SDL_Event e;
+diff --git a/tests/picco-input.cpp b/tests/picco-input.cpp
+index 9d1241b..1c5b310 100644
+--- a/tests/picco-input.cpp
++++ b/tests/picco-input.cpp
+@@ -20,12 +20,26 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <regex>
++#include <unistd.h>
+ 
+ GfxRenderer renderer;
+ std::atomic<bool> quitRequested{false};
++static bool wakeScheduleReady = false;
+ 
+ namespace sim_log {
+-bool findSince(unsigned long, const std::regex &, std::string *) { return false; }
++bool findSince(unsigned long, const std::regex &pattern, std::string *line) {
++  for (const auto &marker : {std::string("test-sleep-ready"),
++                             std::string("test-switch-on")}) {
++    const bool ready = marker == "test-sleep-ready" ? wakeScheduleReady
++                                                     : gpio.isToggleSwitchOn();
++    if (ready && std::regex_search(marker, pattern)) {
++      if (line)
++        *line = marker;
++      return true;
++    }
++  }
++  return false;
++}
+ } // namespace sim_log
+ 
+ void scheduleSimulatorScreenshot(const std::string &) {}
+@@ -66,10 +80,14 @@ static void mouse(int type, int x, int y) {
+ static bool near(float a, float b) { return std::abs(a - b) < 0.003f; }
+ 
+ int main(int argc, char **argv) {
++  // A missed sleep wake must fail the test instead of hanging the suite.
++  alarm(20);
+   assert(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_TIMER) == 0);
+   SimulatorLifecycle::initProcessArgs(argv);
+   if (SimulatorLifecycle::consumeWakeReason() ==
+       SimulatorLifecycle::WakeReason::PowerButton) {
++    assert(!(argc > 1 && std::strcmp(argv[1], "switch-only") == 0) &&
++           "Moving the slide switch must not wake the simulator");
+     gpio.begin();
+     assert(gpio.hasToggleSwitch() && gpio.isToggleSwitchOn());
+     SDL_Quit();
+@@ -77,10 +95,38 @@ int main(int argc, char **argv) {
+               "profile checks passed");
+     return 0;
+   }
++  if (argc > 1 && std::strcmp(argv[1], "overdue-wake") == 0) {
++    setenv("CROSSPOINT_SIM_SLIDE_SWITCH", "on", 1);
++    setenv("CROSSPOINT_SIM_INPUT_SCRIPT", "100:POWER:10", 1);
++    gpio.begin();
++    // Both the press and release are due before the sleeping loop polls.
++    SDL_Delay(250);
++    powerManager.startDeepSleep(gpio);
++    assert(false && "An overdue Power press should wake the simulator");
++  }
++  if (argc > 1 && std::strcmp(argv[1], "sleep-shortcut-wake") == 0) {
++    setenv("CROSSPOINT_SIM_SLIDE_SWITCH", "on", 1);
++    setenv("CROSSPOINT_SIM_INPUT_SCRIPT", "100:SLEEP", 1);
++    gpio.begin();
++    powerManager.startDeepSleep(gpio);
++    assert(false && "The scripted Sleep shortcut should wake the simulator");
++  }
++  if (argc > 1 && std::strcmp(argv[1], "switch-only") == 0) {
++    setenv("CROSSPOINT_SIM_SLIDE_SWITCH", "off", 1);
++    setenv("CROSSPOINT_SIM_INPUT_SCRIPT",
++           "50:SWITCH_ON;0:WAIT:test-switch-on;100:QUIT", 1);
++    gpio.begin();
++    powerManager.startDeepSleep(gpio);
++    assert(quitRequested.load() && gpio.isToggleSwitchOn());
++    SDL_Quit();
++    std::puts("Slide switch changed during sleep without waking");
++    return 0;
++  }
+   setenv("CROSSPOINT_SIM_SLIDE_SWITCH", "off", 1);
+   setenv("CROSSPOINT_SIM_INPUT_SCRIPT",
+          "20:SWITCH_ON;140:SWITCH_OFF;240:ENTER;360:UP;480:DOWN;600:POWER;"
+-         "720:BACK;840:LEFT;960:RIGHT;1080:HOME;1200:PREV;1320:NEXT;2000:POWER",
++         "720:BACK;840:LEFT;960:RIGHT;1080:HOME;1200:PREV;1320:NEXT;"
++         "0:WAIT:test-sleep-ready;100:POWER",
+          1);
+   gpio.begin();
+   assert(BoardConfig::isPicco() && FREEINK_DEVICE_PICCO == 1);
+@@ -183,7 +229,8 @@ int main(int argc, char **argv) {
+     event.key.keysym.scancode = SDL_SCANCODE_T;
+     assert(SDL_PushEvent(&event) == 1);
+     // Moving the switch while asleep must retain its position without waking;
+-    // the scheduled Power press wakes into the assertion above.
++    // schedule the Power press relative to sleep, not process startup.
++    wakeScheduleReady = true;
+     powerManager.startDeepSleep(gpio);
+   }
+   assert(false && "Power wake should relaunch the process");
+diff --git a/tests/run-picco.sh b/tests/run-picco.sh
+index aff673d..2371eb2 100644
+--- a/tests/run-picco.sh
++++ b/tests/run-picco.sh
+@@ -16,6 +16,9 @@ for variant in normal ndebug; do
+     $(sdl2-config --libs) -o "$build_dir/$variant"
+   "$build_dir/$variant"
+   "$build_dir/$variant" held
++  "$build_dir/$variant" overdue-wake
++  "$build_dir/$variant" sleep-shortcut-wake
++  "$build_dir/$variant" switch-only
+   c++ -std=c++20 -Wall -Wextra -pthread $variant_flag -Isrc \
+     tests/static-mutex.cpp -o "$build_dir/mutex-$variant"
+   "$build_dir/mutex-$variant"
