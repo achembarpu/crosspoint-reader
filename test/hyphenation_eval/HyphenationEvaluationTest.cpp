@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "lib/Epub/Epub/hyphenation/HyphenationCommon.h"
+#include "lib/Epub/Epub/hyphenation/Hyphenator.h"
 #include "lib/Epub/Epub/hyphenation/LanguageHyphenator.h"
 #include "lib/Epub/Epub/hyphenation/LanguageRegistry.h"
 
@@ -233,3 +234,41 @@ TEST(HyphenationEval, Italian) { runLanguageEval("italian", "it", "italian_hyphe
 TEST(HyphenationEval, Polish) { runLanguageEval("polish", "pl", "polish_hyphenation_tests.txt", 98.92); }
 TEST(HyphenationEval, Swedish) { runLanguageEval("swedish", "sv", "swedish_hyphenation_tests.txt", 94.01); }
 TEST(HyphenationEval, Portuguese) { runLanguageEval("portuguese", "pt", "portuguese_hyphenation_tests.txt", 98.21); }
+
+TEST(HyphenationTrim, KeepsCodepointsAndSourceOffsetsAfterPunctuationAndFootnote) {
+  auto cps = collectCodepoints("««hel-lo[12].»");
+  trimSurroundingPunctuationAndFootnote(cps);
+  const std::vector<uint32_t> expected = {'h', 'e', 'l', '-', 'l', 'o'};
+  ASSERT_EQ(cps.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(cps[i].value, expected[i]);
+    EXPECT_EQ(cps[i].byteOffset, i + 4);
+  }
+
+  auto punctuationOnly = collectCodepoints("«!?»");
+  trimSurroundingPunctuationAndFootnote(punctuationOnly);
+  EXPECT_TRUE(punctuationOnly.empty());
+
+  auto unclosedFootnote = collectCodepoints("((word[12");
+  trimSurroundingPunctuationAndFootnote(unclosedFootnote);
+  ASSERT_EQ(unclosedFootnote.size(), 4u);
+  EXPECT_EQ(unclosedFootnote.front().value, 'w');
+  EXPECT_EQ(unclosedFootnote.back().value, 'd');
+}
+
+TEST(HyphenationSegments, PreservesCompoundAndApostropheBreaks) {
+  Hyphenator::setPreferredLanguage("en");
+  const auto compound = Hyphenator::breakOffsets("US-Satellitensystems", true);
+  const size_t expectedOffsets[] = {3, 8, 13, 16};
+  ASSERT_EQ(compound.size(), std::size(expectedOffsets));
+  for (size_t i = 0; i < compound.size(); ++i) {
+    EXPECT_EQ(compound[i].byteOffset, expectedOffsets[i]);
+    EXPECT_EQ(compound[i].requiresInsertedHyphen, i != 0);
+  }
+  const auto apostrophe = Hyphenator::breakOffsets("mother-in-law's", true);
+  ASSERT_EQ(apostrophe.size(), 2u);
+  EXPECT_EQ(apostrophe[0].byteOffset, 7u);
+  EXPECT_EQ(apostrophe[1].byteOffset, 10u);
+  EXPECT_FALSE(apostrophe[0].requiresInsertedHyphen);
+  EXPECT_FALSE(apostrophe[1].requiresInsertedHyphen);
+}
