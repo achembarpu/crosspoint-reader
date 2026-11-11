@@ -63,9 +63,8 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
       rubyTexts(std::move(rubyTexts)),
       linkSpans(std::move(linkSpans)) {
   // Same invariant as deserialize(): a block never holds an all-empty rubyTexts, so a
-  // ruby-less line costs nothing beyond its arena. The layout engine hands one over for
-  // every line it extracts, ruby or not; release it here rather than carrying it for the
-  // block's lifetime. Move-assigning an empty vector frees the buffer (clear() would not).
+  // ruby-less line costs nothing beyond its arena. Normalize other callers' all-empty
+  // vectors as well; move-assigning an empty vector frees the buffer (clear() would not).
   if (!hasRuby()) {
     this->rubyTexts = std::vector<std::string>{};
   }

@@ -1537,7 +1537,12 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   if (!rubyTexts.empty() && lastBreakAt < rubyTexts.size()) {
     lineRubyTexts.resize(lineWordCount);
     const size_t copyCount = std::min(lineBreak, rubyTexts.size()) - lastBreakAt;
-    std::copy(rubyTexts.begin() + lastBreakAt, rubyTexts.begin() + lastBreakAt + copyCount, lineRubyTexts.begin());
+    const auto first = rubyTexts.begin() + lastBreakAt;
+    const auto last = first + copyCount;
+    if (std::any_of(first, last, [](const std::string& ruby) { return !ruby.empty(); })) {
+      lineRubyTexts.resize(lineWordCount);
+      std::copy(first, last, lineRubyTexts.begin());
+    }
   }
 
   const int extraStartOffset = calculateRubyExtraStartOffset(lastBreakAt, lineBreak, renderer, fontId);
