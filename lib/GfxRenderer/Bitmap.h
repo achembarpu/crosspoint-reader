@@ -46,6 +46,7 @@ enum class BmpReaderError : uint8_t {
 
   NotBMP,
   DIBTooSmall,
+  InvalidHeader,
 
   BadPlanes,
   UnsupportedBpp,
@@ -84,9 +85,6 @@ class Bitmap {
   bool hasNativePalette() const { return nativePalette; }
 
  private:
-  static uint16_t readLE16(HalFile& f);
-  static uint32_t readLE32(HalFile& f);
-
   HalFile& file;
   bool dithering = false;
   bool originalThresholds = false;
