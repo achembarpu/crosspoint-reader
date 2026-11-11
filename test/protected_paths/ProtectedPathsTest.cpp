@@ -13,6 +13,12 @@ TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.CrossPoint/WIFI.json"));
 }
 
+TEST(ProtectedPaths, TransferRecoveryFilesAreSensitive) {
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/.transfer"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/.transfer/active.bak"));
+  EXPECT_TRUE(isSensitivePath("/CROSSP~1/TRANSF~1/ACTIVE.BAK"));
+}
+
 TEST(ProtectedPaths, SpellingVariantsCannotDodgeTheMatch) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/./wifi.json"));
   EXPECT_TRUE(isSensitivePath("//.crosspoint//wifi.json"));

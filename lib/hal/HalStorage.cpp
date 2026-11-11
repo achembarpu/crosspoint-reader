@@ -1,18 +1,39 @@
 #include "HalStorage.h"
 
+#include <Arduino.h>
 #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
 #include <Logging.h>
 #include <SDCardManager.h>
 #include <esp_heap_caps.h>
+#include <esp_task_wdt.h>
+#include <freertos/task.h>
+
+#include "CheckedDestination.h"
+#include "CheckedDirectory.h"
 #if FREEINK_CAP_USB_MSC
 #include <UsbMassStorage.h>
 #endif
 
 #include <cassert>
+#include <new>
 
 #define SDCard SDCardManager::getInstance()
 
 namespace {
+class ScanWatchdog {
+ public:
+  static void service(void*) {
+    // StorageLock serializes scans, including nested scans from visitors.
+    // Sharing the budget also covers many individually short scans in a row.
+    static uint32_t lastYield = 0;
+    const uint32_t now = millis();
+    if (now - lastYield < 100) return;
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
+    vTaskDelay(1);
+    lastYield = millis();
+  }
+};
+
 #if FREEINK_CAP_USB_MSC
 freeink::UsbMassStorage usbMassStorage;
 #endif
@@ -41,6 +62,11 @@ class HalStorage::StorageLock {
   StorageLock() { xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY); }
   ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
 };
+
+HalStorage::ExclusiveStorage::ExclusiveStorage() {
+  xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY);
+}
+HalStorage::ExclusiveStorage::~ExclusiveStorage() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
 
 void HalStorage::prepareForDeepSleep() {
   StorageLock lock;
@@ -196,6 +222,51 @@ bool HalStorage::replaceFile(const char* tmpPath, const char* path) {
 
 bool HalStorage::rmdir(const char* path) { HAL_STORAGE_WRAPPED_CALL(rmdir, path); }
 
+bool HalStorage::visitDirectoryChecked(const char* path, DirectoryVisitor visitor, void* context) {
+  StorageLock lock;
+  if (!visitor) return false;
+  auto name = std::unique_ptr<char[]>(new (std::nothrow) char[768]);
+  if (!name) return false;
+  FsFile directory = SDCard.open(path);
+  if (!directory || !directory.isDirectory()) return false;
+  const bool ok =
+      checked_directory::visit(directory, SDCard.filesystemType(), name.get(), 768,
+                               [&](const char* entry, bool isDir) { return visitor(entry, isDir, context); }, nullptr,
+                               nullptr, false, {ScanWatchdog::service, nullptr});
+  return directory.close() && ok;
+}
+
+bool HalStorage::isPathDefinitelyAbsent(const std::string& path) {
+  if (path.size() < 2 || path.front() != '/' || path.back() == '/' || path.find('\0') != std::string::npos)
+    return false;
+  size_t start = 1;
+  while (start < path.size()) {
+    const auto end = path.find('/', start);
+    const size_t stop = end == std::string::npos ? path.size() : end;
+    if (stop == start || path[start] == ' ' || path[stop - 1] == ' ' || path[stop - 1] == '.') return false;
+    for (size_t i = start; i < stop; ++i) {
+      const uint8_t c = static_cast<uint8_t>(path[i]);
+      if (c < 0x80 && lfnReservedChar(c)) return false;
+    }
+    start = stop + 1;
+  }
+  const size_t slash = path.rfind('/');
+  const std::string parent = slash == 0 ? "/" : path.substr(0, slash);
+  StorageLock lock;
+  FsFile directory = SDCard.open(parent.c_str());
+  if (!directory || !directory.isDirectory()) return false;
+  const bool absent = checked_destination::definitelyAbsent(
+      directory, SDCard.filesystemType(), path.c_str() + slash + 1, parent == "/", {ScanWatchdog::service, nullptr});
+  return directory.close() && absent;
+}
+
+bool HalStorage::hasExactPathSpelling(const std::string& path, bool leafMayBeMissing) {
+  StorageLock lock;
+  return checked_destination::exactPath(path, SDCard.filesystemType(), leafMayBeMissing,
+                                        [](const char* parent) { return SDCard.open(parent); },
+                                        {ScanWatchdog::service, nullptr});
+}
+
 bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;
@@ -241,8 +312,9 @@ bool HalStorage::removeDir(const char* path) { HAL_STORAGE_WRAPPED_CALL(removeDi
 
 void HalFile::flush() { HAL_FILE_WRAPPED_CALL(flush, ); }
 size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName, name, len); }
-size_t HalFile::size() { HAL_FILE_FORWARD_CALL(size, ); }              // already thread-safe, no need to wrap
-size_t HalFile::fileSize() { HAL_FILE_FORWARD_CALL(fileSize, ); }      // already thread-safe, no need to wrap
+size_t HalFile::size() { HAL_FILE_FORWARD_CALL(size, ); }          // already thread-safe, no need to wrap
+size_t HalFile::fileSize() { HAL_FILE_FORWARD_CALL(fileSize, ); }  // already thread-safe, no need to wrap
+uint32_t HalFile::firstCluster() { HAL_FILE_WRAPPED_CALL(firstCluster, ); }
 uint64_t HalFile::fileSize64() { HAL_FILE_FORWARD_CALL(fileSize, ); }  // already thread-safe, no need to wrap
 uint32_t HalFile::modificationTime() {
   HalStorage::StorageLock lock;
