@@ -283,6 +283,66 @@ TEST_F(ChapterHtmlSlimParserTest, RubySurvivesPartialParagraphExtraction) {
   EXPECT_EQ(lines, 2u);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, MixedRubyLinesKeepTheirAnnotationsAndCachedMetadata) {
+  for (const bool cjk : {false, true}) {
+    for (const bool focus : {false, true}) {
+      ParsedText text(false, focus, BlockStyle{}, 0);
+      const std::array<const char*, 6> words =
+          cjk ? std::array<const char*, 6>{"一", "二", "三", "四", "五", "六"}
+              : std::array<const char*, 6>{"one", "two", "three", "four", "five", "six"};
+      const char* reading = cjk ? "さん" : "reading";
+      for (size_t i = 0; i < words.size(); ++i) {
+        text.addWord(words[i], EpdFontFamily::REGULAR, false, false, static_cast<uint32_t>(i * 10));
+      }
+      text.setRubyForWordAt(2, reading);
+      size_t rubyLines = 0;
+      size_t plainLines = 0;
+      const auto path = std::filesystem::temp_directory_path() / "crosspoint-mixed-ruby-cache.bin";
+      text.layoutAndExtractLines(renderer, 0, cjk ? 24 : 90, [&](std::unique_ptr<TextBlock> line, auto) {
+        ASSERT_TRUE(line->valid());
+        if (line->hasRuby()) {
+          ++rubyLines;
+          ASSERT_EQ(line->getRubyTexts().size(), line->wordCount());
+          bool found = false;
+          for (uint16_t i = 0; i < line->wordCount(); ++i) {
+            if (std::string(line->wordText(i)) == words[2]) {
+              EXPECT_EQ(line->getRubyTexts()[i], reading);
+              found = true;
+            } else {
+              EXPECT_TRUE(line->getRubyTexts()[i].empty());
+            }
+          }
+          EXPECT_TRUE(found);
+        } else {
+          ++plainLines;
+          EXPECT_TRUE(line->getRubyTexts().empty());
+        }
+        {
+          HalFile output;
+          ASSERT_TRUE(output.open(path.c_str(), "wb"));
+          ASSERT_TRUE(line->serialize(output));
+        }
+        HalFile input;
+        ASSERT_TRUE(input.open(path.c_str(), "rb"));
+        const auto cached = TextBlock::deserialize(input);
+        ASSERT_NE(cached, nullptr);
+        ASSERT_EQ(cached->wordCount(), line->wordCount());
+        EXPECT_EQ(cached->getRubyTexts(), line->getRubyTexts());
+        for (uint16_t i = 0; i < line->wordCount(); ++i) {
+          EXPECT_STREQ(cached->wordText(i), line->wordText(i));
+          EXPECT_EQ(cached->wordXpos(i), line->wordXpos(i));
+          EXPECT_EQ(cached->focusBoundary(i), line->focusBoundary(i));
+          EXPECT_EQ(cached->wordSourceRange(i).start, line->wordSourceRange(i).start);
+          EXPECT_EQ(cached->wordSourceRange(i).end, line->wordSourceRange(i).end);
+        }
+      });
+      EXPECT_EQ(rubyLines, 1u);
+      EXPECT_GT(plainLines, 0u);
+      std::filesystem::remove(path);
+    }
+  }
+}
+
 TEST_F(ChapterHtmlSlimParserTest, UnequalTableCellsAndRubySurvivePageBreaks) {
   parser.viewportWidth = 240;
   parser.viewportHeight = 32;
