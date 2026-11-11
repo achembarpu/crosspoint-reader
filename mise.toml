@@ -27,6 +27,11 @@ description = "Run isolated headless Picco reading and settings checks"
 depends = ["build-sim"]
 run = "python3 tools/picco/smoke.py"
 
+[tasks.test-guide-cover]
+description = "Check EPUB guide-cover selection in the Picco simulator"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_guide_cover.py"
+
 [tasks.test-picco-drivers]
 description = "Run Picco simulator profile and SDK hardware-model tests"
 run = [
