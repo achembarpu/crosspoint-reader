@@ -9,6 +9,7 @@ inline bool failNextWrite = false;
 inline bool failNextClose = false;
 inline bool failNextSeek = false;
 inline size_t readCalls = 0;
+inline size_t readBytes = 0;
 inline size_t writeCalls = 0;
 }  // namespace HalFileTest
 
@@ -40,6 +41,7 @@ class HalFile {
     ++HalFileTest::readCalls;
     const size_t allowed = count < readBytesLeft_ ? count : readBytesLeft_;
     const size_t result = file_ ? std::fread(buffer, 1, allowed, file_) : 0;
+    HalFileTest::readBytes += result;
     readBytesLeft_ -= result;
     return result;
   }
@@ -103,6 +105,7 @@ class HalFile {
 
 class HalStorage {
  public:
+  struct ExclusiveStorage {};
   static HalStorage& getInstance() {
     static HalStorage instance;
     return instance;
