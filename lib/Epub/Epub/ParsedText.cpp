@@ -489,8 +489,8 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
     wordSizeSlots.push_back(
         static_cast<uint8_t>(sizeSlot | ((style & EpdFontFamily::SMALL_CAPS) ? TextBlock::SMALL_CAPS_SLOT_FLAG : 0)));
     pushVisibleOffset(tokenOffset);
-    if (padRuby && !rubyTexts.empty()) {
-      rubyTexts.push_back("");
+    if (padRuby && rubyTexts && !rubyTexts->empty()) {
+      rubyTexts->push_back("");
     }
   };
 
@@ -516,7 +516,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
 
   // Bulk-reserve the per-token parallel arrays before a burst of pushes so they
   // don't repeatedly double. Only the std::vector arrays are reserved: words and
-  // rubyTexts are std::deque (chunked growth, no reserve()/capacity() and no large
+  // the optional ruby deque use chunked growth, with no reserve() or large
   // contiguous reallocation to avoid). wordStyles' capacity gauges them all since
   // pushToken() keeps every array in lockstep.
   const auto ensureTokenCapacity = [&](const size_t additionalTokens) {
@@ -728,25 +728,27 @@ bool ParsedText::linkTargetMatches(const uint8_t linkId, const char* href) const
 
 void ParsedText::setRubyForWordAt(size_t index, const std::string& ruby) {
   if (index >= words.size()) return;
-  if (rubyTexts.size() <= index) {
-    rubyTexts.resize(words.size());
+  if (!rubyTexts) rubyTexts.emplace();
+  if (rubyTexts->size() <= index) {
+    rubyTexts->resize(words.size());
   }
-  rubyTexts[index] = ruby;
+  (*rubyTexts)[index] = ruby;
 }
 
 void ParsedText::setRubyGroupAt(size_t startIndex, size_t count, const std::string& ruby) {
   if (startIndex >= words.size()) return;
-  if (rubyTexts.size() <= startIndex) {
-    rubyTexts.resize(words.size());
+  if (!rubyTexts) rubyTexts.emplace();
+  if (rubyTexts->size() <= startIndex) {
+    rubyTexts->resize(words.size());
   }
-  rubyTexts[startIndex] = ruby;
+  (*rubyTexts)[startIndex] = ruby;
   for (size_t i = 1; i < count; i++) {
     size_t idx = startIndex + i;
     if (idx >= words.size()) break;
-    if (rubyTexts.size() <= idx) {
-      rubyTexts.resize(words.size());
+    if (rubyTexts->size() <= idx) {
+      rubyTexts->resize(words.size());
     }
-    rubyTexts[idx] = "";
+    (*rubyTexts)[idx] = "";
     wordStyles[idx] =
         static_cast<EpdFontFamily::Style>(static_cast<uint8_t>(wordStyles[idx]) | EpdFontFamily::RUBY_CONTINUE);
     wordContinues[idx] = true;       // Prevent page breaker from splitting the Group Ruby!
@@ -755,8 +757,7 @@ void ParsedText::setRubyGroupAt(size_t startIndex, size_t count, const std::stri
 }
 
 void ParsedText::ensureRubyCapacity() {
-  // No-op: rubyTexts is a std::deque (chunked growth, no capacity to pre-reserve
-  // and no large contiguous reallocation to avoid). Kept for call-site stability.
+  // No-op: the ruby deque grows in chunks and has no capacity to reserve.
 }
 
 int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer& renderer, const int fontId) const {
@@ -886,9 +887,9 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     wordLinkIds.erase(wordLinkIds.begin(), wordLinkIds.begin() + consumed);
     wordSizeSlots.erase(wordSizeSlots.begin(), wordSizeSlots.begin() + consumed);
     eraseVisibleOffsetPrefix(consumed);
-    if (!rubyTexts.empty()) {
-      const size_t rtConsumed = std::min(consumed, rubyTexts.size());
-      rubyTexts.erase(rubyTexts.begin(), rubyTexts.begin() + rtConsumed);
+    if (rubyTexts && !rubyTexts->empty()) {
+      const size_t rtConsumed = std::min(consumed, rubyTexts->size());
+      rubyTexts->erase(rubyTexts->begin(), rubyTexts->begin() + rtConsumed);
     }
   }
 }
@@ -898,7 +899,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
 // over the base text. This function calculates how much we need to move the base text to the right.
 int ParsedText::calculateRubyExtraStartOffset(const size_t wordIdx, const size_t maxWordIdx,
                                               const GfxRenderer& renderer, const int fontId) const {
-  if (rubyTexts.empty() || wordIdx >= rubyTexts.size() || rubyTexts[wordIdx].empty() ||
+  if (!rubyTexts || rubyTexts->empty() || wordIdx >= rubyTexts->size() || (*rubyTexts)[wordIdx].empty() ||
       (wordStyles[wordIdx] & EpdFontFamily::RUBY_CONTINUE) != 0) {
     return 0;
   }
@@ -914,7 +915,7 @@ int ParsedText::calculateRubyExtraStartOffset(const size_t wordIdx, const size_t
                                          blockStyle.characterSpacing, wordSpacingPercent);
   }
   const int rubyWidth =
-      renderer.getTextAdvanceX(fontId, rubyTexts[wordIdx].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
+      renderer.getTextAdvanceX(fontId, (*rubyTexts)[wordIdx].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
   if (rubyWidth <= groupActualWidth) {
     return 0;
   }
@@ -931,7 +932,7 @@ int ParsedText::calculateRubyExtraStartOffset(const size_t wordIdx, const size_t
 // border. It mirrors calculateRubyExtraStartOffset.
 int ParsedText::calculateRubyExtraEndOffset(const size_t lineStartIdx, const size_t lineBreakIdx,
                                             const GfxRenderer& renderer, const int fontId) const {
-  if (rubyTexts.empty() || lineBreakIdx == 0 || lineStartIdx >= lineBreakIdx) {
+  if (!rubyTexts || rubyTexts->empty() || lineBreakIdx == 0 || lineStartIdx >= lineBreakIdx) {
     return 0;
   }
 
@@ -942,7 +943,7 @@ int ParsedText::calculateRubyExtraEndOffset(const size_t lineStartIdx, const siz
   }
 
   // leaderIdx must be a ruby group leader (non-empty ruby, no RUBY_CONTINUE flag).
-  if (leaderIdx >= rubyTexts.size() || rubyTexts[leaderIdx].empty() ||
+  if (leaderIdx >= rubyTexts->size() || (*rubyTexts)[leaderIdx].empty() ||
       (wordStyles[leaderIdx] & EpdFontFamily::RUBY_CONTINUE) != 0) {
     return 0;
   }
@@ -953,8 +954,8 @@ int ParsedText::calculateRubyExtraEndOffset(const size_t lineStartIdx, const siz
     groupActualWidth += measureWordWidth(renderer, fontId, wordAt(k), getWordStyleAt(k), blockStyle.characterSpacing,
                                          wordSpacingPercent);
   }
-  const int rubyWidth =
-      renderer.getTextAdvanceX(fontId, rubyTexts[leaderIdx].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
+  const int rubyWidth = renderer.getTextAdvanceX(fontId, (*rubyTexts)[leaderIdx].c_str(), EpdFontFamily::SUP,
+                                                 blockStyle.characterSpacing);
   if (rubyWidth <= groupActualWidth) {
     return 0;
   }
@@ -992,7 +993,7 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
   }
 
   // Adjust widths for ruby groups to comply with JLReq standards
-  if (!rubyTexts.empty()) {
+  if (rubyTexts && !rubyTexts->empty()) {
     struct RubyGroupInfo {
       size_t start;
       size_t count;
@@ -1006,7 +1007,7 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
 
     std::vector<RubyGroupInfo> groups;
     for (size_t i = 0; i < words.size(); ++i) {
-      if (i < rubyTexts.size() && !rubyTexts[i].empty() && (wordStyles[i] & EpdFontFamily::RUBY_CONTINUE) == 0) {
+      if (i < rubyTexts->size() && !(*rubyTexts)[i].empty() && (wordStyles[i] & EpdFontFamily::RUBY_CONTINUE) == 0) {
         RubyGroupInfo g;
         g.start = i;
         g.baseWidth = wordWidths[i];
@@ -1016,7 +1017,7 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
           g.count++;
         }
         g.rubyWidth =
-            renderer.getTextAdvanceX(fontId, rubyTexts[i].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
+            renderer.getTextAdvanceX(fontId, (*rubyTexts)[i].c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
 
         const int delta = g.rubyWidth - g.baseWidth;
         if (delta > 0) {
@@ -1029,8 +1030,8 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
         }
 
         char firstChar[5] = {}, lastChar[5] = {};
-        utf8AppendCodepoint(firstChar, firstCodepoint(rubyTexts[i]));
-        utf8AppendCodepoint(lastChar, lastCodepoint(rubyTexts[i]));
+        utf8AppendCodepoint(firstChar, firstCodepoint((*rubyTexts)[i]));
+        utf8AppendCodepoint(lastChar, lastCodepoint((*rubyTexts)[i]));
 
         g.firstCharWidth = renderer.getTextAdvanceX(fontId, firstChar, EpdFontFamily::SUP, blockStyle.characterSpacing);
         g.lastCharWidth = renderer.getTextAdvanceX(fontId, lastChar, EpdFontFamily::SUP, blockStyle.characterSpacing);
@@ -1120,6 +1121,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
   }
 
   const size_t totalWordCount = words.size();
+  const bool hasRubyMetadata = rubyTexts && !rubyTexts->empty();
 
   // DP table to store the minimum badness (cost) of lines starting at index i
   std::vector<int> dp(totalWordCount);
@@ -1153,7 +1155,8 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
       }
 
       // Calculate extraStartOffset for the first word on the line (i) (protect left margin)
-      const int extraStartOffset = (j == i) ? calculateRubyExtraStartOffset(i, totalWordCount, renderer, fontId) : 0;
+      const int extraStartOffset =
+          (hasRubyMetadata && j == i) ? calculateRubyExtraStartOffset(i, totalWordCount, renderer, fontId) : 0;
 
       currlen += wordWidths[j] + gap + (j == i ? extraStartOffset : 0);
 
@@ -1167,7 +1170,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
         continue;
       }
 
-      const int extraEndOffset = calculateRubyExtraEndOffset(i, j + 1, renderer, fontId);
+      const int extraEndOffset = hasRubyMetadata ? calculateRubyExtraEndOffset(i, j + 1, renderer, fontId) : 0;
 
       if (currlen + extraEndOffset > effectivePageWidth) {
         continue;  // Cannot split here as it would overflow the right margin
@@ -1236,6 +1239,7 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
                                                             std::vector<bool>& noSpaceBeforeVec,
                                                             const size_t maxLines) {
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
+  const bool hasRubyMetadata = rubyTexts && !rubyTexts->empty();
 
   std::vector<size_t> lineBreakIndices;
   size_t currentIndex = 0;
@@ -1244,7 +1248,7 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
   while (currentIndex < wordWidths.size() && lineBreakIndices.size() < maxLines) {
     const size_t lineStart = currentIndex;
     size_t lastFittingBreak = lineStart;
-    int lineWidth = calculateRubyExtraStartOffset(lineStart, wordWidths.size(), renderer, fontId);
+    int lineWidth = hasRubyMetadata ? calculateRubyExtraStartOffset(lineStart, wordWidths.size(), renderer, fontId) : 0;
 
     // First line has reduced width due to text-indent
     const int effectivePageWidth = isFirstLine ? pageWidth - firstLineIndent : pageWidth;
@@ -1269,7 +1273,8 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
       const int candidateWidth = spacing + wordWidths[currentIndex];
 
       // Word fits on current line
-      const int extraEndOffset = calculateRubyExtraEndOffset(lineStart, currentIndex + 1, renderer, fontId);
+      const int extraEndOffset =
+          hasRubyMetadata ? calculateRubyExtraEndOffset(lineStart, currentIndex + 1, renderer, fontId) : 0;
       if (lineWidth + candidateWidth <= effectivePageWidth) {
         lineWidth += candidateWidth;
         ++currentIndex;
@@ -1430,8 +1435,8 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     wordStyles[wordIndex] = static_cast<EpdFontFamily::Style>(wordStyles[wordIndex] | EpdFontFamily::BOLD);
     wordFocusBoundary[wordIndex] = 0;
   }
-  if (wordIndex + 1 <= rubyTexts.size()) {
-    rubyTexts.insert(rubyTexts.begin() + wordIndex + 1, "");
+  if (rubyTexts && wordIndex + 1 <= rubyTexts->size()) {
+    rubyTexts->insert(rubyTexts->begin() + wordIndex + 1, "");
   }
 
   // Continuation flag handling after splitting a word into prefix + remainder.
@@ -1484,10 +1489,11 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   const int firstLineIndent = resolveFirstLineIndent(breakIndex == 0, renderer, fontId);
 
+  const bool hasRubyMetadata = rubyTexts && !rubyTexts->empty();
   std::vector<std::string> lineRubyTexts;
-  if (!rubyTexts.empty() && lastBreakAt < rubyTexts.size()) {
-    const size_t copyCount = std::min(lineBreak, rubyTexts.size()) - lastBreakAt;
-    const auto first = rubyTexts.begin() + lastBreakAt;
+  if (hasRubyMetadata && lastBreakAt < rubyTexts->size()) {
+    const size_t copyCount = std::min(lineBreak, rubyTexts->size()) - lastBreakAt;
+    const auto first = rubyTexts->begin() + lastBreakAt;
     const auto last = first + copyCount;
     if (std::any_of(first, last, [](const std::string& ruby) { return !ruby.empty(); })) {
       lineRubyTexts.resize(lineWordCount);
@@ -1495,8 +1501,10 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     }
   }
 
-  const int extraStartOffset = calculateRubyExtraStartOffset(lastBreakAt, lineBreak, renderer, fontId);
-  const int extraEndOffset = calculateRubyExtraEndOffset(lastBreakAt, lineBreak, renderer, fontId);
+  const int extraStartOffset =
+      hasRubyMetadata ? calculateRubyExtraStartOffset(lastBreakAt, lineBreak, renderer, fontId) : 0;
+  const int extraEndOffset =
+      hasRubyMetadata ? calculateRubyExtraEndOffset(lastBreakAt, lineBreak, renderer, fontId) : 0;
 
   std::vector<std::string> lineWords;
   lineWords.reserve(lineWordCount);

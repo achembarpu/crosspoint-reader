@@ -291,6 +291,57 @@ TEST_F(ChapterHtmlSlimParserTest, RubySurvivesPartialParagraphExtraction) {
   EXPECT_EQ(lines, 2u);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, RubyStorageStartsOnlyWhenAnAnnotationArrives) {
+  ParsedText text;
+  EXPECT_FALSE(text.rubyTexts.has_value());
+  for (const char* word : {"a", "b", "c"}) text.addWord(word, EpdFontFamily::REGULAR);
+  text.layoutAndExtractLines(
+      renderer, 0, 20, [](std::unique_ptr<TextBlock> line, auto) { EXPECT_TRUE(line->getRubyTexts().empty()); }, false);
+  EXPECT_FALSE(text.rubyTexts.has_value());
+  ASSERT_GT(text.size(), 0u);
+  text.setRubyForWordAt(text.size(), "out of range");
+  EXPECT_FALSE(text.rubyTexts.has_value());
+
+  const size_t rubyWord = text.size() - 1;
+  text.setRubyForWordAt(rubyWord, "reading");
+  text.addWord("d", EpdFontFamily::REGULAR);
+  ASSERT_TRUE(text.rubyTexts.has_value());
+  EXPECT_EQ(text.rubyTexts->size(), text.size());
+  EXPECT_EQ(text.getRubyTextAt(rubyWord), "reading");
+  EXPECT_TRUE(text.getRubyTextAt(text.size() - 1).empty());
+  size_t rubyLines = 0;
+  text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) {
+    for (const auto& ruby : line->getRubyTexts()) rubyLines += ruby == "reading";
+  });
+  EXPECT_EQ(rubyLines, 1u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, RubyFreeLineBreaksMatchEmptyRubyMetadata) {
+  for (const bool hyphenation : {false, true}) {
+    const auto layout = [&](const bool emptyRubyMetadata) {
+      ParsedText text(hyphenation, false, BlockStyle{}, 0);
+      for (int i = 0; i < 20; ++i)
+        text.addWord(i % 2 ? "second" : "first", EpdFontFamily::REGULAR, false, false, i * 10);
+      if (emptyRubyMetadata) text.setRubyForWordAt(0, "");
+      std::vector<std::string> lines;
+      const auto capture = [&](std::unique_ptr<TextBlock> line, auto) {
+        std::string description;
+        for (uint16_t i = 0; i < line->wordCount(); ++i) {
+          const auto range = line->wordSourceRange(i);
+          description += std::string(line->wordText(i)) + ":" + std::to_string(line->wordXpos(i)) + ":" +
+                         std::to_string(range.start) + ":" + std::to_string(range.end) + ";";
+        }
+        lines.push_back(std::move(description));
+      };
+      text.layoutAndExtractLines(renderer, 0, 80, capture);
+      return lines;
+    };
+    const auto fast = layout(false);
+    EXPECT_GT(fast.size(), 1u);
+    EXPECT_EQ(fast, layout(true)) << "hyphenation=" << hyphenation;
+  }
+}
+
 TEST_F(ChapterHtmlSlimParserTest, MixedRubyLinesKeepTheirAnnotationsAndCachedMetadata) {
   for (const bool cjk : {false, true}) {
     for (const bool focus : {false, true}) {
