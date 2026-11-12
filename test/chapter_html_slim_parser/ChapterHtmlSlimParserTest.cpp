@@ -208,6 +208,67 @@ TEST_F(ChapterHtmlSlimParserTest, AbandonedLayoutStopsExtractingLines) {
   EXPECT_EQ(lines, 1u);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, LineBreakGapMeasurementsAreBounded) {
+  ParsedText text;
+  for (int i = 0; i < 180; ++i) text.addWord("word", EpdFontFamily::REGULAR);
+  auto widths = text.calculateWordWidths(renderer, 0);
+  renderer.spaceAdvanceCalls = 0;
+  auto breaks = text.computeLineBreaks(renderer, 0, 480, widths, text.wordContinues, text.wordNoSpaceBefore);
+  const std::vector<size_t> expected = {13, 26, 39, 52, 65, 78, 91, 104, 117, 130, 143, 156, 169, 180};
+  EXPECT_EQ(breaks, expected);
+  EXPECT_LE(renderer.spaceAdvanceCalls, 1718u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, LineBreakGapCachePreservesMixedBoundaries) {
+  renderer.boundarySensitive = true;
+  BlockStyle style;
+  style.characterSpacing = -1;
+  ParsedText text(false, true, style, 0);
+  text.wordSpacingPercent = 125;
+  const char* words[] = {"alpha", "beta", "עברית", "-", "漢字", "delta", "e\u00adf", "omega"};
+  for (size_t i = 0; i < 96; ++i) {
+    const auto fontStyle = i % 3 == 0 ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    text.addWord(words[i % 8], fontStyle, false, i % 5 == 1, i * 16, 0, 0, i % 7 == 3);
+  }
+  text.setRubyGroupAt(9, 2, "かんじ");
+  auto widths = text.calculateWordWidths(renderer, 0);
+  auto breaks = text.computeLineBreaks(renderer, 0, 120, widths, text.wordContinues, text.wordNoSpaceBefore);
+  const std::vector<size_t> expected = {4,  9,  13, 19, 22, 27, 32, 36, 40,  43,  50,  53,  61,
+                                        64, 70, 73, 81, 84, 89, 94, 98, 102, 105, 113, 117, 124};
+  EXPECT_EQ(breaks, expected);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, DynamicFontsKeepRetryingGapMeasurements) {
+  ParsedText text;
+  for (int i = 0; i < 180; ++i) text.addWord("word", EpdFontFamily::REGULAR);
+  auto widths = text.calculateWordWidths(renderer, 0);
+  const auto measure = [&] {
+    renderer.spaceAdvanceCalls = 0;
+    auto breaks = text.computeLineBreaks(renderer, 0, 480, widths, text.wordContinues, text.wordNoSpaceBefore);
+    EXPECT_EQ(breaks.back(), 180u);
+    EXPECT_EQ(renderer.spaceAdvanceCalls, 2249u);
+  };
+  renderer.sdFont = true;
+  measure();
+  renderer.sdFont = false;
+  renderer.ttfFonts.emplace(0, nullptr);
+  measure();
+}
+
+TEST_F(ChapterHtmlSlimParserTest, CjkConstantGapMatchesDynamicFontLayout) {
+  BlockStyle style;
+  style.characterSpacing = -1;
+  ParsedText text(false, false, style, 0);
+  for (int i = 0; i < 180; ++i)
+    text.addWord("漢", EpdFontFamily::REGULAR, false, false, i, 0, 0, true);
+  auto widths = text.calculateWordWidths(renderer, 0);
+  const auto actual = text.computeLineBreaks(renderer, 0, 200, widths, text.wordContinues, text.wordNoSpaceBefore);
+  renderer.sdFont = true;
+  const auto fallback = text.computeLineBreaks(renderer, 0, 200, widths, text.wordContinues, text.wordNoSpaceBefore);
+  EXPECT_EQ(actual, fallback);
+  EXPECT_EQ(actual.back(), 180u);
+}
+
 class ParserStopTest : public ChapterHtmlSlimParserTest {};
 
 TEST_P(ParserStopTest, PageCallbackStopsParsingAndClosesFile) {
