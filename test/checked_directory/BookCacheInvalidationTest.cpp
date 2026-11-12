@@ -9,23 +9,33 @@ int main() {
   const std::string root = "/.crosspoint/epub_123";
   Storage.entries[root] = true;
   for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "book.bin", "img_0_0.jpg",
-                           "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache"})
+                           "book.bin.tmp", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache"})
     Storage.entries[root + "/" + name] = false;
+  Storage.contents[root + "/progress.bin"] = "saved-progress";
+  Storage.contents[root + "/progress.bin.tmp"] = "recoverable-progress";
+  Storage.contents[root + "/links.bin"] = "saved-links";
   Storage.entries[root + "/sections"] = true;
   Storage.entries[root + "/sections/0.bin"] = false;
   Storage.entries[root + "/sections/notes.user"] = false;
-  assert(invalidateBookDerivedCache("/book.epub"));
+  assert(clearBookDerivedCache(root));
+  assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
+  assert(Storage.contents[root + "/progress.bin.tmp"] == "recoverable-progress");
+  assert(Storage.contents[root + "/links.bin"] == "saved-links");
   for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user"})
     assert(Storage.entries.count(root + "/" + name));
   assert(Storage.entries.count(root + "/sections/notes.user"));
   for (const char* name :
-       {"book.bin", "img_0_0.jpg", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache", "sections/0.bin"})
+       {"book.bin", "book.bin.tmp", "img_0_0.jpg", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache", "sections/0.bin"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;
   Storage.failRemove = root + "/book.bin";
   assert(!invalidateBookDerivedCache("/book.epub"));
   assert(Storage.entries.count(root + "/progress.bin"));
+  assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
+  assert(Storage.contents[root + "/progress.bin.tmp"] == "recoverable-progress");
+  assert(Storage.contents[root + "/links.bin"] == "saved-links");
+  assert(!clearBookDerivedCache("/.crosspoint/epub_123/../../other"));
   Storage.failRemove.clear();
   Storage.failScan = Storage.scans + 2;
   assert(!invalidateBookDerivedCache("/book.epub"));
