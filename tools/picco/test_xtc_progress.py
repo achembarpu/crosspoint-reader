@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Check saved XTC progress survives unreadable and interrupted replacement cases."""
+
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+
+from smoke import ARTIFACTS, PROGRAM, ROOT
+
+
+def make_book(path: Path) -> None:
+    # Two complete, uncompressed 16x16 monochrome XTG pages in an XTC file.
+    page_count = 2
+    table_offset = 56
+    first_page = table_offset + page_count * 16
+    pages = []
+    for byte in (0xFF, 0xAA):
+        bitmap = bytes([byte]) * 32
+        pages.append(struct.pack("<IHHBBIQ", 0x00475458, 16, 16, 0, 0, len(bitmap), 0) + bitmap)
+    header = struct.pack("<IBBHBBBBIQQQQII", 0x00435458, 1, 0, page_count, 0, 0, 0, 0,
+                         0, 0, table_offset, first_page, 0, 0, 0)
+    table = b"".join(struct.pack("<QIHH", first_page + i * len(page), len(page), 16, 16)
+                     for i, page in enumerate(pages))
+    path.write_bytes(header + table + b"".join(pages))
+
+
+def main() -> None:
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="xtc-progress-", dir=ARTIFACTS))
+    sd = root / "sd"
+    (sd / "books").mkdir(parents=True)
+    make_book(sd / "books" / "sample.xtc")
+    program = Path(os.environ.get("XPOINT_TEST_SIMULATOR", str(PROGRAM)))
+    steps_to_book = [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+    ]
+
+    def run(label: str, checks: list[str], wait_for: str, extra_steps: list[str] | None = None) -> None:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CROSSPOINT_SIM_")}
+        env.update(SDL_VIDEODRIVER="dummy", CROSSPOINT_SIM_SD=str(sd), CROSSPOINT_SIM_SCREEN_TEXT="1",
+                   CROSSPOINT_SIM_WAIT_TIMEOUT_MS="15000",
+                   CROSSPOINT_SIM_INPUT_SCRIPT=";".join(
+                       steps_to_book + (extra_steps or [f"0:WAIT:{wait_for}", "400:QUIT"])))
+        result = subprocess.run([str(program)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+        (root / f"{label}.log").write_text(result.stdout)
+        if result.returncode or any(not re.search(pattern, result.stdout) for pattern in checks):
+            raise RuntimeError(f"{label} failed; see {root / (label + '.log')}")
+
+    run("first-open", [r"Rendered page 1/2"], r"Rendered page 1/2")
+    caches = list((sd / ".crosspoint").glob("xtc_*"))
+    if len(caches) != 1:
+        raise RuntimeError(f"expected one XTC cache, got {caches}")
+    progress = caches[0] / "progress.bin"
+    saved = struct.pack("<I", 1)
+    progress.write_bytes(saved)
+
+    progress.chmod(0)
+    try:
+        if os.access(progress, os.R_OK):
+            raise RuntimeError("cannot simulate an unreadable file under this user")
+        run("unreadable", [r"Could not safely read progress", r"SCREEN:.*Saved progress"],
+            r"SCREEN:.*Saved progress")
+    finally:
+        progress.chmod(0o600)
+    if progress.read_bytes() != saved:
+        raise RuntimeError("unreadable progress was changed")
+
+    temp = caches[0] / "progress.bin.tmp"
+    recovery = struct.pack("<I", 0)
+    temp.write_bytes(recovery)
+    run("interrupted", [r"Could not safely read progress", r"SCREEN:.*Saved progress"],
+        r"SCREEN:.*Saved progress")
+    if progress.read_bytes() != saved or temp.read_bytes() != recovery:
+        raise RuntimeError("interrupted progress files were changed")
+    # These fixture bytes have been checked above; remove only the test temp.
+    temp.unlink()
+    run("retry", [r"Loaded progress: page 2/2", r"Rendered page 2/2"], r"Rendered page 2/2")
+    if progress.read_bytes() != saved:
+        raise RuntimeError("retry changed the saved XTC page")
+
+    # Strand a temp only after the reader has opened and drawn page two.
+    marker = root / "save-warning.bmp"
+    stranded = b"recoverable position"
+    created: list[Path] = []
+
+    def strand_temp() -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if marker.exists() and progress.exists():
+                try:
+                    with temp.open("xb") as output:
+                        output.write(stranded)
+                except FileExistsError:
+                    pass
+                else:
+                    created.append(temp)
+                    return
+            time.sleep(0.02)
+
+    watcher = threading.Thread(target=strand_temp, daemon=True)
+    watcher.start()
+    run("save-warning", [r"SCREEN:.*Could not save progress"], "", [
+        "0:WAIT:Rendered page 2/2", f"200:SHOT:{marker}", "2500:UP",
+        "0:WAIT:SCREEN:.*Could not save progress", "400:QUIT",
+    ])
+    watcher.join(timeout=1)
+    if len(created) != 1 or temp.read_bytes() != stranded or progress.read_bytes() != saved:
+        raise RuntimeError("XTC save failure did not preserve both progress copies")
+    print(f"PASS XTC progress safety: {root}")
+
+
+if __name__ == "__main__":
+    main()

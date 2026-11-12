@@ -80,6 +80,18 @@ Installation can temporarily need about three times the downloaded book size
 in free SD space. A failed or cancelled passphrase prompt happens before the
 book is saved and can be retried normally.
 
+If the reader reports that saved progress needs attention, first retry after
+checking the SD card. If the error persists, back up the book and its entire
+`/.crosspoint/epub_<hash>/` (EPUB/TXT) or `/.crosspoint/xtc_<hash>/` (XTC)
+cache directory before inspecting it. Preserve both
+`progress.bin` and `progress.bin.tmp` when present: a temporary file may be the
+only recoverable position, but its presence alone does not prove it is complete.
+Do not delete or promote either file without inspecting the backup and recovery
+context. A metadata-cache error can also be a temporary SD failure; retry before
+clearing any cached book data. If indexing still fails, check the original EPUB:
+a missing or unreadable chapter can prevent indexing rather than producing an
+incomplete cache.
+
 In a restricted macOS sandbox, `mise` may need its state directory redirected
 to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.
 The installed Xcode compiler can be placed ahead of the system compiler shims
