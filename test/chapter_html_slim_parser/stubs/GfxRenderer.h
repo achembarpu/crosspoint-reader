@@ -62,11 +62,13 @@ class GfxRenderer {
     std::string text;
     EpdFontFamily::Style style;
     BidiUtils::BidiBaseDir direction;
+    int fontId;
+    int8_t tracking;
   };
   mutable std::vector<TextDraw> textDraws;
-  void drawText(int, int x, int, const char* text, bool, EpdFontFamily::Style style,
-                BidiUtils::BidiBaseDir direction = BidiUtils::BidiBaseDir::AUTO, int8_t = 0) const {
-    textDraws.push_back({x, text, style, direction});
+  void drawText(int fontId, int x, int, const char* text, bool, EpdFontFamily::Style style,
+                BidiUtils::BidiBaseDir direction = BidiUtils::BidiBaseDir::AUTO, int8_t tracking = 0) const {
+    textDraws.push_back({x, text, style, direction, fontId, tracking});
   }
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,
                    BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO) const {
@@ -97,7 +99,9 @@ class GfxRenderer {
   std::map<int, EpdFontFamily> fontMap;
   std::map<int, TtfEpdFont*> ttfFonts;
   const std::map<int, TtfEpdFont*>& getTtfFonts() const { return ttfFonts; }
+  mutable size_t fontAscenderCalls = 0;
   int getFontAscenderSize(int fontId) const {
+    ++fontAscenderCalls;
     const auto found = fontAscenders.find(fontId);
     return found == fontAscenders.end() ? 12 : found->second;
   }
