@@ -439,7 +439,11 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     const auto& lastInterval = fontData->intervals[fontData->intervalCount - 1];
     const uint32_t totalGlyphs = lastInterval.offset + (lastInterval.last - lastInterval.first + 1);
 
-    for (uint32_t i = 0; i < totalGlyphs; i++) {
+    uint16_t nextGlyph = 0;
+    for (uint32_t i = 0; i < totalGlyphs && nextGlyph < slot.glyphCount; i++) {
+      const bool requested = slot.glyphs[nextGlyph].glyphIndex == i;
+      const uint16_t entry = nextGlyph;
+      if (requested) ++nextGlyph;
       const uint16_t gi = fontData->glyphToGroup[i];
       // Find this glyph's group position in neededGroups
       uint8_t gpPos = groupCount;
@@ -453,19 +457,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
 
       const EpdGlyph& glyph = fontData->glyphAt(i, scratch);
 
-      // Binary search in sorted slot.glyphs to find if glyph i is needed
-      int left = 0, right = (int)slot.glyphCount - 1;
-      while (left <= right) {
-        const int mid = left + (right - left) / 2;
-        if (slot.glyphs[mid].glyphIndex == i) {
-          slot.glyphs[mid].offset = groupAlignedTracker[gpPos];
-          break;
-        }
-        if (slot.glyphs[mid].glyphIndex < i)
-          left = mid + 1;
-        else
-          right = mid - 1;
-      }
+      if (requested) slot.glyphs[entry].offset = groupAlignedTracker[gpPos];
 
       if (glyph.width > 0 && glyph.height > 0) {
         groupAlignedTracker[gpPos] += ((glyph.width + 3) / 4) * glyph.height;
@@ -476,22 +468,16 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     for (uint8_t g = 0; g < groupCount; g++) {
       const EpdFontGroup& group = fontData->groups[neededGroups[g]];
       uint32_t alignedOff = 0;
-      for (uint16_t j = 0; j < group.glyphCount; j++) {
+      auto* const end = slot.glyphs + slot.glyphCount;
+      auto* entry =
+          std::lower_bound(slot.glyphs, end, group.firstGlyphIndex,
+                           [](const PageGlyphEntry& glyph, uint32_t index) { return glyph.glyphIndex < index; });
+      for (uint16_t j = 0;
+           j < group.glyphCount && entry != end && entry->glyphIndex - group.firstGlyphIndex < group.glyphCount; j++) {
         const uint32_t glyphI = group.firstGlyphIndex + j;
         const EpdGlyph& glyph = fontData->glyphAt(glyphI, scratch);
 
-        int left = 0, right = (int)slot.glyphCount - 1;
-        while (left <= right) {
-          const int mid = left + (right - left) / 2;
-          if (slot.glyphs[mid].glyphIndex == glyphI) {
-            slot.glyphs[mid].offset = alignedOff;
-            break;
-          }
-          if (slot.glyphs[mid].glyphIndex < glyphI)
-            left = mid + 1;
-          else
-            right = mid - 1;
-        }
+        if (entry->glyphIndex == glyphI) (entry++)->offset = alignedOff;
 
         if (glyph.width > 0 && glyph.height > 0) {
           alignedOff += ((glyph.width + 3) / 4) * glyph.height;
