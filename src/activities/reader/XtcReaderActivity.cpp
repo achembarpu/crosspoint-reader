@@ -17,6 +17,7 @@
 #include "fontIds.h"
 
 bool XtcReaderActivity::loadBook() {
+  loadProgressError = false;
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
   if (!loadedXtc) {
     LOG_ERR("XTR", "Failed to allocate XTC object");
@@ -26,10 +27,57 @@ bool XtcReaderActivity::loadBook() {
     LOG_ERR("XTR", "Failed to load XTC");
     return false;
   }
+  loadedXtc->setupCacheDir();
+  uint8_t data[10];
+  size_t dataSize = 0;
+  const auto result = ProgressFile::read(loadedXtc->getCachePath(), data, dataSize);
+  if (result == ProgressFile::ReadResult::IoError) {
+    LOG_ERR("XTR", "Could not safely read progress; leaving the saved position unchanged");
+    loadProgressError = true;
+    return false;
+  }
   xtc = std::move(loadedXtc);
-  xtc->setupCacheDir();
-  loadProgress();
+  // XTC stores a four-byte page number. Older readers accepted the first four
+  // bytes of longer records, so preserve that behavior for fully read files.
+  if (dataSize >= 4) {
+    currentPage = static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
+                  (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+    if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) currentPage = xtc->getPageCount() - 1;
+    LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
+  }
   return true;
+}
+
+bool XtcReaderActivity::handleLoadFailure() {
+  if (!loadProgressError) return false;
+  progressErrorPopup = makeUniqueNoThrow<OptionPopup>();
+  if (!progressErrorPopup) return false;
+  const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+  progressErrorPopup->showMessage("", I18N.get(StrId::STR_READING_PROGRESS_UNAVAILABLE), options, 1, 0,
+                                  [this](int) { finish(); });
+  requestUpdate();
+  return true;
+}
+
+void XtcReaderActivity::loop() {
+  if (progressErrorPopup) {
+    if (progressErrorPopup->isActive()) {
+      progressErrorPopup->handleInput(mappedInput, [this] { requestUpdate(); });
+    } else {
+      finish();
+    }
+    return;
+  }
+  ReaderActivity::loop();
+}
+
+void XtcReaderActivity::render(RenderLock&& lock) {
+  if (progressErrorPopup && progressErrorPopup->isActive()) {
+    renderer.clearScreen();
+    progressErrorPopup->processRender(renderer, mappedInput);
+    return;
+  }
+  ReaderActivity::render(std::move(lock));
 }
 
 void XtcReaderActivity::openChapterSelection() {
@@ -338,21 +386,7 @@ void XtcReaderActivity::saveProgress() const {
   data[3] = (currentPage >> 24) & 0xFF;
   if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
     LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
-  }
-}
-
-void XtcReaderActivity::loadProgress() {
-  if (!xtc) return;
-  HalFile f;
-  if (Storage.openFileForRead("XTC", xtc->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[4];
-    if (f.read(data, 4) == 4) {
-      currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
-      if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
-        currentPage = xtc->getPageCount() - 1;
-      }
-      LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
-    }
+    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
   }
 }
 

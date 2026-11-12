@@ -9,33 +9,40 @@
 
 namespace ProgressFile {
 
-// Writes `len` bytes of reader progress to `<cachePath>/progress.bin` without
-// ever leaving the canonical file half-written.
-//
-// The bytes go to a temporary `progress.bin.tmp` first; only once that is fully
-// written and closed is it renamed over progress.bin. An interrupted write
-// (power loss or a crash mid-SPI) therefore damages only the throwaway temp file.
-// Previously a truncate-in-place write that was cut short left progress.bin with
-// a broken FAT cluster chain that the firmware could neither rewrite nor clear,
-// stranding the book on an old page (issue #2275).
-//
-// This is crash-safe, not metadata-atomic: on FAT the replace is remove + rename,
-// two separate directory operations, so a crash between them can leave neither
-// file -- which simply reads as "no saved progress" on next launch, never a
-// corrupt or unclearable file. The point is that progress.bin is never torn.
-//
-// Note: this prevents corruption on a healthy card going forward. It cannot
-// repair an already-corrupted progress.bin -- removing the stale file may itself
-// fail at the FAT level, in which case recovery still requires fsck on a host.
-//
-// Returns true only if the new progress.bin is fully in place.
+enum class ReadResult : uint8_t { Missing, Loaded, Invalid, IoError };
+
+// An open or short-read failure must not be mistaken for a fresh book: the
+// next successful page render would otherwise overwrite the saved position.
+inline ReadResult read(const std::string& cachePath, uint8_t (&data)[10], size_t& dataSize) {
+  dataSize = 0;
+  const std::string path = cachePath + "/progress.bin";
+  HalStorage::ExclusiveStorage lock;
+  // A surviving temporary file may contain a newer position, even when the
+  // canonical file still exists. Leave both untouched until it is resolved.
+  if (!Storage.isPathDefinitelyAbsent(path + ".tmp")) return ReadResult::IoError;
+  HalFile file;
+  if (!Storage.openFileForRead("PRG", path, file)) {
+    return Storage.isPathDefinitelyAbsent(path) ? ReadResult::Missing : ReadResult::IoError;
+  }
+  const size_t size = file.size();
+  // Zero can mean size lookup failure. Larger files are not a supported format.
+  if (size == 0 || size > sizeof(data)) return ReadResult::IoError;
+  const int bytesRead = file.read(data, size);
+  if (bytesRead != static_cast<int>(size) || !file.close()) return ReadResult::IoError;
+  dataSize = size;
+  return size == 4 || size == 6 || size == 10 ? ReadResult::Loaded : ReadResult::Invalid;
+}
+
+// Write and close a new temp before replacing the canonical progress file.
+// FAT remove + rename is not atomic. A surviving temp needs manual inspection;
+// exclusive creation prevents retries from destroying it.
 inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_t len) {
   const std::string finalPath = cachePath + "/progress.bin";
   const std::string tmpPath = cachePath + "/progress.bin.tmp";
 
   {
-    HalFile f;
-    if (!Storage.openFileForWrite("PRG", tmpPath, f)) {
+    HalFile f = Storage.open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL);
+    if (!f) {
       LOG_ERR("PRG", "Could not open temp progress file for write: %s", tmpPath.c_str());
       return false;
     }
@@ -45,15 +52,20 @@ inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_
               (unsigned)len);
       return false;
     }
-    f.flush();
-    // f (the temp file) is closed at scope exit (DESTRUCTOR_CLOSES_FILE=1) before
-    // the rename below -- SdFat must not rename a path that still has an open FsFile.
+    if (!f.close()) {
+      LOG_ERR("PRG", "Failed to close temp progress file: %s", tmpPath.c_str());
+      return false;
+    }
   }
 
-  // SdFat's rename does not overwrite an existing destination, so drop the old
-  // canonical file first. The brief window where neither file exists reads as
-  // "no saved progress" on next launch -- never a corrupt, unclearable file.
-  Storage.remove(finalPath.c_str());
+  // SdFat's rename does not overwrite an existing destination. Keep the lock
+  // across removal and publication; a failed removal is safe only if the file
+  // was already absent, as on a first save.
+  HalStorage::ExclusiveStorage lock;
+  if (!Storage.remove(finalPath.c_str()) && !Storage.isPathDefinitelyAbsent(finalPath)) {
+    LOG_ERR("PRG", "Could not remove old progress file: %s", finalPath.c_str());
+    return false;
+  }
   if (!Storage.rename(tmpPath.c_str(), finalPath.c_str())) {
     LOG_ERR("PRG", "Failed to rename temp progress into place: %s", finalPath.c_str());
     return false;
