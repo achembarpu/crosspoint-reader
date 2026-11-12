@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,7 @@ class ParsedText {
   // large contiguous reallocation at CJK token counts (deque grows in fixed
   // ~512 B nodes). On arena OOM the word is dropped and hadDroppedWords()
   // latches so the section build can fail readably instead of aborting.
-  // rubyTexts stays a deque of strings: ruby is rare and per-block small.
+  // Ruby uses chunked strings only when a paragraph actually receives ruby.
   // The per-token parallel arrays below stay vectors: 1 byte / 1 bit each,
   // they never approach the contiguous-block ceiling.
   WordStore wordStore;
@@ -94,7 +95,7 @@ class ParsedText {
   AbsorbedSourceChunk* absorbedSourceTail = nullptr;
   mutable const AbsorbedSourceChunk* absorbedSourceCursor = nullptr;
   mutable uint32_t absorbedSourceCursorStart = 0;
-  std::deque<std::string> rubyTexts;
+  std::optional<std::deque<std::string>> rubyTexts;
   BlockStyle blockStyle;
   uint8_t wordSpacingPercent = 100;
   uint8_t paragraphIndentSpaces;
@@ -170,7 +171,9 @@ class ParsedText {
     return static_cast<EpdFontFamily::Style>((wordStyles[index] & ~TextBlock::DISCRETIONARY_HYPHEN_FLAG) |
                                              (smallCaps ? EpdFontFamily::SMALL_CAPS : 0));
   }
-  std::string getRubyTextAt(size_t index) const { return index < rubyTexts.size() ? rubyTexts[index] : std::string(); }
+  std::string getRubyTextAt(size_t index) const {
+    return rubyTexts && index < rubyTexts->size() ? (*rubyTexts)[index] : std::string();
+  }
   void ensureRubyCapacity();
   void suppressFirstLineIndent() { firstLineConsumed = true; }
   // CSS ::first-line font-variant: small-caps for this paragraph.
