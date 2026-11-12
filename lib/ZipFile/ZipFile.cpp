@@ -268,6 +268,7 @@ bool ZipFile::loadZipDetails() {
   constexpr uint32_t signature = 0x06054b50;
   if (readLe32(footer) == signature) {
     zipDetails.totalEntries = readLe16(footer + 10);
+    zipDetails.centralDirSize = readLe32(footer + 12);
     zipDetails.centralDirOffset = readLe32(footer + 16);
     zipDetails.isSet = true;
     return true;
@@ -308,6 +309,7 @@ bool ZipFile::loadZipDetails() {
   // Offset 10: Total number of entries (2 bytes)
   // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
   zipDetails.totalEntries = readLe16(&buffer[foundOffset + 10]);
+  zipDetails.centralDirSize = readLe32(&buffer[foundOffset + 12]);
   zipDetails.centralDirOffset = readLe32(&buffer[foundOffset + 16]);
   zipDetails.isSet = true;
 
@@ -323,15 +325,16 @@ bool ZipFile::open() {
 }
 
 bool ZipFile::close() {
+  bool closed = true;
   if (file) {
     // Explicit close() required: member variable persists beyond function scope
-    file.close();
+    closed = file.close();
   }
   lastCentralDirPos = 0;
   lastCentralDirPosValid = false;
   // the archive may change before the next open
   lastLookupValid = false;
-  return true;
+  return closed;
 }
 
 bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
@@ -350,41 +353,36 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
   }
 
   const ScopedOpenClose zip{*this};
-  if (!zip) return 0;
+  if (!zip) return -1;
 
-  if (!loadZipDetails()) return 0;
+  if (!loadZipDetails()) return -1;
 
-  file.seek(zipDetails.centralDirOffset);
+  const size_t fileSize = file.size();
+  const size_t dirStart = zipDetails.centralDirOffset;
+  if (dirStart > fileSize || zipDetails.centralDirSize > fileSize - dirStart || !file.seek(dirStart)) return -1;
+  const size_t dirEnd = dirStart + zipDetails.centralDirSize;
 
   int matched = 0;
   const int targetCount = static_cast<int>(targets.size());
-  uint32_t sig;
-  char itemName[256];
+  uint8_t buffer[256];
 
-  while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;
+  for (uint32_t entry = 0; entry < zipDetails.totalEntries; ++entry) {
+    const size_t entryStart = file.position();
+    if (entryStart > dirEnd || dirEnd - entryStart < CENTRAL_HEADER_BYTES ||
+        file.read(buffer, CENTRAL_HEADER_BYTES) != static_cast<int>(CENTRAL_HEADER_BYTES) ||
+        readLe32(buffer) != CENTRAL_HEADER_SIGNATURE)
+      return -1;
+    const uint32_t uncompressedSize = readLe32(buffer + 24);
+    const uint16_t nameLen = readLe16(buffer + 28);
+    const uint16_t extraLen = readLe16(buffer + 30);
+    const uint16_t commentLen = readLe16(buffer + 32);
+    const size_t fieldsSize = static_cast<size_t>(nameLen) + extraLen + commentLen;
+    if (fieldsSize > dirEnd - entryStart - CENTRAL_HEADER_BYTES) return -1;
+    const size_t nextEntry = entryStart + CENTRAL_HEADER_BYTES + fieldsSize;
 
-    file.seekCur(6);
-    uint16_t method;
-    file.read(&method, 2);
-    file.seekCur(8);
-    uint32_t compressedSize, uncompressedSize;
-    file.read(&compressedSize, 4);
-    file.read(&uncompressedSize, 4);
-    uint16_t nameLen, m, k;
-    file.read(&nameLen, 2);
-    file.read(&m, 2);
-    file.read(&k, 2);
-    file.seekCur(8);
-    uint32_t localHeaderOffset;
-    file.read(&localHeaderOffset, 4);
-
-    if (nameLen < 256) {
-      file.read(itemName, nameLen);
-      itemName[nameLen] = '\0';
-
-      uint64_t hash = fnvHash64(itemName, nameLen);
+    if (nameLen < sizeof(buffer)) {
+      if (file.read(buffer, nameLen) != static_cast<int>(nameLen)) return -1;
+      uint64_t hash = fnvHash64(reinterpret_cast<const char*>(buffer), nameLen);
       SizeTarget key = {hash, nameLen, 0};
 
       auto it = std::lower_bound(targets.begin(), targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
@@ -392,21 +390,17 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
       });
 
       while (it != targets.end() && it->hash == hash && it->len == nameLen) {
-        if (it->index < sizes.size()) {
-          sizes[it->index] = uncompressedSize;
-          matched++;
-        }
+        if (it->index >= sizes.size()) return -1;
+        sizes[it->index] = uncompressedSize;
+        matched++;
         ++it;
       }
 
       if (matched >= targetCount) {
         break;
       }
-    } else {
-      file.seekCur(nameLen);
     }
-
-    file.seekCur(m + k);
+    if (!file.seek(nextEntry)) return -1;
   }
 
   return matched;

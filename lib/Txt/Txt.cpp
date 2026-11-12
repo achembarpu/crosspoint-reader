@@ -113,60 +113,16 @@ bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) {
   return ok;
 }
 
-void Txt::invalidateCache(const std::string& cachePath) {
-  Storage.removeDir((cachePath + "/html").c_str());
-  Storage.removeDir((cachePath + "/sections").c_str());
-}
-
-bool Txt::validateCache(const std::string& filepath, const std::string& cachePath, size_t cachedSize) {
-  bool valid = true;
-
-  // 1. If html/0.html exists, check its embedded version comment
-  const std::string htmlPath = cachePath + "/html/0.html";
-  if (Storage.exists(htmlPath.c_str())) {
-    HalFile htmlFile;
-    if (Storage.openFileForRead("TXT", htmlPath, htmlFile)) {
-      char header[80] = {0};
-      const int bytesRead = htmlFile.read(header, sizeof(header) - 1);
-      if (bytesRead > 0) {
-        header[bytesRead] = '\0';
-        if (strstr(header, TxtToHtml::cacheVersionTag(filepath)) == nullptr) {
-          LOG_DBG("TXT", "HTML cache version mismatch or missing, invalidating: %s", htmlPath.c_str());
-          valid = false;
-        }
-      } else {
-        valid = false;
-      }
-    } else {
-      valid = false;
-    }
-  }
-
-  // 2. Check if source file size changed
-  if (valid && cachedSize > 0) {
-    HalFile rawFile;
-    if (Storage.openFileForRead("TXT", filepath, rawFile)) {
-      if (rawFile.size() != cachedSize) {
-        LOG_DBG("TXT", "File size changed (%u vs cached %u), invalidating cache", static_cast<uint32_t>(rawFile.size()),
-                static_cast<uint32_t>(cachedSize));
-        valid = false;
-      }
-    } else {
-      valid = false;
-    }
-  }
-
-  if (!valid) {
-    LOG_DBG("TXT", "Cache invalid for %s, wiping html and sections", filepath.c_str());
-    invalidateCache(cachePath);
-  }
-
-  return valid;
-}
-
 bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePath,
                         std::unique_ptr<BookMetadataCache>& bookMetadataCache) {
   LOG_DBG("TXT", "Building metadata cache for TXT: %s", filepath.c_str());
+
+  HalFile source;
+  if (!Storage.openFileForRead("TXT", filepath, source)) {
+    LOG_ERR("TXT", "Cannot open source; preserving existing cache: %s", filepath.c_str());
+    return false;
+  }
+  if (!source.close()) return false;
 
   if (!Storage.exists(cachePath.c_str())) {
     Storage.mkdir(cachePath.c_str());
@@ -226,7 +182,7 @@ bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePat
   bookMetadataCache->cleanupTmpFiles();
 
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
-  if (!bookMetadataCache || !bookMetadataCache->load()) {
+  if (!bookMetadataCache || bookMetadataCache->load() != BookMetadataCache::LoadResult::Loaded) {
     LOG_ERR("TXT", "Failed to reload cache after build");
     return false;
   }

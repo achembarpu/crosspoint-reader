@@ -1,5 +1,7 @@
 add_executable(TxtToHtmlTest
   TxtToHtmlTest.cpp
+  TxtCacheTest.cpp
+  ${REPO_ROOT}/lib/Txt/TxtCache.cpp
   ${REPO_ROOT}/lib/Txt/TxtToHtml.cpp
   ${REPO_ROOT}/lib/FsHelpers/FsHelpers.cpp
   ${REPO_ROOT}/lib/Utf8/Utf8.cpp
