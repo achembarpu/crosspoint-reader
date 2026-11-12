@@ -1,0 +1,85 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+
+#include "ReaderRenderSpec.h"
+
+namespace sectionCache {
+
+constexpr size_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) + sizeof(bool) + sizeof(uint8_t) +
+                               sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(bool) + sizeof(bool) +
+                               sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 + sizeof(int8_t) +
+                               sizeof(uint8_t) + sizeof(uint8_t);
+
+enum class LoadResult { Loaded, Rebuild, Unavailable };
+struct Header {
+  uint16_t pageCount = 0;
+  bool partial = false;
+  uint32_t partialBytesConsumed = 0;
+  uint32_t partialTotalBytes = 0;
+};
+
+// Read the existing serialized fields in one operation. A short read or failed
+// seek is ambiguous; the caller must not replace or delete the old cache.
+template <typename File>
+LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version, uint8_t partialVersion, Header& out) {
+  static_assert(sizeof(bool) == sizeof(uint8_t));
+  std::array<uint8_t, HEADER_SIZE> bytes{};
+  const int bytesRead = file.read(bytes.data(), bytes.size());
+  if (bytesRead <= 0) return LoadResult::Unavailable;
+  if (bytes[0] != version && bytes[0] != partialVersion) return LoadResult::Rebuild;
+  if (bytesRead != static_cast<int>(bytes.size())) return LoadResult::Unavailable;
+  size_t pos = 0;
+  const auto read = [&](auto& value) {
+    std::memcpy(&value, bytes.data() + pos, sizeof(value));
+    pos += sizeof(value);
+  };
+  uint8_t fileVersion = 0;
+  ReaderRenderSpec cached;
+  uint8_t extraSpacing = 0, hyphenation = 0, embeddedStyle = 0, focus = 0;
+  uint32_t lut = 0, anchors = 0, paragraphs = 0, listItems = 0, visible = 0;
+  read(fileVersion);
+  read(cached.fontId);
+  read(cached.lineCompression);
+  read(extraSpacing);
+  read(cached.paragraphIndentSpaces);
+  read(cached.paragraphAlignment);
+  read(cached.viewportWidth);
+  read(cached.viewportHeight);
+  read(hyphenation);
+  read(embeddedStyle);
+  read(cached.imageRendering);
+  read(focus);
+  read(cached.characterSpacing);
+  read(cached.wordSpacingPercent);
+  read(out.pageCount);
+  read(lut);
+  read(anchors);
+  read(paragraphs);
+  read(listItems);
+  read(visible);
+  if (extraSpacing > 1 || hyphenation > 1 || embeddedStyle > 1 || focus > 1) return LoadResult::Unavailable;
+  if (spec.fontId != cached.fontId || spec.lineCompression != cached.lineCompression ||
+      spec.extraParagraphSpacing != (extraSpacing != 0) || spec.paragraphIndentSpaces != cached.paragraphIndentSpaces ||
+      spec.paragraphAlignment != cached.paragraphAlignment || spec.viewportWidth != cached.viewportWidth ||
+      spec.viewportHeight != cached.viewportHeight || spec.hyphenationEnabled != (hyphenation != 0) ||
+      spec.embeddedStyle != (embeddedStyle != 0) || spec.imageRendering != cached.imageRendering ||
+      spec.focusReadingEnabled != (focus != 0) || spec.characterSpacing != cached.characterSpacing ||
+      spec.wordSpacingPercent != cached.wordSpacingPercent)
+    return LoadResult::Rebuild;
+  out.partial = fileVersion == partialVersion;
+  if (out.partial) {
+    const uint64_t trailer = static_cast<uint64_t>(visible) + static_cast<uint64_t>(out.pageCount) * sizeof(uint32_t);
+    if (out.pageCount == 0 || listItems < HEADER_SIZE || visible <= listItems ||
+        trailer + 2 * sizeof(uint32_t) > file.size() || !file.seek(trailer))
+      return LoadResult::Unavailable;
+    uint32_t values[2];
+    if (file.read(values, sizeof(values)) != static_cast<int>(sizeof(values))) return LoadResult::Unavailable;
+    out.partialBytesConsumed = values[0];
+    out.partialTotalBytes = values[1];
+  }
+  return LoadResult::Loaded;
+}
+}  // namespace sectionCache

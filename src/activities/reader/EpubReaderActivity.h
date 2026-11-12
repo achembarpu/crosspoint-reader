@@ -41,8 +41,7 @@ class EpubReaderActivity final : public ReaderActivity {
   float pendingSpineProgress = 0.0f;
   bool pendingScreenshot = false;
   bool pendingSyncSaveError = false;
-  uint8_t pageLoadRetryCount = 0;
-  static constexpr uint8_t MAX_PAGE_LOAD_RETRIES = 3;
+  bool pageReadFailed = false;
   bool skipNextButtonCheck = false;
   bool automaticPageTurnActive = false;
   bool showBookmarkMessage = false;

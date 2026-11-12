@@ -1716,7 +1716,14 @@ void EpubReaderActivity::renderBook() {
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     partialRebuildStartFailed = false;
 
-    const bool cacheLoaded = section->loadSectionFile(renderSpec);
+    const auto cacheResult = section->loadSectionFile(renderSpec);
+    if (cacheResult == sectionCache::LoadResult::Unavailable) {
+      pageReadFailed = true;
+      section.reset();
+      showBuildError(tr(STR_PAGE_LOAD_ERROR));
+      return;
+    }
+    const bool cacheLoaded = cacheResult == sectionCache::LoadResult::Loaded;
     if (cacheLoaded) {
       cachedChapterTotalPageCount = 0;
       cachedVisibleTextOffset.reset();
@@ -1945,27 +1952,18 @@ void EpubReaderActivity::renderBook() {
   {
     auto p = section->loadPage(section->currentPage);
     if (!p) {
-      LOG_ERR("ERS", "Failed to load page from SD - clearing section cache");
+      LOG_ERR("ERS", "Failed to load page from SD; preserving section cache");
       automaticPageTurnActive = false;
-      const bool giveUp = ++pageLoadRetryCount > MAX_PAGE_LOAD_RETRIES;
-      section->abandonBuild();
-      section->clearCache();
+      pageReadFailed = true;
+      nextPageNumber = section->currentPage;
+      section->stopBuildAfterReadFailure();
       section.reset();
-      if (giveUp) {
-        LOG_ERR("ERS", "Page load retry limit reached, aborting");
-        pageLoadRetryCount = 0;
-        renderer.clearScreen();
-        renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
-        renderer.displayBuffer();
-        showPendingSyncSaveError();
-        return;
-      }
-      requestUpdate();
+      renderer.clearScreen();
+      renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
+      renderer.displayBuffer();
       showPendingSyncSaveError();
       return;
     }
-    pageLoadRetryCount = 0;
-
     currentPageVisibleOffset = p->visibleTextOffset;
     currentPageFootnotes = std::move(p->footnotes);
     currentPageLinks = std::move(p->links);
@@ -1981,6 +1979,7 @@ void EpubReaderActivity::renderBook() {
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
+    pageReadFailed = false;
     markPageRendered();
   }
 
@@ -2092,6 +2091,7 @@ void EpubReaderActivity::clearDeferredReposition() {
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+  if (pageReadFailed) return false;
   std::optional<uint32_t> offset;
   if (section && spineIndex == currentSpineIndex && currentPage >= 0 && currentPage < section->pageCount) {
     offset = (currentPage == section->currentPage && currentPageVisibleOffset.has_value())
