@@ -7,6 +7,7 @@
 namespace HalFileTest {
 inline bool failNextWrite = false;
 inline bool failNextClose = false;
+inline bool failNextSeek = false;
 inline size_t readCalls = 0;
 inline size_t writeCalls = 0;
 }  // namespace HalFileTest
@@ -55,7 +56,13 @@ class HalFile {
   }
   size_t write(uint8_t byte) { return write(&byte, 1); }
   bool flush() { return file_ && std::fflush(file_) == 0; }
-  bool seek(size_t pos) { return file_ && std::fseek(file_, static_cast<long>(pos), SEEK_SET) == 0; }
+  bool seek(size_t pos) {
+    if (HalFileTest::failNextSeek) {
+      HalFileTest::failNextSeek = false;
+      return false;
+    }
+    return file_ && std::fseek(file_, static_cast<long>(pos), SEEK_SET) == 0;
+  }
   bool seek64(uint64_t pos) {
     if (pos > SIZE_MAX) return false;
     return seek(static_cast<size_t>(pos));

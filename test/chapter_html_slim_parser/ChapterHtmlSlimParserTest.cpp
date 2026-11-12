@@ -2126,6 +2126,107 @@ TEST(TextBlockStyleCache, RejectsShortStyleReadAndWrite) {
   std::filesystem::remove(path);
 }
 
+TEST(TextBlockRubyCache, BatchedEmptyLengthsKeepExistingBytesAndMixedRuby) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-ruby-cache.bin";
+  for (size_t count : {0u, 1u, 15u, 16u, 17u, 32u, 33u}) {
+    for (int which : {-1, 0, 1, 2}) {
+      if (count == 0 && which != -1) continue;
+      std::vector<std::string> words(count, "w");
+      std::vector<int16_t> positions(count, 0);
+      std::vector<EpdFontFamily::Style> styles(count, EpdFontFamily::REGULAR);
+      std::vector<std::string> ruby(count);
+      if (which >= 0) ruby[which == 0 ? 0 : which == 1 ? count / 2 : count - 1] = "ふりがな";
+      BlockStyle style;
+      style.isRtl = true;
+      style.textIndent = -12;
+      TextBlock block(words, positions, styles, {}, {}, style, ruby);
+      ASSERT_TRUE(block.valid());
+      if (which >= 0) {
+        std::vector<uint8_t> slots(count, 1);
+        const int32_t fonts[] = {345, 0, 0};
+        ASSERT_TRUE(block.setWordFonts(slots.data(), fonts));
+      }
+      {
+        HalFile file;
+        ASSERT_TRUE(file.open(path.c_str(), "wb"));
+        HalFileTest::writeCalls = 0;
+        ASSERT_TRUE(block.serialize(file));
+        if (which == -1) EXPECT_EQ(HalFileTest::writeCalls, 5u + (count ? 1u : 0u) + (count + 15) / 16);
+      }
+      std::ifstream input(path, std::ios::binary);
+      const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+      const size_t rubyOffset = 7 + count * (sizeof(TextBlock::SourceRange) + 2 + 2 + 1 + 2);
+      std::vector<uint8_t> expected;
+      for (const auto& annotation : ruby) {
+        const uint32_t size = annotation.size();
+        const auto* p = reinterpret_cast<const uint8_t*>(&size);
+        expected.insert(expected.end(), p, p + sizeof(size));
+        expected.insert(expected.end(), annotation.begin(), annotation.end());
+      }
+      ASSERT_GE(bytes.size(), rubyOffset + expected.size() + 29);
+      EXPECT_TRUE(std::equal(expected.begin(), expected.end(), bytes.begin() + static_cast<ptrdiff_t>(rubyOffset)));
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "rb"));
+      HalFileTest::readCalls = 0;
+      const auto restored = TextBlock::deserialize(file);
+      ASSERT_NE(restored, nullptr) << "count=" << count << " position=" << which;
+      if (which == -1) {
+        EXPECT_EQ(HalFileTest::readCalls, 5u + (count ? 1u : 0u) + (count + 15) / 16);
+        EXPECT_TRUE(restored->getRubyTexts().empty());
+      } else {
+        EXPECT_EQ(restored->getRubyTexts(), ruby);
+        EXPECT_EQ(restored->wordFontId(0, 7), 345);
+      }
+      EXPECT_EQ(restored->getBlockStyle().textIndent, -12);
+      EXPECT_TRUE(restored->getBlockStyle().isRtl);
+    }
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(TextBlockRubyCache, RejectsShortRubyIoAndFailedRewind) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-ruby-faults.bin";
+  constexpr size_t count = 33;
+  std::vector<std::string> words(count, "w");
+  std::vector<int16_t> positions(count, 0);
+  std::vector<EpdFontFamily::Style> styles(count, EpdFontFamily::REGULAR);
+  TextBlock block(words, positions, styles, {}, {});
+  const size_t rubyOffset = 7 + count * (sizeof(TextBlock::SourceRange) + 2 + 2 + 1 + 2);
+  for (size_t part : {0u, 1u, 63u, 64u, 65u, 131u}) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    file.limitWritesTo(rubyOffset + part);
+    EXPECT_FALSE(block.serialize(file)) << part;
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(block.serialize(file));
+  }
+  for (size_t part : {0u, 1u, 63u, 64u, 65u, 131u}) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    file.limitReadsTo(rubyOffset + part);
+    EXPECT_EQ(TextBlock::deserialize(file), nullptr) << part;
+  }
+  std::vector<std::string> ruby(count);
+  ruby[0] = "ふりがな";
+  TextBlock annotated(words, positions, styles, {}, {}, BlockStyle{}, ruby);
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(annotated.serialize(file));
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    HalFileTest::failNextSeek = true;
+    EXPECT_EQ(TextBlock::deserialize(file), nullptr);
+    EXPECT_FALSE(HalFileTest::failNextSeek);
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(ParagraphIndentation, OverridesNonnegativeCssAndPreservesHangingIndent) {
   GfxRenderer renderer;
   for (int cssIndent : {-6, 0, 13}) {
