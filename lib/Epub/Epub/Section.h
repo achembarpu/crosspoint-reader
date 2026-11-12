@@ -8,6 +8,7 @@
 
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
+#include "SectionCacheHeader.h"
 
 class Page;
 class GfxRenderer;
@@ -89,7 +90,7 @@ class Section {
   // forward-declared ChapterHtmlSlimParser, whose full definition is only visible in the .cpp.
   explicit Section(const std::shared_ptr<Epub>& epub, int spineIndex, GfxRenderer& renderer);
   ~Section();
-  bool loadSectionFile(const ReaderRenderSpec& spec);
+  sectionCache::LoadResult loadSectionFile(const ReaderRenderSpec& spec);
   bool clearCache() const;
   bool createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
 
@@ -112,6 +113,9 @@ class Section {
   // is still building, so "page X of Y" / progress don't read off the small build watermark.
   uint16_t estimatedTotalPages() const;
   void abandonBuild();
+  // A read failure makes the in-progress file unsafe to publish. Stop the
+  // build without replacing the last committed section or removing its temp.
+  void stopBuildAfterReadFailure();
   // Persist an in-progress build as a partial section file (version sentinel + LUTs +
   // watermark trailer) instead of discarding it, so the next open of this spine can show
   // its pages instantly and only rebuild in the background. Called by the destructor, so

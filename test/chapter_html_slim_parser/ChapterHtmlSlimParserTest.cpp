@@ -602,6 +602,65 @@ TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) 
   EXPECT_EQ(PageImage::deserialize(input), nullptr);
 }
 
+TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-truncated-page-cache.bin";
+  Page page;
+  page.elements.push_back(std::make_unique<PageHorizontalRule>(20, 2, 3, 4));
+  ASSERT_TRUE(page.addLink("chapter.xhtml", 1, 2, 3, 4));
+  page.addFootnote("1", "chapter.xhtml#note");
+  {
+    HalFile output;
+    ASSERT_TRUE(output.open(path.c_str(), "wb"));
+    ASSERT_TRUE(page.serialize(output));
+  }
+  const auto size = std::filesystem::file_size(path);
+  for (size_t limit = 0; limit < size; ++limit) {
+    HalFile input;
+    ASSERT_TRUE(input.open(path.c_str(), "rb"));
+    input.limitReadsTo(limit);
+    EXPECT_EQ(Page::deserialize(input), nullptr) << "bytes " << limit;
+  }
+  HalFile input;
+  ASSERT_TRUE(input.open(path.c_str(), "rb"));
+  auto loaded = Page::deserialize(input);
+  ASSERT_NE(loaded, nullptr);
+  EXPECT_EQ(loaded->elements.size(), 1u);
+  EXPECT_EQ(loaded->footnotes.size(), 1u);
+  EXPECT_EQ(loaded->links.size(), 1u);
+  std::filesystem::remove(path);
+}
+
+TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-line-cache.bin";
+  const std::vector<std::string> words{"ordinary"};
+  const std::vector<int16_t> positions{0};
+  const std::vector<EpdFontFamily::Style> styles{EpdFontFamily::REGULAR};
+  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
+  ASSERT_TRUE(block->valid());
+  PageLine line(std::move(block), -12, 37);
+  {
+    HalFile output;
+    ASSERT_TRUE(output.open(path.c_str(), "wb"));
+    ASSERT_TRUE(line.serialize(output));
+  }
+  {
+    HalFile input;
+    ASSERT_TRUE(input.open(path.c_str(), "rb"));
+    input.limitReadsTo(3);
+    EXPECT_EQ(PageLine::deserialize(input), nullptr);
+  }
+  HalFile input;
+  ASSERT_TRUE(input.open(path.c_str(), "rb"));
+  HalFileTest::readCalls = 0;
+  auto loaded = PageLine::deserialize(input);
+  ASSERT_NE(loaded, nullptr);
+  EXPECT_EQ(loaded->xPos, -12);
+  EXPECT_EQ(loaded->yPos, 37);
+  EXPECT_STREQ(loaded->getBlock()->wordText(0), "ordinary");
+  EXPECT_EQ(HalFileTest::readCalls, 5u);
+  std::filesystem::remove(path);
+}
+
 TEST_P(ChapterHtmlSlimParserTest, KeepsCssVerticalAlignAndInternalLinkMetadata) {
   const char* verticalAlign = GetParam();
   const char* expectedHref = "#note-target";
