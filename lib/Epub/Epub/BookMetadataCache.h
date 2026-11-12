@@ -11,6 +11,7 @@
 
 class BookMetadataCache {
  public:
+  enum class LoadResult { Loaded, Rebuild, Unavailable };
   struct BookMetadata {
     std::string title;
     std::string author;
@@ -52,6 +53,7 @@ class BookMetadataCache {
   uint16_t tocCount;
   bool loaded;
   bool buildMode;
+  bool tocPassFailed = false;
 
   HalFile bookFile;
   // Temp file handles during build
@@ -119,7 +121,7 @@ class BookMetadataCache {
   bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
 
   // Reading phase (read mode)
-  bool load();
+  LoadResult load();
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
   // Read only the fields needed by reader status, without allocating hrefs.
