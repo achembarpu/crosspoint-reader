@@ -517,7 +517,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
 
   std::string chapterTitle;
   const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
-  if (tocIndex >= 0) chapterTitle = epub->getTocItem(tocIndex).title;
+  if (tocIndex >= 0) chapterTitle = epub->getTocTitle(tocIndex);
   std::string bookTitle = epub->getTitle();
   std::string author = epub->getAuthor();
 
@@ -564,7 +564,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
         // TOC anchors are indexed by rendered page, not by the selected word's offset.
         // Multiple chapter anchors on one page cannot be distinguished here.
         const int selectedTocIndex = section->getTocIndexForPage(startPage);
-        if (selectedTocIndex >= 0) chapter = epub->getTocItem(selectedTocIndex).title;
+        if (selectedTocIndex >= 0) chapter = epub->getTocTitle(selectedTocIndex);
       }
       VocabularyContext vocabulary;
       vocabulary.title = std::move(bookTitle);
@@ -1376,7 +1376,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
   CrossPointPosition localPos = getCurrentPosition();
   SavedProgressPosition localKoPos;
   const int tocIdx = epub->getTocIndexForSpineIndex(currentSpineIndex);
-  std::string localChapterName = (tocIdx >= 0) ? epub->getTocItem(tocIdx).title : "";
+  std::string localChapterName = (tocIdx >= 0) ? epub->getTocTitle(tocIdx) : "";
   const std::string savedEpubPath = epub->getPath();
 
   if (!saveProgress(currentSpineIndex, currentPage, totalPages)) {
@@ -2538,8 +2538,7 @@ void EpubReaderActivity::renderStatusBar(std::optional<std::string>* chapterTitl
       if (epub) {
         const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
         if (tocIndex != -1) {
-          auto tocItem = epub->getTocItem(tocIndex);
-          title = std::move(tocItem.title);
+          title = epub->getTocTitle(tocIndex);
           // Empty may mean a failed SD read. Keep retained heap bounded for
           // long titles while this page's grayscale buffers are allocated.
           constexpr size_t MAX_PAGE_TITLE_CAPACITY = 128;
@@ -2581,7 +2580,7 @@ std::string EpubReaderActivity::currentChapterTitle() const {
   if (!epub) return "";
   const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
   if (tocIndex != -1) {
-    return epub->getTocItem(tocIndex).title;
+    return epub->getTocTitle(tocIndex);
   }
   return tr(STR_UNNAMED);
 }

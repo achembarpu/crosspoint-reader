@@ -534,7 +534,7 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
     // pre-computed before the Epub was released).
     const int remoteTocIndex = epub->getTocIndexForSpineIndex(remotePosition.spineIndex);
     const std::string remoteChapter =
-        (remoteTocIndex >= 0) ? epub->getTocItem(remoteTocIndex).title
+        (remoteTocIndex >= 0) ? epub->getTocTitle(remoteTocIndex)
                               : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remotePosition.spineIndex + 1));
     char localChapterFallback[32];
     const char* localChapter = localChapterName.c_str();

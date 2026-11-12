@@ -1216,6 +1216,10 @@ BookMetadataCache::TocEntry Epub::getTocItem(const int tocIndex) const {
   return bookMetadataCache->getTocEntry(tocIndex);
 }
 
+std::string Epub::getTocTitle(const int tocIndex) const {
+  return bookMetadataCache && bookMetadataCache->isLoaded() ? bookMetadataCache->getTocTitle(tocIndex) : std::string{};
+}
+
 int Epub::getTocItemsCount() const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) {
     return 0;
@@ -1245,7 +1249,12 @@ int Epub::getSpineIndexForTocIndex(const int tocIndex) const {
   return spineIndex;
 }
 
-int Epub::getTocIndexForSpineIndex(const int spineIndex) const { return getSpineItem(spineIndex).tocIndex; }
+int Epub::getTocIndexForSpineIndex(const int spineIndex) const {
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return -1;
+  // Match getSpineItem's existing fallback for an out-of-range spine index.
+  return bookMetadataCache->getSpineTocIndex(
+      spineIndex < 0 || spineIndex >= bookMetadataCache->getSpineCount() ? 0 : spineIndex);
+}
 
 int Epub::getSpineIndexForSize(const size_t bytes) const {
   if (!bookMetadataCache || !bookMetadataCache->isLoaded() || static_cast<uint64_t>(bytes) > UINT32_MAX) return -1;
