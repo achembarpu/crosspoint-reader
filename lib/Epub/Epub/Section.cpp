@@ -111,11 +111,7 @@ constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // only fails (noisily, via the block-decode error path) when a page is loaded.
 // Derived so the pairing can't be forgotten: 0xFE for v28, 0xFD for v29, ...
 constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xFE - (SECTION_FILE_VERSION - 28);
-constexpr uint32_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) + sizeof(bool) + sizeof(uint8_t) +
-                                 sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(bool) + sizeof(bool) +
-                                 sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) + sizeof(uint32_t) +
-                                 sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(int8_t) +
-                                 sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint8_t);
+constexpr uint32_t HEADER_SIZE = sectionCache::HEADER_SIZE;
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -192,100 +188,29 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
   serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for visible-offset LUT (patched later)
 }
 
-bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
+sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
+  using sectionCache::LoadResult;
   if (!Storage.openFileForRead("SCT", filePath, file)) {
-    return false;
-  }
-
-  // Match parameters
-  bool filePartial = false;
-  {
-    uint8_t version;
-    serialization::readPod(file, version);
-    if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-      // Explicit close() required: member variable persists beyond function scope
-      file.close();
-      LOG_ERR("SCT", "Deserialization failed: Unknown version %u", version);
-      clearCache();
-      return false;
+    std::string component = filePath;
+    while (component.size() > 1) {
+      if (Storage.isPathDefinitelyAbsent(component)) return LoadResult::Rebuild;
+      const size_t slash = component.rfind('/');
+      if (slash == std::string::npos || slash == 0) break;
+      component.resize(slash);
     }
-    filePartial = (version == SECTION_FILE_PARTIAL_VERSION);
-
-    int fileFontId;
-    uint16_t fileViewportWidth, fileViewportHeight;
-    float fileLineCompression;
-    bool fileExtraParagraphSpacing;
-    uint8_t fileParagraphIndentSpaces;
-    uint8_t fileParagraphAlignment;
-    bool fileHyphenationEnabled;
-    bool fileEmbeddedStyle;
-    uint8_t fileImageRendering;
-    bool fileFocusReadingEnabled;
-    int8_t fileCharacterSpacing;
-    uint8_t fileWordSpacingPercent;
-    PublisherFonts filePublisherFonts;
-    serialization::readPod(file, fileFontId);
-    serialization::readPod(file, fileLineCompression);
-    serialization::readPod(file, fileExtraParagraphSpacing);
-    serialization::readPod(file, fileParagraphIndentSpaces);
-    serialization::readPod(file, fileParagraphAlignment);
-    serialization::readPod(file, fileViewportWidth);
-    serialization::readPod(file, fileViewportHeight);
-    serialization::readPod(file, fileHyphenationEnabled);
-    serialization::readPod(file, fileEmbeddedStyle);
-    serialization::readPod(file, fileImageRendering);
-    serialization::readPod(file, fileFocusReadingEnabled);
-    serialization::readPod(file, fileCharacterSpacing);
-    serialization::readPod(file, fileWordSpacingPercent);
-    serialization::readPod(file, filePublisherFonts);
-
-    if (spec.fontId != fileFontId || spec.lineCompression != fileLineCompression ||
-        spec.extraParagraphSpacing != fileExtraParagraphSpacing ||
-        spec.paragraphIndentSpaces != fileParagraphIndentSpaces || spec.paragraphAlignment != fileParagraphAlignment ||
-        spec.viewportWidth != fileViewportWidth || spec.viewportHeight != fileViewportHeight ||
-        spec.hyphenationEnabled != fileHyphenationEnabled || spec.embeddedStyle != fileEmbeddedStyle ||
-        spec.imageRendering != fileImageRendering || spec.focusReadingEnabled != fileFocusReadingEnabled ||
-        spec.characterSpacing != fileCharacterSpacing || spec.wordSpacingPercent != fileWordSpacingPercent ||
-        spec.publisherFonts != filePublisherFonts) {
-      file.close();
-      LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
-      clearCache();
-      return false;
-    }
+    return LoadResult::Unavailable;
   }
-
-  serialization::readPod(file, pageCount);
-
-  if (filePartial) {
-    // A partial's pageCount is the watermark of a suspended build. Read the watermark
-    // trailer (appended after the visible-offset LUT) so estimatedTotalPages can extrapolate.
-    uint32_t liLutOffset = 0;
-    file.seek(HEADER_SIZE - sizeof(uint32_t) * 2);
-    serialization::readPod(file, liLutOffset);
-    uint32_t visibleLutOffset = 0;
-    file.seek(HEADER_SIZE - sizeof(uint32_t));
-    serialization::readPod(file, visibleLutOffset);
-    const uint32_t trailerOffset = visibleLutOffset + static_cast<uint32_t>(pageCount) * sizeof(uint32_t);
-    const bool trailerValid = pageCount > 0 && liLutOffset >= HEADER_SIZE && visibleLutOffset > liLutOffset &&
-                              trailerOffset + 2 * sizeof(uint32_t) <= file.size();
-    if (!trailerValid) {
-      file.close();
-      LOG_ERR("SCT", "Deserialization failed: malformed partial section");
-      clearCache();
-      pageCount = 0;
-      return false;
-    }
-    file.seek(trailerOffset);
-    serialization::readPod(file, partialBytesConsumed_);
-    serialization::readPod(file, partialTotalBytes_);
-    partial_ = true;
-    partialPageCount_ = pageCount;
-  }
-
-  // Explicit close() required: member variable persists beyond function scope
-  file.close();
-  LOG_DBG("SCT", "Deserialization succeeded: %d pages%s", pageCount, filePartial ? " (partial)" : "");
-  return true;
+  sectionCache::Header header;
+  const auto result = sectionCache::readHeader(file, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header);
+  if (!file.close()) return LoadResult::Unavailable;
+  if (result != LoadResult::Loaded) return result;
+  pageCount = header.pageCount;
+  partial_ = header.partial;
+  partialPageCount_ = header.partial ? pageCount : 0;
+  partialBytesConsumed_ = header.partialBytesConsumed;
+  partialTotalBytes_ = header.partialTotalBytes;
+  LOG_DBG("SCT", "Deserialization succeeded: %d pages%s", pageCount, header.partial ? " (partial)" : "");
+  return LoadResult::Loaded;
 }
 
 // Your updated class method (assuming you are using the 'SD' object, which is a wrapper for a specific filesystem)
@@ -873,6 +798,19 @@ void Section::abandonBuild() {
   builtPageCount_ = 0;
 }
 
+void Section::stopBuildAfterReadFailure() {
+  if (!build_) return;
+  if (build_->parser) build_->parser->abortParse();
+  if (build_->cssParser) build_->cssParser->clear();
+  if (file) file.close();
+  // Leave both files on disk. In particular, do not replace an older partial
+  // with an in-progress build whose read or write cursor could not be checked.
+  build_.reset();
+  buildComplete_ = false;
+  pageCount = partial_ ? partialPageCount_ : 0;
+  builtPageCount_ = 0;
+}
+
 std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
   if (!build_ || page < 0 || page >= static_cast<int>(build_->lut.size()) || !file) {
     return nullptr;
@@ -884,9 +822,9 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
   // The .bin is open O_RDWR for the build. Read the already-written page, then restore
   // the write cursor so the next onPageComplete keeps appending where it left off.
   const uint32_t writePos = file.position();
-  file.seek(pos);
+  if (!file.seek(pos)) return nullptr;
   auto p = Page::deserialize(file);
-  file.seek(writePos);
+  if (!file.seek(writePos)) return nullptr;
   if (p) {
     p->visibleTextOffset = build_->lut[page].visibleTextOffset;
   }
@@ -902,27 +840,28 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
     return nullptr;
   }
 
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5);
-  uint32_t lutOffset;
-  serialization::readPod(f, lutOffset);
-  f.seek(lutOffset + sizeof(uint32_t) * page);
-  uint32_t pagePos;
-  serialization::readPod(f, pagePos);
+  const size_t fileSize = f.size();
+  uint32_t lutOffset = 0;
+  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 5) || !serialization::tryReadPod(f, lutOffset)) return nullptr;
+  const uint64_t pageEntry = static_cast<uint64_t>(lutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
+  uint32_t pagePos = 0;
+  if (lutOffset < HEADER_SIZE || pageEntry + sizeof(uint32_t) > fileSize || !f.seek(pageEntry) ||
+      !serialization::tryReadPod(f, pagePos))
+    return nullptr;
 
   // Read this page's visible-codepoint start offset from the visible-offset LUT (last header slot)
   // in the same open handle, so the reader can persist progress without reopening the section file
   // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
+  uint32_t visibleLutOffset = 0;
+  if (!f.seek(HEADER_SIZE - sizeof(uint32_t)) || !serialization::tryReadPod(f, visibleLutOffset)) return nullptr;
   uint32_t visibleTextOffset = 0;
-  const uint32_t visibleEntry = visibleLutOffset + sizeof(uint32_t) * page;
-  if (visibleLutOffset >= HEADER_SIZE && visibleEntry + sizeof(uint32_t) <= f.size()) {
-    f.seek(visibleEntry);
-    serialization::readPod(f, visibleTextOffset);
-  }
+  const uint64_t visibleEntry =
+      static_cast<uint64_t>(visibleLutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
+  if (visibleLutOffset < HEADER_SIZE || visibleEntry + sizeof(uint32_t) > fileSize || !f.seek(visibleEntry) ||
+      !serialization::tryReadPod(f, visibleTextOffset) || pagePos < HEADER_SIZE || pagePos >= fileSize)
+    return nullptr;
 
-  f.seek(pagePos);
+  if (!f.seek(pagePos)) return nullptr;
   auto p = Page::deserialize(f);
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
@@ -936,7 +875,9 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
     return nullptr;
   }
   if (build_ && page < static_cast<int>(build_->lut.size())) {
-    return loadPageDuringBuild(page);
+    auto result = loadPageDuringBuild(page);
+    if (!result) stopBuildAfterReadFailure();
+    return result;
   }
   // Not (yet) in the active build: serve from the file on disk -- a finalized section,
   // or a partial from a previous session whose pages the rebuild hasn't reached again.
@@ -944,7 +885,9 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   if (page >= onDisk) {
     return nullptr;
   }
-  return loadPageAt(page);
+  auto result = loadPageAt(page);
+  if (!result) stopBuildAfterReadFailure();
+  return result;
 }
 
 std::string Section::getTextFromSectionFile() {
