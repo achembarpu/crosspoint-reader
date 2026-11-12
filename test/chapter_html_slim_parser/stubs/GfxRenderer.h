@@ -16,11 +16,15 @@ enum class BidiBaseDir : signed char { AUTO = -1, LTR = 0, RTL = 1 };
 }
 
 enum Color : uint8_t { Clear = 0x00, White = 0x01, LightGray = 0x05, DarkGray = 0x0A, Black = 0x10 };
+class TtfEpdFont;
 
 class GfxRenderer {
  public:
   int boldGlyphAdvance = 8;
   mutable size_t fontPreparations = 0;
+  mutable size_t spaceAdvanceCalls = 0;
+  mutable size_t kerningCalls = 0;
+  bool boundarySensitive = false;
   std::function<void()> onFontPrepare;
   enum class TextMeasureMode { Layout, Rendered };
   // The fixture has no framebuffer to lend; image probes run as without a loan.
@@ -91,6 +95,8 @@ class GfxRenderer {
            fontMap.count(fontId) != 0;
   }
   std::map<int, EpdFontFamily> fontMap;
+  std::map<int, TtfEpdFont*> ttfFonts;
+  const std::map<int, TtfEpdFont*>& getTtfFonts() const { return ttfFonts; }
   int getFontAscenderSize(int fontId) const {
     const auto found = fontAscenders.find(fontId);
     return found == fontAscenders.end() ? 12 : found->second;
@@ -113,10 +119,15 @@ class GfxRenderer {
     }
     return width;
   }
-  int getKerning(int, uint32_t left, uint32_t right, EpdFontFamily::Style, int8_t tracking = 0) const {
-    return trackingBetween(left, right, tracking);
+  int getKerning(int, uint32_t left, uint32_t right, EpdFontFamily::Style style, int8_t tracking = 0) const {
+    ++kerningCalls;
+    return trackingBetween(left, right, tracking) +
+           (boundarySensitive ? static_cast<int>((left + right + static_cast<int>(style)) % 3) - 1 : 0);
   }
-  int getSpaceAdvance(int, uint32_t, uint32_t, EpdFontFamily::Style) const { return 4; }
+  int getSpaceAdvance(int, uint32_t left, uint32_t right, EpdFontFamily::Style style) const {
+    ++spaceAdvanceCalls;
+    return boundarySensitive ? 2 + (left + right + static_cast<int>(style)) % 5 : 4;
+  }
   bool isSdCardFont(int) const { return sdFont; }
   void ensureSdCardFontReady(int fontId, const char* text, uint8_t mask, bool includeSmallCaps = false) const {
     const auto* cursor = reinterpret_cast<const uint8_t*>(text);
