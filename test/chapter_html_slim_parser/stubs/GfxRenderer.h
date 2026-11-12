@@ -40,7 +40,8 @@ class GfxRenderer {
   static int trackingBetween(uint32_t left, uint32_t right, int8_t tracking) {
     return left == 0 || left == ' ' || right == ' ' ? 0 : tracking;
   }
-  bool isFontCacheScanning() const { return false; }
+  bool fontCacheScanning = false;
+  bool isFontCacheScanning() const { return fontCacheScanning; }
   // Active gray strip band as a logical rectangle [x0, x1) x [y0, y1). Unset, it
   // matches everything, as the real renderer does outside strip mode.
   struct StripBand {
