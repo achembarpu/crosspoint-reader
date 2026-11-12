@@ -9,12 +9,13 @@
 
 #include "activities/util/ConfirmationActivity.h"
 #include "components/CatalogScreens.h"
+#include "network/BundleStaging.h"
+#include "network/PluginBundleInstall.h"
 #include "util/PluginLocations.h"
 
 namespace {
 constexpr const char* PLUGIN_HUB_BASE_URL = "https://pluginhub.crosspointreader.com/";
 constexpr const char* PLUGIN_HUB_DIR = "/.crosspoint/plugins/pluginhub";
-constexpr const char* PLUGIN_HUB_INSTALL_MARKER = "/.crosspoint/plugins/pluginhub/.installing";
 constexpr const char* PLUGIN_HUB_FILES[] = {"manifest.json", "device.json", "plugin.js", "README.md"};
 
 std::string pluginHubPath(const char* filename) { return std::string(PLUGIN_HUB_DIR) + "/" + filename; }
@@ -62,6 +63,10 @@ void PluginHubInstallActivity::onEnter() {
 }
 
 void PluginHubInstallActivity::startBrowse() {
+  if (!PluginLocations::findPluginDirOnDisk("pluginhub").empty()) {
+    fail(StrId::STR_PLUGIN_INSTALL_CONFLICT);
+    return;
+  }
   beginDownload(tr(STR_INSTALL_PLUGIN_HUB));
   requestUpdateAndWait();
   finishDownload(installPluginHub());
@@ -74,53 +79,33 @@ HttpDownloader::DownloadError PluginHubInstallActivity::installPluginHub() {
     return HttpDownloader::FILE_ERROR;
   }
 
-  const bool installDirExisted = Storage.exists(PLUGIN_HUB_DIR);
-  if (!installDirExisted && !Storage.mkdir(PLUGIN_HUB_DIR)) {
-    LOG_ERR("PHUB", "Unable to create %s", PLUGIN_HUB_DIR);
-    return HttpDownloader::FILE_ERROR;
-  }
-
-  cleanupStagedFiles();
+  BundleStaging staging;
+  if (!staging.begin()) return HttpDownloader::FILE_ERROR;
 
   for (const char* filename : PLUGIN_HUB_FILES) {
-    const std::string dest = pluginHubPath(filename);
-    const std::string staged = dest + ".new";
+    const std::string staged = staging.next();
     const std::string url = std::string(PLUGIN_HUB_BASE_URL) + filename;
     const auto result = downloadFile(url, staged);
-    if (result != HttpDownloader::OK) {
-      cleanupStagedFiles();
-      if (!installDirExisted) Storage.rmdir(PLUGIN_HUB_DIR);
-      return result;
-    }
+    if (result != HttpDownloader::OK) return result;
   }
 
-  if (!Storage.writeFile(PLUGIN_HUB_INSTALL_MARKER, String("installing"))) {
-    cleanupStagedFiles();
+  PluginBundleInstall install;
+  if (!install.begin(PLUGIN_HUB_DIR)) {
+    LOG_ERR("PHUB", "Plugin Hub directory already exists or cannot be reserved");
     return HttpDownloader::FILE_ERROR;
   }
-
+  size_t index = 0;
   for (const char* filename : PLUGIN_HUB_FILES) {
-    const std::string dest = pluginHubPath(filename);
-    const std::string staged = dest + ".new";
-    if (!Storage.replaceFile(staged.c_str(), dest.c_str())) {
-      LOG_ERR("PHUB", "Install swap failed: %s", dest.c_str());
-      cleanupStagedFiles();
+    if (!install.publish(staging.path(index++), pluginHubPath(filename))) {
+      LOG_ERR("PHUB", "Install failed; directory remains quarantined");
       return HttpDownloader::FILE_ERROR;
     }
   }
-
-  if (!Storage.remove(PLUGIN_HUB_INSTALL_MARKER)) {
-    LOG_ERR("PHUB", "Unable to clear install marker");
+  if (!install.finish()) {
+    LOG_ERR("PHUB", "Unable to clear install quarantine");
     return HttpDownloader::FILE_ERROR;
   }
   return HttpDownloader::OK;
-}
-
-void PluginHubInstallActivity::cleanupStagedFiles() {
-  for (const char* filename : PLUGIN_HUB_FILES) {
-    const std::string staged = pluginHubPath(filename) + ".new";
-    Storage.remove(staged.c_str());
-  }
 }
 
 void PluginHubInstallActivity::wifiSelectionCancelled() {

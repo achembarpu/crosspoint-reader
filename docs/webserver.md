@@ -8,7 +8,7 @@ transfer, device settings, Wi-Fi/OPDS management, and SD-card font management.
 The web server is available while the device is in **File Transfer** or
 **Calibre Wireless** mode. It can:
 
-- Upload, download, rename, move, and delete files on the SD card
+- Upload, download, and delete files on the SD card
 - Create folders
 - Edit many device settings from a browser
 - Manage saved Wi-Fi networks and OPDS servers

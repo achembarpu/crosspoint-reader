@@ -15,6 +15,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import zlib
 
 STEPS = [
     '0:WAIT:Entering activity: Home',
@@ -58,7 +59,7 @@ def port_number():
     return port if port < 65535 else 49152
 
 
-def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=None):
+def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=None, setup_sd=None):
     output = artifacts / name
     sd = output / 'sd'
     (sd / '.crosspoint').mkdir(parents=True)
@@ -67,6 +68,13 @@ def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=No
         'credentials': [{'ssid': 'Simulator WiFi (fake)', 'password': '',
                          'password_len': 0, 'password_crc32': 0}],
     }))
+    public_manifest = sd / 'fonts_manifest.tmp'
+    public_manifest.write_bytes(b'user manifest file')
+    previous_stage = sd / '.crosspoint' / '.bundle-stage-0' / '0'
+    previous_stage.parent.mkdir()
+    previous_stage.write_bytes(b'prior interrupted stage')
+    if setup_sd:
+        setup_sd(sd)
     routes = output / 'routes.json'
     log = output / 'simulator.log'
     write_routes(routes, initial_routes)
@@ -105,6 +113,12 @@ def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=No
     text = log.read_text(errors='replace')
     if status:
         raise RuntimeError(f'{name}: simulator exited with {status}')
+    if public_manifest.read_bytes() != b'user manifest file':
+        raise RuntimeError(f'{name}: font list changed the user manifest file')
+    if previous_stage.read_bytes() != b'prior interrupted stage':
+        raise RuntimeError(f'{name}: font list changed an earlier staging file')
+    if list((sd / '.crosspoint').glob('.bundle-stage-*')) != [previous_stage.parent]:
+        raise RuntimeError(f'{name}: finished manifest operation left a staging directory')
     if 'Attempting saved network: Simulator WiFi (fake)' not in text:
         raise RuntimeError(f'{name}: did not auto-connect to the saved network')
     if 'Connected with saved/open credentials' not in text:
@@ -161,6 +175,53 @@ def main():
         if args.require_hint and not re.search(r'SCREEN:.*Error:.*Tap to retry', back):
             raise RuntimeError('back: touch retry hint was not displayed')
         print('PASS: Back after font-list failure returns to Reader settings')
+
+        # A family may be partly updated while every file retains its size.
+        # The row remains Installed until selected; its menu must offer both
+        # an explicit reinstall and deletion without silently doing either.
+        old_font = b'CPFONT\0\0' + b'\x01' * 115
+        new_font = b'CPFONT\0\0' + b'\x02' * 115
+        asset = artifacts / 'TestFont_14.cpfont'
+        asset.write_bytes(new_font)
+        manifest = {'version': 1, 'baseUrl': 'https://fonts.invalid/', 'scriptGroups': [],
+                    'families': [{'name': 'TestFont', 'files': [{'name': asset.name,
+                                  'size': len(new_font), 'crc32': zlib.crc32(new_font)}]}]}
+        routes = {'unmatched': 'fail', 'routes': [
+            {'method': 'GET', 'url': 'https://github.com/*/fonts.json', 'body': manifest},
+            {'method': 'GET', 'url': 'https://fonts.invalid/' + asset.name, 'body_file': str(asset)},
+        ]}
+
+        def seed_installed(sd):
+            folder = sd / '.fonts' / 'TestFont'
+            folder.mkdir(parents=True)
+            (folder / asset.name).write_bytes(old_font)
+
+        def family_file(name):
+            return artifacts / name / 'sd' / '.fonts' / 'TestFont' / asset.name
+        installed = run(root, artifacts, 'installed-cancel', routes,
+                        ['0:WAIT:SCREEN:.*TestFont.*Installed', '200:CONFIRM',
+                         '0:WAIT:SCREEN:.*Manage Fonts.*TestFont.*Reinstall.*Delete.*Cancel',
+                         '200:TAP:28,60', '0:WAIT:SCREEN:.*TestFont.*Installed', '400:QUIT'],
+                        setup_sd=seed_installed)
+        if family_file('installed-cancel').read_bytes() != old_font or 'https://fonts.invalid/' in installed:
+            raise RuntimeError('installed-cancel: opening or cancelling the menu changed the font')
+
+        run(root, artifacts, 'installed-reinstall', routes,
+            ['0:WAIT:SCREEN:.*TestFont.*Installed', '200:CONFIRM',
+             '0:WAIT:SCREEN:.*Manage Fonts.*TestFont.*Reinstall.*Delete.*Cancel',
+             '200:CONFIRM', '0:WAIT:SCREEN:.*Font installed!', '400:QUIT'], setup_sd=seed_installed)
+        if family_file('installed-reinstall').read_bytes() != new_font:
+            raise RuntimeError('installed-reinstall: same-size replacement did not complete')
+
+        run(root, artifacts, 'installed-delete', routes,
+            ['0:WAIT:SCREEN:.*TestFont.*Installed', '200:CONFIRM',
+             '0:WAIT:SCREEN:.*Manage Fonts.*TestFont.*Reinstall.*Delete.*Cancel',
+             '200:DOWN', '600:CONFIRM', '0:WAIT:SCREEN:.*Delete.*TestFont',
+             '200:DOWN', '600:CONFIRM', '0:WAIT:SCREEN:.*Font Browser.*TestFont', '400:QUIT'],
+            setup_sd=seed_installed)
+        if family_file('installed-delete').exists():
+            raise RuntimeError('installed-delete: confirmed deletion did not remove the font')
+        print('PASS: installed-family menu cancels, reinstalls same-size updates and confirms deletion')
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         raise SystemExit(f'{error}; artifacts: {artifacts}')
 

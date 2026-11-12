@@ -26,5 +26,4 @@ class PluginHubInstallActivity final : public CatalogActivity {
   void wifiSelectionCancelled() override;
 
   HttpDownloader::DownloadError installPluginHub();
-  static void cleanupStagedFiles();
 };

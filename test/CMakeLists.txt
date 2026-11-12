@@ -91,6 +91,7 @@ add_subdirectory(http_header)
 add_subdirectory(txt_to_html)
 
 add_subdirectory(absolute_grayscale)
+add_subdirectory(lcp_install)
 
 add_subdirectory(gif_support)
 add_subdirectory(image_cache_replay)

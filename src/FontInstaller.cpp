@@ -93,11 +93,11 @@ bool FontInstaller::validateCpfontFile(const char* path) {
   }
 
   uint8_t magic[CPFONT_MAGIC_LEN];
-  size_t bytesRead = file.read(magic, CPFONT_MAGIC_LEN);
-  file.close();
+  const int bytesRead = file.read(magic, CPFONT_MAGIC_LEN);
+  const bool closed = file.close();
 
-  if (bytesRead < CPFONT_MAGIC_LEN) {
-    LOG_ERR("FONT", "File too small: %s (%zu bytes)", path, bytesRead);
+  if (bytesRead != static_cast<int>(CPFONT_MAGIC_LEN) || !closed) {
+    LOG_ERR("FONT", "Cannot read font header: %s (%d bytes)", path, bytesRead);
     return false;
   }
 
