@@ -69,6 +69,17 @@ calibration, physical memory limits, SDMMC, USB, charging or power behavior.
 Those need hardware testing. The simulator profile and SDK driver tests exercise
 their host models rather than the physical device.
 
+LCP downloads require a destination with no existing book, sidecars, or saved
+reading state. Use another download folder when the destination is occupied;
+renewals cannot replace a book in place. After unlocking, both the EPUB and its
+device-wrapped key are staged privately before either public file is installed.
+An interruption during publication is retried at startup. If the card or any
+copy cannot be verified, the recovery screen blocks reading; retain all copies
+and inspect its `/.crosspoint/.lcp/` folder and `INFO.TXT` before resetting.
+Installation can temporarily need about three times the downloaded book size
+in free SD space. A failed or cancelled passphrase prompt happens before the
+book is saved and can be retried normally.
+
 In a restricted macOS sandbox, `mise` may need its state directory redirected
 to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.
 The installed Xcode compiler can be placed ahead of the system compiler shims

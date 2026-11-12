@@ -75,6 +75,9 @@ def simulator_env(sd, port, script):
         CROSSPOINT_SIM_WAIT_TIMEOUT_MS="20000",
         CROSSPOINT_SIM_INPUT_SCRIPT=script,
     )
+    routes = sd.parent / "routes.json"
+    if routes.exists():
+        env["CROSSPOINT_SIM_HTTP_ROUTES"] = str(routes)
     return env
 
 
@@ -145,6 +148,34 @@ def run(binary, repo, root):
     saved_links = b"\1\1\0\0\0"
     links.write_bytes(saved_links)
 
+    settings_file = sd / ".crosspoint/settings.json"
+    settings = json.loads(settings_file.read_text()) if settings_file.exists() else {}
+    settings["pluginsEnabled"] = 1
+    settings_file.write_text(json.dumps(settings))
+    plugin_dir = sd / ".crosspoint/plugins/test"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.js").write_text("// simulator plugin marker\n")
+    incoming = multipart.read_bytes()
+    (root / "range-rest.bin").write_bytes(incoming[32:])
+    routes = {"unmatched": "fail", "routes": [
+        {"method": "GET", "url": "https://example.invalid/book",
+         "request_headers": {"Range": "bytes=32-", "If-Range": '"v1"'},
+         "status": 206, "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
+                                      "Content-Length": str(len(incoming)-32), "ETag": '"v1"'},
+         "body_file": "range-rest.bin"},
+        {"method": "GET", "url": "https://example.invalid/book", "headers": {"ETag": '"v1"'},
+         "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/no-validator", "body_file": str(dav)},
+        {"method": "GET", "url": "https://example.invalid/redirect", "status": 302,
+         "headers": {"Location": "/target-a"}},
+        {"method": "GET", "url": "https://example.invalid/target-a", "headers": {"ETag": '"v1"'},
+         "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/target-b", "status": 206,
+         "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
+                     "Content-Length": str(len(incoming)-32), "ETag": '"v1"'}, "body_file": "range-rest.bin"},
+    ]}
+    (root / "routes.json").write_text(json.dumps(routes))
+
     def check_state(expected):
         check(book.read_bytes() == expected, "uploaded book bytes differ")
         check(progress.read_bytes() == saved, "upload changed saved progress")
@@ -167,7 +198,7 @@ def run(binary, repo, root):
     state_file.write_text(json.dumps(state))
 
     transfer_script = (
-        "0:WAIT:Entering activity: Home;200:TAP:180,490;"
+        "0:WAIT:Entering activity: Home;200:TAP:180,562;"
         "0:WAIT:SCREEN:.*Create Hotspot;200:TAP:180,290;120000:QUIT"
     )
     log_path = root / "transfer.log"
@@ -220,6 +251,178 @@ def run(binary, repo, root):
             check(not (sd / "books/renamed.epub").exists() and not (sd / "sample.epub").exists(),
                   "web move created a destination")
             key.unlink()
+
+            # Plugin downloads cannot replace a book, key, or reader state.
+            fetch = {"url": "https://example.invalid/book", "dest": "/books/sample.epub"}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"existing book fetch returned {status}: {reply!r}")
+            check_state(data)
+            for forbidden in (f"/.crosspoint/{cache.name}/progress.bin", "/books/sample.epub.key",
+                              "/.crosspoint/bookmarks/saved.json", "/CROSSP~1/book.bin"):
+                fetch["dest"] = forbidden
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                check(status == 400, f"protected fetch {forbidden} returned {status}: {reply!r}")
+                check_state(data)
+
+            # A new book is accepted only if neither durable references nor
+            # sidecars are ambiguous. Inspect the actual saved JSON, not just
+            # the in-memory recent list.
+            fetch["url"], fetch["dest"] = "https://example.invalid/no-validator", "/books/new.epub"
+            original_recent = recent_file.read_bytes()
+            for invalid in (b'{"books":"wrong"}', b'{"books":', b'{}',
+                            json.dumps({"books": [{"path": "/books/new.epub"}]}).encode(),
+                            json.dumps({"books": [], "padding": "x" * 16384}).encode()):
+                recent_file.write_bytes(invalid)
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                check(status == 409, f"uncertain recent state allowed book: {status} {reply!r}")
+                check(not (sd / "books/new.epub").exists(), "uncertain state created a book")
+            recent_file.write_bytes(original_recent)
+            original_state = state_file.read_bytes()
+            for invalid in (b'{"openEpubPath":', b'{"openEpubPath": 42}',
+                            json.dumps({"openEpubPath": "/BOOKS/NEW.EPUB"}).encode()):
+                state_file.write_bytes(invalid)
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                check(status == 409, f"uncertain open state allowed book: {status} {reply!r}")
+            state_file.write_bytes(original_state)
+            state_tmp = sd / ".crosspoint/state.json.tmp"
+            state_tmp.write_bytes(b"unfinished user state")
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409 and state_tmp.read_bytes() == b"unfinished user state",
+                  f"state recovery file was not preserved: {status} {reply!r}")
+            state_tmp.unlink()
+            for saved_reference, destination in (("/books/Ä.epub", "/books/ä.epub"),
+                                                  ("/BOOKS/NEWBOO~1.EPU", "/books/newbook.epub")):
+                recent_file.write_text(json.dumps({"books": [{"path": saved_reference}]}))
+                fetch["dest"] = destination
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                check(status == 409 and not (sd / destination.lstrip("/")).exists(),
+                      f"ambiguous saved path allowed book: {status} {reply!r}")
+            recent_file.write_bytes(original_recent)
+            fetch["dest"] = "/books/new.epub"
+            orphan = sd / "books/new.epub.key"
+            orphan.write_bytes(b"orphaned key")
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409 and orphan.read_bytes() == b"orphaned key",
+                  f"orphaned key was not preserved: {status} {reply!r}")
+            orphan.unlink()
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and json.loads(reply)["complete"], f"new book fetch failed: {status} {reply!r}")
+            check((sd / "books/new.epub").read_bytes() == data, "new book fetch has wrong data")
+            (sd / "books/new.epub").unlink()
+
+            # Segmented plugin asset fetch keeps the previous file and an
+            # unrelated public .part file until its private stage is complete.
+            asset = plugin_dir / "network.bin"
+            asset.write_bytes(data)
+            sentinel_part = plugin_dir / "network.bin.part"
+            sentinel_part.write_bytes(b"user part file")
+            plugin_asset = "/.crosspoint/plugins/test/network.bin"
+            fetch = {"url": "https://example.invalid/book", "plugin": "test", "dest": plugin_asset, "maxBytes": 32,
+                     "headers": {"Authorization": "Bearer first"}}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            first = json.loads(reply)
+            check(status == 200 and not first["complete"] and first["bytes"] == 32,
+                  f"first fetch segment failed: {status} {reply!r}")
+            check_state(data)
+            status, reply = request("/books/sample.epub", "DELETE")
+            check(status == 503, f"DELETE during segmented fetch returned {status}: {reply!r}")
+            fetch["offset"] = 31
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"wrong segment offset returned {status}: {reply!r}")
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            fetch["url"] = "https://example.invalid/different-book"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"changed fetch source returned {status}: {reply!r}")
+            check_state(data)
+            fetch["url"] = "https://example.invalid/book"
+            fetch["headers"]["Authorization"] = "Bearer second"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"changed fetch credentials returned {status}: {reply!r}")
+            check_state(data)
+            fetch["headers"]["Authorization"] = "Bearer first"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and json.loads(reply)["complete"], f"fetch completion failed: {status} {reply!r}")
+            check(asset.read_bytes() == incoming, "segmented asset fetch changed its contents")
+            check_state(data)
+            check(sentinel_part.read_bytes() == b"user part file", "fetch changed the user's .part file")
+            sentinel_part.unlink()
+
+            fetch["offset"], fetch["maxBytes"] = 0, 32
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and not json.loads(reply)["complete"], f"second fetch did not segment: {reply!r}")
+            routes["routes"][0]["headers"]["ETag"] = '"v2"'
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
+            check(asset.read_bytes() == incoming, "changed ETag replaced asset")
+            check_state(data)
+            fetch = {"url": "https://example.invalid/no-validator", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and json.loads(reply)["complete"], f"unvalidated full fetch failed: {status} {reply!r}")
+            check_state(data)
+
+            fetch = {"url": "https://example.invalid/redirect", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and not json.loads(reply)["complete"], f"redirected fetch failed: {status} {reply!r}")
+            routes["routes"][3]["headers"]["Location"] = "/target-b"
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 502 and not json.loads(reply)["complete"], f"changed redirect accepted: {status} {reply!r}")
+            check_state(data)
+
+            sentinel_tmp = plugin_dir / "network.bin.tmp"
+            sentinel_tmp.write_bytes(b"user temporary file")
+            boundary = "PluginTransferTest"
+            prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+                      'filename="sample.epub"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
+            body = prefix + data + f"\r\n--{boundary}--\r\n".encode()
+            status, reply = request("/api/plugin-fs?plugin=test&path=" + urllib.parse.quote(plugin_asset), "POST", body,
+                                    {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+            check(status == 200 and json.loads(reply)["ok"], f"plugin write failed: {status} {reply!r}")
+            check_state(data)
+            check(sentinel_tmp.read_bytes() == b"user temporary file", "plugin write changed user's .tmp file")
+            for external in ("/books/external.bin", "/books/sample.epub.meta.json"):
+                path = sd / external.lstrip("/")
+                path.write_bytes(b"user data")
+                fetch = {"url": "https://example.invalid/book", "plugin": "test", "dest": external}
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                check(status == 409 and path.read_bytes() == b"user data",
+                      f"external fetch overwrote {external}: {status} {reply!r}")
+                status, reply = request("/api/plugin-fs?plugin=test&path=" + urllib.parse.quote(external),
+                                        "POST", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                check(status == 409 and path.read_bytes() == b"user data",
+                      f"external plugin write overwrote {external}: {status} {reply!r}")
+                path.unlink()
+            for forbidden in ("/books/sample.epub", "/books/sample.epub.key",
+                              f"/.crosspoint/{cache.name}/progress.bin"):
+                status, reply = request("/api/plugin-fs?plugin=test&path=" + urllib.parse.quote(forbidden), "POST", body,
+                                        {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                check(status == 400, f"protected plugin write {forbidden} returned {status}: {reply!r}")
+                check_state(data)
+            sentinel_tmp.unlink()
+            asset.unlink()
+
 
             data = multipart.read_bytes()
             boundary = "CrossPointTransferTest"
@@ -333,9 +536,168 @@ def run(binary, repo, root):
     run_simulator(binary, repo, root, sd, port, "reopen", reopen_script,
                   [r"Loaded cache: 0, 1", r"SCREEN:.*SWIFT.*2/"])
     check(book.read_bytes() == websocket.read_bytes(), "book changed before reopening")
+
+    # Wi-Fi connection drains plugin event outboxes. An ordinary asset update
+    # must keep user-named staging files; book/state targets and failed HTTP
+    # responses must retain both the destination and the queued event.
+    (sd / ".crosspoint/wifi.json").write_text(json.dumps({
+        "lastConnectedSsid": "Simulator WiFi (fake)",
+        "credentials": [{"ssid": "Simulator WiFi (fake)", "password": "",
+                         "password_len": 0, "password_crc32": 0}],
+    }))
+    routes = {"unmatched": "fail", "routes": [
+        {"method": "GET", "url": "https://example.invalid/event-ok", "body": "new image"},
+        {"method": "GET", "url": "https://example.invalid/event-error", "status": 503, "body": "error"},
+    ]}
+    (root / "routes.json").write_text(json.dumps(routes))
+    event_cases = (("asset", "/sleep.bmp", "event-ok"),
+                   ("owned", "/.crosspoint/plugins/owned/image.bmp", "event-ok"),
+                   ("book", "/books/sample.epub", "event-ok"),
+                   ("state", f"/.crosspoint/{cache.name}/progress.bin", "event-ok"),
+                   ("error", "/failed.bmp", "event-error"))
+    for name, dest, route in event_cases:
+        plugin = sd / ".crosspoint/plugins" / name
+        plugin.mkdir(parents=True)
+        (plugin / "device.json").write_text(json.dumps({"events": {"reader.open": {"download": {
+            "url": f"https://example.invalid/{route}", "dest": dest}}}}))
+        (plugin / "events.jsonl").write_text('{"e":"reader.open","vars":{}}\n')
+    for name, value in (("sleep.bmp", b"old image"), ("sleep.bmp.part", b"user part"),
+                        ("sleep.bmp.bak", b"user backup"), ("failed.bmp", b"old failed image")):
+        (sd / name).write_bytes(value)
+    (sd / ".crosspoint/plugins/owned/image.bmp").write_bytes(b"old owned image")
+    event_script = ("0:WAIT:Entering activity: Home;200:TAP:180,562;"
+                    "0:WAIT:SCREEN:.*Create Hotspot;200:CONFIRM;"
+                    "0:WAIT:Connected with saved/open credentials;600:QUIT")
+    run_simulator(binary, repo, root, sd, port, "event-downloads", event_script,
+                  [r"Connected with saved/open credentials"])
+    check((sd / "sleep.bmp").read_bytes() == b"old image", "event replaced user's sleep image")
+    check((sd / ".crosspoint/plugins/owned/image.bmp").read_bytes() == b"new image",
+          "event did not update its own asset")
+    check((sd / "sleep.bmp.part").read_bytes() == b"user part" and
+          (sd / "sleep.bmp.bak").read_bytes() == b"user backup", "event update changed user staging files")
+    check((sd / "failed.bmp").read_bytes() == b"old failed image", "failed event changed its destination")
+    check(book.read_bytes() == websocket.read_bytes() and progress.read_bytes() == saved,
+          "event download changed book or progress")
+    for name in ("asset", "book", "state", "error"):
+        check((sd / ".crosspoint/plugins" / name / "events.jsonl").exists(), f"{name} event was dropped")
+    check(not (sd / ".crosspoint/plugins/owned/events.jsonl").exists(), "successful event was not consumed")
+    print("PASS queued plugin events preserve books, progress and user staging files")
     print("PASS WebDAV PUT/COPY/MOVE, and multipart replacements preserve progress and links")
     print("PASS WebSocket upload preserves orphaned state and blocks concurrent DELETE")
     print("PASS reopened the uploaded book at the saved page with new content")
+
+
+def run_plugin_catalog_staging(binary, repo, root):
+    # Run each case with an isolated SD card and the actual catalog UI. The
+    # stale token forces a 401, password refresh, and a second browse request.
+    for name, auth_status, browse_status, screen, expected_token in (
+        ("catalog-success", 200, 200, "Catalog Entry", "new"),
+        ("catalog-auth-failure", 503, 200, "Not signed in", "old"),
+        ("catalog-browse-failure", 200, 503, "Failed to fetch feed", "new"),
+    ):
+        case = root / name
+        sd = case / "sd"
+        plugin = sd / ".crosspoint/plugins/test"
+        plugin.mkdir(parents=True)
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "pluginsEnabled": 1, "pluginHubPromptHidden": 1,
+        }))
+        (sd / ".crosspoint/wifi.json").write_text(json.dumps({
+            "lastConnectedSsid": "Simulator WiFi (fake)",
+            "credentials": [{"ssid": "Simulator WiFi (fake)", "password": "",
+                             "password_len": 0, "password_crc32": 0}],
+        }))
+        (plugin / "device.json").write_text(json.dumps({
+            "title": "Test Catalog",
+            "token": {"file": "token.json", "path": "token"},
+            "browse": {"url": "https://catalog.invalid/list",
+                       "headers": {"Authorization": "Bearer {token}"}},
+            "auth": {"type": "password", "request": {"url": "https://catalog.invalid/auth"}},
+        }))
+        (plugin / "token.json").write_text('{"token":"old"}')
+        sentinels = {
+            sd / ".pcat_tmp.json": b"user catalog file",
+            sd / ".pcat_tmp.json.part": b"user catalog part",
+            sd / ".pcat_tmp.json.bak": b"user catalog backup",
+            plugin / "token.json.part": b"user token part",
+            plugin / "token.json.bak": b"user token backup",
+            sd / ".crosspoint/.bundle-stage-0/0": b"interrupted prior stage",
+        }
+        for path, value in sentinels.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value)
+        routes = {"unmatched": "fail", "routes": [
+            {"method": "GET", "url": "https://catalog.invalid/list", "status": 401,
+             "request_headers": {"Authorization": "Bearer old"}, "body": "expired"},
+            {"method": "POST", "url": "https://catalog.invalid/auth", "status": auth_status,
+             "body": {"access_token": "new"} if auth_status == 200 else "unavailable"},
+            {"method": "GET", "url": "https://catalog.invalid/list", "status": browse_status,
+             "request_headers": {"Authorization": "Bearer new"},
+             "body": [{"title": "Catalog Entry"}] if browse_status == 200 else "unavailable"},
+        ]}
+        (case / "routes.json").write_text(json.dumps(routes))
+        script = ("0:WAIT:Entering activity: Home;400:TAP:180,510;"
+                  "0:WAIT:SCREEN:.*Plugins.*Test Catalog;400:CONFIRM;"
+                  f"0:WAIT:SCREEN:.*{screen};400:TAP:28,60;"
+                  "0:WAIT:SCREEN:.*Plugins.*Test Catalog;400:QUIT")
+        run_simulator(binary, repo, case, sd, choose_ports(), name, script,
+                      [rf"SCREEN:.*Test Catalog.*{screen}"])
+        check(json.loads((plugin / "token.json").read_text())["token"] == expected_token,
+              f"{name}: wrong token after request")
+        for path, value in sentinels.items():
+            check(path.read_bytes() == value, f"{name}: changed user file {path}")
+        check(not (sd / ".crosspoint/.bundle-stage-1").exists(),
+              f"{name}: catalog staging directory was not cleaned up")
+    print("PASS plugin catalog token refresh and request failures preserve user files")
+
+
+def run_plugin_catalog_destinations(binary, repo, root):
+    # A catalog controls both download names and sidecar paths. Neither may
+    # replace an existing user file, even inside its own plugin directory.
+    for name, existing, expected_screen in (
+        ("catalog-existing-file", True, "already.*exists"),
+        ("catalog-existing-plugin-sidecar", False, "Download complete"),
+    ):
+        case = root / name
+        sd = case / "sd"
+        plugin = sd / ".crosspoint/plugins/test"
+        plugin.mkdir(parents=True)
+        (sd / "books").mkdir()
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "pluginsEnabled": 1, "pluginHubPromptHidden": 1,
+        }))
+        (sd / ".crosspoint/wifi.json").write_text(json.dumps({
+            "lastConnectedSsid": "Simulator WiFi (fake)",
+            "credentials": [{"ssid": "Simulator WiFi (fake)", "password": "",
+                             "password_len": 0, "password_crc32": 0}],
+        }))
+        (plugin / "device.json").write_text(json.dumps({
+            "title": "Test Catalog",
+            "browse": {"url": "https://catalog.invalid/list"},
+            "download": {
+                "url": "https://catalog.invalid/file", "dest_dir": "/books", "filename": "guide.pdf",
+                "sidecar": {"path": "/.crosspoint/plugins/test/config.json", "body": "remote replacement"},
+            },
+        }))
+        sidecar = plugin / "config.json"
+        sidecar.write_bytes(b"user plugin settings")
+        destination = sd / "books/guide.pdf"
+        if existing:
+            destination.write_bytes(b"user document")
+        (case / "routes.json").write_text(json.dumps({"unmatched": "fail", "routes": [
+            {"method": "GET", "url": "https://catalog.invalid/list", "body": [{"title": "Catalog Entry"}]},
+            {"method": "GET", "url": "https://catalog.invalid/file", "body": "new document"},
+        ]}))
+        script = ("0:WAIT:Entering activity: Home;400:TAP:180,510;"
+                  "0:WAIT:SCREEN:.*Plugins.*Test Catalog;400:CONFIRM;"
+                  "0:WAIT:SCREEN:.*Catalog Entry;400:CONFIRM;"
+                  f"0:WAIT:SCREEN:.*{expected_screen};400:QUIT")
+        run_simulator(binary, repo, case, sd, choose_ports(), name, script,
+                      [rf"SCREEN:.*{expected_screen}"])
+        check(destination.read_bytes() == (b"user document" if existing else b"new document"),
+              f"{name}: unexpected download contents")
+        check(sidecar.read_bytes() == b"user plugin settings", f"{name}: overwritten plugin sidecar")
+    print("PASS plugin catalog downloads and sidecars preserve existing user files")
 
 
 def main():
@@ -350,6 +712,8 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="crosspoint-transfer-e2e-"))
     try:
         run(binary, repo, root)
+        run_plugin_catalog_staging(binary, repo, root)
+        run_plugin_catalog_destinations(binary, repo, root)
     except Exception:
         print(f"Artifacts retained for diagnosis: {root}", file=sys.stderr)
         raise

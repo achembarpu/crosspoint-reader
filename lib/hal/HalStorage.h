@@ -80,6 +80,9 @@ class HalStorage {
   // Caller must exclude concurrent mutations until the destination is created.
   bool isPathDefinitelyAbsent(const std::string& path);
   bool hasExactPathSpelling(const std::string& path, bool leafMayBeMissing);
+  // Compare complete UTF-8 paths with the pinned FAT uppercase table.
+  // Returns false when either name is invalid or cannot be compared.
+  bool compareFatPaths(const std::string& first, const char* second, bool& same) const;
 
   bool openFileForRead(const char* moduleName, const char* path, HalFile& file);
   bool openFileForRead(const char* moduleName, const std::string& path, HalFile& file);
