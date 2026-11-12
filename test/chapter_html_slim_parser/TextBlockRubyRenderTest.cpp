@@ -6,6 +6,86 @@
 #include <vector>
 
 namespace {
+TEST(TextBlockPrewarm, PlainLinesKeepDrawOrderStylesAndDirectionsWithoutBaselineLookup) {
+  for (bool paragraphRtl : {false, true}) {
+    for (int blockFont : {0, 5}) {
+      const std::vector<std::string> words = {"Alpha", "fi", "123", "אבג", "more"};
+      const std::vector<int16_t> positions = {0, 32, 48, 64, 96};
+      const std::vector<EpdFontFamily::Style> styles = {EpdFontFamily::REGULAR, EpdFontFamily::BOLD,
+                                                        EpdFontFamily::REGULAR, EpdFontFamily::ITALIC,
+                                                        EpdFontFamily::SUP};
+      BlockStyle style;
+      style.isRtl = paragraphRtl;
+      style.characterSpacing = 1;
+      style.fontId = blockFont;  // An unavailable font falls back to section font 0.
+      TextBlock line(words, positions, styles, {}, {}, style);
+      ASSERT_TRUE(line.valid());
+      GfxRenderer normal, scan;
+      scan.fontCacheScanning = true;
+      line.render(normal, 0, 100, 20);
+      line.render(scan, 0, 100, 20);
+      ASSERT_EQ(normal.textDraws.size(), words.size());
+      ASSERT_EQ(scan.textDraws.size(), words.size());
+      for (size_t i = 0; i < words.size(); ++i) {
+        EXPECT_EQ(scan.textDraws[i].text, normal.textDraws[i].text);
+        EXPECT_EQ(scan.textDraws[i].style, normal.textDraws[i].style);
+        EXPECT_EQ(scan.textDraws[i].direction, normal.textDraws[i].direction);
+        EXPECT_EQ(scan.textDraws[i].fontId, normal.textDraws[i].fontId);
+        EXPECT_EQ(scan.textDraws[i].tracking, normal.textDraws[i].tracking);
+      }
+      EXPECT_EQ(scan.fontAscenderCalls, blockFont == 0 ? 0u : 1u);
+    }
+  }
+}
+
+TEST(TextBlockPrewarm, MissingVariantRetainsTheGeneralPathRetry) {
+  const std::vector<std::string> words = {"plain", "text"};
+  const std::vector<int16_t> positions = {0, 40};
+  const std::vector<EpdFontFamily::Style> styles(words.size(), EpdFontFamily::REGULAR);
+  BlockStyle style;
+  style.fontId = 5;
+  TextBlock line(words, positions, styles, {}, {}, style);
+  GfxRenderer scan;
+  scan.fontCacheScanning = true;
+  struct State {
+    GfxRenderer* renderer;
+    int attempts = 0;
+  } state{&scan};
+  scan.setFontVariantProvider({&state, nullptr, [](void* ctx, int fontId) {
+                                 auto& state = *static_cast<State*>(ctx);
+                                 if (++state.attempts == 1) return false;
+                                 state.renderer->fontMap.emplace(fontId, EpdFontFamily(12, nullptr));
+                                 return true;
+                               }});
+  line.render(scan, 0, 100, 20);
+  EXPECT_EQ(state.attempts, 2);
+  EXPECT_EQ(scan.fontMap.count(5), 1u);
+  EXPECT_EQ(scan.fontAscenderCalls, 1u);
+  ASSERT_EQ(scan.textDraws.size(), words.size());
+  EXPECT_EQ(scan.textDraws[0].fontId, 0);
+  EXPECT_EQ(scan.textDraws[1].fontId, 0);
+}
+
+TEST(TextBlockPrewarm, FocusAndPerWordFontsKeepTheGeneralScanPath) {
+  const std::vector<std::string> words = {"focus", "plain"};
+  const std::vector<int16_t> positions = {0, 48};
+  const std::vector<EpdFontFamily::Style> styles(words.size(), EpdFontFamily::REGULAR);
+  TextBlock line(words, positions, styles, {2, 0}, {16, 0});
+  const int32_t fonts[TextBlock::MAX_WORD_FONTS] = {2, 0, 0};
+  const uint8_t slots[] = {1 | TextBlock::SMALL_CAPS_SLOT_FLAG, 0};
+  ASSERT_TRUE(line.setWordFonts(slots, fonts));
+  GfxRenderer scan;
+  scan.fontCacheScanning = true;
+  line.render(scan, 0, 100, 20);
+  ASSERT_EQ(scan.textDraws.size(), 3);
+  EXPECT_EQ(scan.textDraws[0].text, "fo");
+  EXPECT_EQ(scan.textDraws[1].text, "cus");
+  EXPECT_EQ(scan.textDraws[2].text, "plain");
+  EXPECT_EQ(scan.textDraws[0].style & EpdFontFamily::BOLD, EpdFontFamily::BOLD);
+  EXPECT_EQ(scan.textDraws[0].style & EpdFontFamily::SMALL_CAPS, EpdFontFamily::SMALL_CAPS);
+  EXPECT_GT(scan.fontAscenderCalls, 0);
+}
+
 TEST(TextBlockRubyRender, EmptyAnnotationVectorsRemainRubyFree) {
   const std::vector<std::string> words = {"one", "two", "three"};
   const std::vector<int16_t> positions = {0, 32, 64};
