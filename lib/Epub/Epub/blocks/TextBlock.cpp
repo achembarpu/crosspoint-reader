@@ -7,6 +7,7 @@
 #include <MemoryManager.h>
 #include <Serialization.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <string_view>
@@ -40,6 +41,7 @@ void visitCachedStyle(Style& style, Visitor&& visit) {
 constexpr size_t CACHED_STYLE_BYTES = sizeof(CssTextAlign) + 4 * sizeof(bool) + 9 * sizeof(int16_t) + sizeof(int8_t) +
                                       sizeof(int32_t) + sizeof(uint8_t);  // includes the following font flag
 static_assert(CACHED_STYLE_BYTES <= 64, "cached line style should fit on the stack");
+constexpr size_t RUBY_LENGTH_BATCH = 16;
 }  // namespace
 
 size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes) {
@@ -504,9 +506,26 @@ bool TextBlock::serialize(HalFile& file) const {
     }
   }
 
-  // Ruby text data
-  for (size_t i = 0; i < numWords; i++) {
-    serialization::writeString(file, (i < rubyTexts.size()) ? rubyTexts[i] : std::string());
+  // Empty strings are stored as consecutive zero lengths. Batch the common
+  // ruby-free line while keeping the existing cache format.
+  if (rubyTexts.empty()) {
+    const std::array<uint32_t, RUBY_LENGTH_BATCH> emptyLengths{};
+    for (size_t i = 0; i < numWords; i += emptyLengths.size()) {
+      const size_t bytes = std::min<size_t>(emptyLengths.size(), numWords - i) * sizeof(uint32_t);
+      if (file.write(emptyLengths.data(), bytes) != bytes) {
+        LOG_ERR("TXB", "Serialization failed: ruby lengths");
+        return false;
+      }
+    }
+  } else {
+    for (size_t i = 0; i < numWords; i++) {
+      const uint32_t emptyLength = 0;
+      if ((i < rubyTexts.size() && !serialization::tryWriteString(file, rubyTexts[i])) ||
+          (i >= rubyTexts.size() && !serialization::tryWritePod(file, emptyLength))) {
+        LOG_ERR("TXB", "Serialization failed: ruby text");
+        return false;
+      }
+    }
   }
 
   // Keep the existing byte order while writing the style and font flag in one call.
@@ -611,16 +630,39 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   // other reader is guarded by `i < rubyTexts.size()`, so allocate lazily and only once a
   // non-empty annotation actually shows up.
   //
-  // `scratch` is reused across words: readString() resizes it to the incoming length and
-  // overwrites every byte, so a moved-from value carries nothing into the next iteration.
-  std::string scratch;
-  for (uint16_t i = 0; i < wc; i++) {
-    serialization::readString(file, scratch);
-    if (scratch.empty()) continue;
-    if (block->rubyTexts.empty()) {
-      block->rubyTexts.resize(wc);
+  // Batch consecutive empty lengths; an annotation requires rewinding this
+  // batch because its bytes are interleaved with later lengths.
+  std::array<uint32_t, RUBY_LENGTH_BATCH> lengths{};
+  uint16_t rubyIndex = 0;
+  while (rubyIndex < wc) {
+    const size_t count = std::min<size_t>(lengths.size(), wc - rubyIndex);
+    const size_t bytes = count * sizeof(uint32_t);
+    const int bytesRead = file.read(lengths.data(), bytes);
+    if (bytesRead != static_cast<int>(bytes)) {
+      LOG_ERR("TXB", "Deserialization failed: ruby lengths");
+      return nullptr;
     }
-    block->rubyTexts[i] = std::move(scratch);
+    if (std::all_of(lengths.begin(), lengths.begin() + count, [](uint32_t length) { return length == 0; })) {
+      rubyIndex += static_cast<uint16_t>(count);
+      continue;
+    }
+    const size_t afterBatch = file.position();
+    if (afterBatch < bytes || !file.seek(afterBatch - bytes)) {
+      LOG_ERR("TXB", "Deserialization failed: ruby rewind");
+      return nullptr;
+    }
+    std::string scratch;
+    for (; rubyIndex < wc; rubyIndex++) {
+      if (!serialization::tryReadString(file, scratch, scratch.max_size())) {
+        LOG_ERR("TXB", "Deserialization failed: ruby text");
+        return nullptr;
+      }
+      if (scratch.empty()) continue;
+      if (block->rubyTexts.empty()) {
+        block->rubyTexts.resize(wc);
+      }
+      block->rubyTexts[rubyIndex] = std::move(scratch);
+    }
   }
 
   // Read the style and following font flag without changing the cache format.
