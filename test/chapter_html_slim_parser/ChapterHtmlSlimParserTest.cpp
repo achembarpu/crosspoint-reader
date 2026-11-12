@@ -259,8 +259,7 @@ TEST_F(ChapterHtmlSlimParserTest, CjkConstantGapMatchesDynamicFontLayout) {
   BlockStyle style;
   style.characterSpacing = -1;
   ParsedText text(false, false, style, 0);
-  for (int i = 0; i < 180; ++i)
-    text.addWord("漢", EpdFontFamily::REGULAR, false, false, i, 0, 0, true);
+  for (int i = 0; i < 180; ++i) text.addWord("漢", EpdFontFamily::REGULAR, false, false, i, 0, 0, true);
   auto widths = text.calculateWordWidths(renderer, 0);
   const auto actual = text.computeLineBreaks(renderer, 0, 200, widths, text.wordContinues, text.wordNoSpaceBefore);
   renderer.sdFont = true;
