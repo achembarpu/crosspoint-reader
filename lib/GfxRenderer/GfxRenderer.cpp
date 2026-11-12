@@ -725,7 +725,13 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   // metrics (row bands, icon centering), so center the fallback's line box
   // inside the requested font's line box instead of letting a taller/shorter
   // fallback hang below or float above the row's visual center.
-  int yPos = y + getFontAscenderSize(resolvedFontId);
+  const auto fontIt = fontMap.find(resolvedFontId);
+  int yPos = y;
+  if (fontIt == fontMap.end()) {
+    LOG_ERR("GFX", "Font %d not found", resolvedFontId);
+  } else {
+    yPos += fontIt->second.getData(EpdFontFamily::REGULAR)->ascender;
+  }
   if (resolvedFontId != fontId) {
     yPos += (getLineHeight(fontId) - getLineHeight(resolvedFontId)) / 2;
   }
@@ -741,7 +747,6 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     ensureSdGlyphsResident(resolvedFontId, renderedText, style, false);
   }
 
-  const auto fontIt = fontMap.find(resolvedFontId);
   if (fontIt == fontMap.end()) {
     LOG_ERR("GFX", "Font %d not found", resolvedFontId);
     return;
