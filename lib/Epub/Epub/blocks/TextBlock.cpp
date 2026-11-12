@@ -41,6 +41,10 @@ void visitCachedStyle(Style& style, Visitor&& visit) {
 constexpr size_t CACHED_STYLE_BYTES = sizeof(CssTextAlign) + 4 * sizeof(bool) + 9 * sizeof(int16_t) + sizeof(int8_t) +
                                       sizeof(int32_t) + sizeof(uint8_t);  // includes the following font flag
 static_assert(CACHED_STYLE_BYTES <= 64, "cached line style should fit on the stack");
+constexpr size_t HEADER_FOCUS_OFFSET = sizeof(uint16_t);
+constexpr size_t HEADER_TEXT_OFFSET = HEADER_FOCUS_OFFSET + sizeof(uint8_t);
+constexpr size_t HEADER_PARAGRAPH_OFFSET = HEADER_TEXT_OFFSET + sizeof(uint16_t);
+constexpr size_t CACHED_HEADER_BYTES = HEADER_PARAGRAPH_OFFSET + sizeof(uint16_t);
 constexpr size_t RUBY_LENGTH_BATCH = 16;
 }  // namespace
 
@@ -494,10 +498,15 @@ bool TextBlock::serialize(HalFile& file) const {
   // Word data: scalars, then the arena verbatim -- its in-memory layout is
   // exactly the on-disk layout (see TextBlock.h), so one write covers all
   // per-word arrays and the text blob.
-  serialization::writePod(file, numWords);
-  serialization::writePod(file, static_cast<uint8_t>(focusPresent ? 1 : 0));
-  serialization::writePod(file, textBytes);
-  serialization::writePod(file, paragraphStartWord);
+  std::array<uint8_t, CACHED_HEADER_BYTES> header{};
+  memcpy(header.data(), &numWords, sizeof(numWords));
+  header[HEADER_FOCUS_OFFSET] = focusPresent ? 1 : 0;
+  memcpy(header.data() + HEADER_TEXT_OFFSET, &textBytes, sizeof(textBytes));
+  memcpy(header.data() + HEADER_PARAGRAPH_OFFSET, &paragraphStartWord, sizeof(paragraphStartWord));
+  if (file.write(header.data(), header.size()) != header.size()) {
+    LOG_ERR("TXB", "Serialization failed: line header");
+    return false;
+  }
   if (numWords > 0) {
     const size_t size = arenaSize(numWords, focusPresent, textBytes);
     if (file.write(arena.get(), size) != size) {
@@ -562,14 +571,19 @@ bool TextBlock::serialize(HalFile& file) const {
 }
 
 std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
-  uint16_t wc;
-  uint8_t hasFocus;
-  uint16_t textBytes;
-  uint16_t paragraphStartWord;
-  serialization::readPod(file, wc);
-  serialization::readPod(file, hasFocus);
-  serialization::readPod(file, textBytes);
-  serialization::readPod(file, paragraphStartWord);
+  std::array<uint8_t, CACHED_HEADER_BYTES> header{};
+  const int headerBytesRead = file.read(header.data(), header.size());
+  if (headerBytesRead != static_cast<int>(header.size())) {
+    LOG_ERR("TXB", "Deserialization failed: line header");
+    return nullptr;
+  }
+  uint16_t wc = 0;
+  const uint8_t hasFocus = header[HEADER_FOCUS_OFFSET];
+  uint16_t textBytes = 0;
+  uint16_t paragraphStartWord = 0;
+  memcpy(&wc, header.data(), sizeof(wc));
+  memcpy(&textBytes, header.data() + HEADER_TEXT_OFFSET, sizeof(textBytes));
+  memcpy(&paragraphStartWord, header.data() + HEADER_PARAGRAPH_OFFSET, sizeof(paragraphStartWord));
 
   // Sanity checks: cap the arena allocation and reject impossible geometry
   // (every word carries at least its NUL terminator).
