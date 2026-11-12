@@ -51,6 +51,8 @@ struct Reader {
   Section* section = &chapter;
   Epub book;
   Epub* epub = &book;
+  bool automaticPageTurnActive = true;
+  bool lastSaveWarning = false;
   int currentSpineIndex = 3;
   int lastSavedSpineIndex = -1;
   int lastSavedPage = -1;
@@ -60,6 +62,7 @@ struct Reader {
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void repaint() {
 """ + decision + r"""
+    lastSaveWarning = progressSaveFailed;
   }
 };
 
@@ -88,6 +91,7 @@ int main() {
   reader.repaint();
   reader.repaint();
   assert(reader.book.writes == 5 && reader.lastSavedPage == 2 && !reader.book.canonicalExists);
+  assert(reader.lastSaveWarning && !reader.automaticPageTurnActive);
   --reader.chapter.currentPage;  // Return to A after failing to save B.
   reader.book.writeSucceeds = true;
   reader.repaint();

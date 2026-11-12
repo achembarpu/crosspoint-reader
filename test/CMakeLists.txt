@@ -94,6 +94,7 @@ add_subdirectory(glyph_bitmap)
 
 add_subdirectory(clipping_store)
 add_subdirectory(reader_session)
+add_subdirectory(progress_file)
 add_subdirectory(wifi_connection)
 add_subdirectory(plugin_catalog_paging)
 add_subdirectory(plugin_manifest_classification)

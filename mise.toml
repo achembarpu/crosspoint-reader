@@ -52,6 +52,16 @@ description = "Check EPUB first-open and saved progress in the Picco simulator"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_spine_resume.py"
 
+[tasks.test-cache-read-failure]
+description = "Check cache and progress open failures preserve reading state"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_cache_read_failure.py"
+
+[tasks.test-xtc-progress]
+description = "Check XTC progress read failures and recovery"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_xtc_progress.py"
+
 [tasks.test-picco-drivers]
 description = "Run Picco simulator profile and SDK hardware-model tests"
 run = [
