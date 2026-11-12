@@ -147,14 +147,19 @@ One handler per event. A handler is either:
   response is an acknowledgement: any 2xx counts as delivered, the body is
   discarded (8KB cap).
 - **`download`** — `url`, `method` (default `GET`), `headers`, `dest`. The
-  response streams straight to `dest` on the SD card (1MB cap, never buffered
-  in RAM). `dest` must be an absolute path without `..`. The example above
-  fetches a fresh sleep image: the sleep-entry drain runs before the sleep
-  screen renders, and the CUSTOM sleep mode reads `/sleep.bmp` first, so the
-  fetched image appears on that very sleep. Downloading a book file (`.epub`,
-  `.txt`, `.md`, `.xtc`) also marks the Library index stale, so the book
-  appears the next time the Library opens. Hidden files and folders don't
-  mark it.
+  response streams to private SD-card staging (1MB cap, never buffered in
+  RAM) and is published after a complete non-empty 2xx response. Existing files
+  can be updated only inside the plugin's own directory, except `.meta.json`
+  files, which are never replaced. Elsewhere the destination must be absent.
+  For example, the first download to `/sleep.bmp` can create the sleep image,
+  but later attempts leave it intact and remain queued. An interrupted or
+  failed update keeps the previous file. `dest` must be absolute and canonical
+  without `..` or FAT short-name aliases. Event downloads cannot target books,
+  protection key/rights sidecars, or reader-owned files under `/.crosspoint`.
+  A protected or already-existing destination normally remains queued; an
+  invalid or sensitive path rejected by the initial path check is discarded.
+  Syntactically complete responses are not validated as images or other asset
+  formats, so the plugin's server must supply appropriate content.
 
 Optional per handler:
 

@@ -59,6 +59,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/LcpInstallJournal.h"
 #include "network/ProtectedFileReplacement.h"
 #include "network/TransferAdmission.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -789,6 +790,12 @@ void setup() {
     transferRecoveryMode = true;
     setupDisplayAndFonts(isSilentReboot);
     activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager));
+    return;
+  }
+  if (LcpInstallJournal::recover() == LcpInstallJournal::Recovery::RecoveryRequired) {
+    transferRecoveryMode = true;
+    setupDisplayAndFonts(isSilentReboot);
+    activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager, true));
     return;
   }
 

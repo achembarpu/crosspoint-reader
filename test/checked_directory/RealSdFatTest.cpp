@@ -40,6 +40,11 @@ class Device : public FsBlockDeviceInterface {
 };
 
 void check(const char* path, bool exfat) {
+  bool valid = true;
+  assert(checked_destination::equivalent("/books/\xc3\xa4rger.epub", "/BOOKS/\xc3\x84RGER.EPUB", valid) && valid);
+  assert(!checked_destination::equivalent("/books/\xc3\xa4rger.epub", "/books/other.epub", valid) && valid);
+  valid = true;
+  assert(!checked_destination::equivalent("/books/\xff.epub", "/books/a.epub", valid) && !valid);
   Device dev(path, exfat ? 0x100000 : 0x10000);
   uint8_t buffer[512];
   if (exfat) {

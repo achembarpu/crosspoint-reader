@@ -4,12 +4,14 @@
 #include <OpdsEntry.h>
 #include <OpdsPublicationDoc.h>
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "OpdsServerStore.h"
 #include "activities/CatalogActivity.h"
+#include "activities/browser/OpdsCoverStage.h"
 #include "network/OpdsHttpTransport.h"
 #include "util/OpdsTruncationNotice.h"
 
@@ -67,7 +69,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   // The book the open details page acquires, and its cover art on an SD temp
   // (removed when the page closes).
   OpdsEntry detailBook;
-  std::string detailCoverPath;
+  std::unique_ptr<OpdsCoverStage> detailCover;
   // Raw search URL template ({searchTerms} or RFC 6570 {?query} style),
   // either inlined in the feed or fetched from an OpenSearch description.
   std::string searchTemplate;
@@ -110,15 +112,16 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   void buildTruncationNotice(UiScreen& screen);
   static void onPageEvent(const freeink::ui::ActionEvent& event, void* user);
 
-  // LCP acquisition: fetch the license, fulfill through the LCP service,
-  // then prompt for the passphrase and store the device-wrapped book key.
+  // Unlock first; only then publish a new book and its device-wrapped key.
   void downloadLcpBook(const OpdsEntry& book);
   enum class LcpUnlock { Ok, WrongPassphrase, Failed };
   // Content key wrapped to this device's enrolled X25519 key (base64 fields).
   struct LcpWrappedKey {
     std::string epk, iv, ct, tag;
   };
-  LcpUnlock requestLcpUnlock(const std::string& userKeyHex);
+  LcpUnlock requestLcpUnlock(const char* userKeyHex);
+  HttpDownloader::DownloadError stageLcpBook(const std::string& path);
+  bool fulfillLcpBook(const uint8_t* contentKey, size_t keySize, int64_t expiresAt);
   // Saved per-provider hash first; the keyboard only on a miss or a 403.
   void startLcpUnlock();
   void promptLcpPassphrase(bool retry);
@@ -131,6 +134,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   // Raw license JSON, kept verbatim for the /unlock request body.
   std::string pendingLcpLicenseText;
   std::string pendingLcpPath;
+  std::string pendingLcpTitle;
 
   void fetchFeed(const std::string& path);
   void releaseEntries();

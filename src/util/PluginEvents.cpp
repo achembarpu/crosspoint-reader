@@ -2,8 +2,8 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <FsHelpers.h>
 #include <HalStorage.h>
-#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <esp_random.h>
 #include <time.h>
@@ -19,6 +19,7 @@
 #include "PluginLocations.h"
 #include "components/UITheme.h"
 #include "network/ProtectedPaths.h"
+#include "network/SafeDownloadFile.h"
 
 namespace {
 
@@ -59,6 +60,50 @@ int eventFromName(const char* name) {
     if (strcmp(EVENT_NAMES[i], name) == 0) return static_cast<int>(i);
   }
   return -1;
+}
+
+bool safeEventDownloadPath(const std::string& path, const std::string& pluginDir) {
+  return protectedpaths::isPluginWritePath(path, pluginDir) && !FsHelpers::hasReflowableBookExtension(path) &&
+         !FsHelpers::hasXtcExtension(path);
+}
+
+int downloadEventAsset(const std::string& dest, const std::string& url, const std::string& method,
+                       const std::string& body, const pluginhttp::Headers& headers, const bool requireAbsent,
+                       const std::function<bool()>& shouldAbort) {
+  constexpr size_t MAX_EVENT_DOWNLOAD = 1024 * 1024;
+  SafeDownloadFile output;
+  if (!output.begin(dest, requireAbsent)) return -1;
+
+  int response = -1;
+  size_t received = 0;
+  size_t written = 0;
+  bool complete = false;
+  TaskWatchdogYield watchdog;
+  const int status = pluginhttp::requestStream(
+      nullptr, url, method, body, headers,
+      [&](const int code, const pluginhttp::Headers&, const long length) {
+        response = code;
+        return length < 0 || static_cast<unsigned long>(length) <= MAX_EVENT_DOWNLOAD;
+      },
+      [&](const uint8_t* data, const size_t count) {
+        watchdog.tick();
+        if (count > MAX_EVENT_DOWNLOAD - received) return false;
+        received += count;
+        if (response < 200 || response >= 300) return true;
+        if (output.file().write(data, count) != count) return false;
+        written += count;
+        return true;
+      },
+      complete,
+      [&] {
+        watchdog.tick();
+        return shouldAbort && shouldAbort();
+      });
+  if (!complete || status < 0) return -1;
+  if (status < 200 || status >= 300) return status;
+  if (!written || output.file().fileSize64() != written || !output.finish()) return -1;
+  sleepImageChanged(dest.c_str());
+  return status;
 }
 
 std::string outboxPath(const Subscriber& sub) { return std::string(sub.dir) + OUTBOX_NAME; }
@@ -338,7 +383,7 @@ std::string drainSubstituted(std::string tpl, const std::string& token, const pl
 // handler counts as delivered so a manifest edit can't wedge the queue.
 // `token` is shared across the drain: a 401-minted refresh persists to the
 // remaining lines instead of re-minting per line.
-bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::string& token,
+bool deliverLine(const DrainManifest& mf, const std::string& pluginDir, const std::string& lineText, std::string& token,
                  const pluginhttp::Headers& config, GfxRenderer* renderer, DrainBudget& budget) {
   JsonDocument doc;
   if (deserializeJson(doc, lineText) != DeserializationError::Ok) return true;  // corrupt line: drop
@@ -379,48 +424,19 @@ bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::stri
     }
     if (handler->isDownload()) {
       const std::string dest = drainSubstituted(handler->dest, tok, config, meta, vars, ts, id);
-      // Substituted fields must not climb out of the tree or land on a
-      // credential store (same guard as the catalog sidecar writer).
       if (!protectedpaths::isPluginPath(dest)) {
         LOG_ERR("PEVT", "unsafe download dest rejected: %s", dest.c_str());
         return 200;  // treat as delivered: retrying can never fix the manifest
       }
-      // Generous for images (a 4-bit 800x480 BMP is ~192KB), still bounded.
-      constexpr size_t MAX_EVENT_DOWNLOAD = 1024 * 1024;
-      // Stream to a sibling temp and swap it in only on a clean 2xx, so a
-      // 404/500 error body can never replace an existing dest (e.g. /sleep.bmp).
-      const std::string tmp = dest + ".part";
-      if (!budget.beginAttempt()) return -1;
-      const int st = pluginhttp::requestToFile(
-          nullptr, drainSubstituted(handler->req.url, tok, config, meta, vars, ts, id), handler->req.method,
-          drainSubstituted(handler->req.body, tok, config, meta, vars, ts, id), headers, tmp.c_str(),
-          MAX_EVENT_DOWNLOAD, shouldAbort);
-      if (st >= 200 && st < 300) {
-        // rename won't overwrite an existing file, so park the old dest as a
-        // backup and restore it if the swap fails: a failed commit must not
-        // lose both the old file and the fresh download. -1 (local failure,
-        // same convention as pluginhttp) keeps the line queued for retry.
-        const std::string bak = dest + ".bak";
-        Storage.remove(bak.c_str());
-        const bool hadDest = Storage.exists(dest.c_str());
-        if (hadDest && !Storage.rename(dest.c_str(), bak.c_str())) {
-          Storage.remove(tmp.c_str());
-          return -1;
-        }
-        if (!Storage.rename(tmp.c_str(), dest.c_str())) {
-          Storage.remove(tmp.c_str());
-          if (hadDest && !Storage.rename(bak.c_str(), dest.c_str())) {
-            LOG_ERR("PEVT", "restore of %s failed", dest.c_str());
-          }
-          return -1;
-        }
-        Storage.remove(bak.c_str());
-        sleepImageChanged(dest.c_str());
-        if (library::isLibraryBookFile(dest)) library::markLibraryIndexDirty();
-      } else {
-        Storage.remove(tmp.c_str());
+      if (!safeEventDownloadPath(dest, pluginDir)) {
+        LOG_ERR("PEVT", "download dest protected: %s", dest.c_str());
+        return -1;  // retain the event until its destination is fixed
       }
-      return st;
+      if (!budget.beginAttempt()) return -1;
+      return downloadEventAsset(dest, drainSubstituted(handler->req.url, tok, config, meta, vars, ts, id),
+                                handler->req.method,
+                                drainSubstituted(handler->req.body, tok, config, meta, vars, ts, id), headers,
+                                !protectedpaths::mayReplacePluginFile(dest, pluginDir), shouldAbort);
     }
     if (!budget.beginAttempt()) return -1;
     String response;
@@ -445,7 +461,7 @@ bool deliverLine(const DrainManifest& mf, const std::string& lineText, std::stri
                                       mf.authReq.method,
                                       drainSubstituted(mf.authReq.body, token, config, meta, vars, ts, id), authHeaders,
                                       mf.authTokenPath, minted, shouldAbort)) {
-      pluginhttp::saveTokenToFile(mf.tokenFile, mf.tokenPath, minted);
+      pluginhttp::saveTokenToFile(mf.tokenFile, mf.tokenPath, minted, pluginDir);
       token = minted;
       status = run(token);
     }
@@ -498,7 +514,7 @@ void drain(GfxRenderer* renderer, const size_t maxEvents, const DrainLimits limi
       if (nl == std::string::npos) nl = raw.size();
       const std::string lineText = raw.substr(pos, nl - pos);
       if (!lineText.empty()) {
-        if (deliverLine(mf, lineText, token, config, renderer, budget)) {
+        if (deliverLine(mf, sub.dir, lineText, token, config, renderer, budget)) {
           remainingEvents--;
         } else {
           stalled = true;

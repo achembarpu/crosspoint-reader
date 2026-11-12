@@ -3,6 +3,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include <initializer_list>
 #include <string>
 
 // Credential stores no web request (file manager, plugin endpoints) or plugin
@@ -12,8 +13,19 @@
 // match, so the stores' temp/backup siblings are covered too.
 namespace protectedpaths {
 
+inline bool isBookProtectionSidecar(const char* path) {
+  if (!path) return false;
+  const size_t pathLength = strlen(path);
+  for (const char* suffix : {".key", ".rights", ".key.tmp", ".rights.tmp"}) {
+    const size_t suffixLength = strlen(suffix);
+    if (pathLength >= suffixLength && !strcasecmp(path + pathLength - suffixLength, suffix)) return true;
+  }
+  return false;
+}
+
 inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/wifi.json", "/.crosspoint/opds.json",
-                                                  "/.crosspoint/koreader.json", "/.crosspoint/.transfer"};
+                                                  "/.crosspoint/koreader.json", "/.crosspoint/.transfer",
+                                                  "/.crosspoint/.lcp"};
 
 // SdFat also opens a name by its generated 8.3 alias (".crosspoint" is
 // CROSSP~1), which no spelling check can map back to the long name.
@@ -68,6 +80,40 @@ inline bool isSensitivePath(const char* path) {
 // refs, not a credential store.
 inline bool isPluginPath(const std::string& p) {
   return p.size() > 1 && p[0] == '/' && p.find("..") == std::string::npos && !isSensitivePath(p.c_str());
+}
+
+// Background and browser plugin writes must not address reader-owned hidden
+// state or protection sidecars. A plugin's own directory is the only hidden
+// subtree it may write; pluginDir must already be resolved by the caller.
+inline bool isPluginWritePath(const std::string& path, const std::string& pluginDir = {}) {
+  if (!isPluginPath(path) || path.find('\0') != std::string::npos || path.back() == '/' ||
+      isBookProtectionSidecar(path.c_str()))
+    return false;
+  const bool inPluginDir = !pluginDir.empty() && path.size() > pluginDir.size() &&
+                           path.compare(0, pluginDir.size(), pluginDir) == 0 && path[pluginDir.size()] == '/';
+  for (size_t start = 1; start < path.size();) {
+    const size_t slash = path.find('/', start);
+    const size_t end = slash == std::string::npos ? path.size() : slash;
+    if (end == start || path[start] == ' ' || path[end - 1] == ' ' || path[end - 1] == '.' ||
+        (!inPluginDir && path[start] == '.') || isShortAlias(path.data() + start, path.data() + end))
+      return false;
+    for (size_t i = start; i < end; ++i) {
+      const unsigned char c = static_cast<unsigned char>(path[i]);
+      if (c < 0x20 || c == 0x7f || strchr("\\\"*:<>?|", c)) return false;
+    }
+    start = end + 1;
+  }
+  return true;
+}
+
+// A resolved plugin owns its own directory, but book metadata sidecars may
+// carry user data even there. Without ownership evidence, only create files.
+inline bool mayReplacePluginFile(const std::string& path, const std::string& pluginDir) {
+  constexpr char suffix[] = ".meta.json";
+  const size_t suffixLength = sizeof(suffix) - 1;
+  if (path.size() >= suffixLength && !strcasecmp(path.c_str() + path.size() - suffixLength, suffix)) return false;
+  return !pluginDir.empty() && path.size() > pluginDir.size() && path.compare(0, pluginDir.size(), pluginDir) == 0 &&
+         path[pluginDir.size()] == '/';
 }
 
 }  // namespace protectedpaths
