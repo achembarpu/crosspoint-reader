@@ -19,6 +19,12 @@
 #include "BidiUtils.h"
 #include "Utf8.h"
 
+extern "C" {
+#include "minibidi.h"
+}
+#undef when
+#undef otherwise
+
 namespace {
 
 std::string encode(const std::vector<uint32_t>& codepoints) {
@@ -52,6 +58,15 @@ std::vector<uint32_t> shapeVisual(const std::vector<uint32_t>& logical) {
 using CP = std::vector<uint32_t>;
 
 }  // namespace
+
+TEST(BidiDirection, EnglishLettersAndAdjacentNeutralCharacters) {
+  for (uint32_t cp = 'A'; cp <= 'Z'; ++cp) EXPECT_EQ(bidi_class(cp), L);
+  for (uint32_t cp = 'a'; cp <= 'z'; ++cp) EXPECT_EQ(bidi_class(cp), L);
+  for (uint32_t cp : {'@', '[', '`', '{'}) EXPECT_EQ(bidi_class(cp), ON);
+  EXPECT_EQ(BidiUtils::detectParagraphLevel("12...English", 1), 0);
+  EXPECT_EQ(BidiUtils::detectParagraphLevel("12...\xd7\x90", 0), 1);
+  EXPECT_EQ(BidiUtils::detectParagraphLevel("12English", 1, 2), 1);
+}
 
 /* ── Core Arabic contextual forms ────────────────────────────────────── */
 
