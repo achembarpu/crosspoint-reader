@@ -271,6 +271,16 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   const int8_t tracking = blockStyle.characterSpacing;
 
   const bool scanning = renderer.isFontCacheScanning();
+  if (scanning && fontId == blockFontId(sectionFontId) && !focusPresent && !wordFontData && !hasRuby()) {
+    // Prewarming records text only; positions and baseline metrics are unused.
+    for (uint16_t i = 0; i < numWords; ++i) {
+      const char* word = wordText(i);
+      const auto baseDir =
+          static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, blockStyle.isRtl ? 1 : 0));
+      renderer.drawText(fontId, 0, 0, word, true, wordStyle(i), baseDir, tracking);
+    }
+    return;
+  }
   // Words in other sizes share the baseline set by the line's tallest font.
   const int ascender = lineAscent(renderer, sectionFontId);
   // Loop-invariant: hoisted out of the word loop so rubyTexts is scanned once,
