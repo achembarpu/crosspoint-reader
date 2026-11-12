@@ -194,11 +194,8 @@ Form parameters:
 
 ### `POST /rename`
 
-Renames a file.
-
-```bash
-curl -X POST -d "path=/Books/old.epub&name=new.epub" http://crosspoint.local/rename
-```
+Temporarily unavailable. Returns `409` without changing files or reading state;
+an active transfer or pending recovery can instead return `503`.
 
 Form parameters:
 
@@ -207,16 +204,12 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `name` | Yes | New file name, not a path |
 
-Only files can be renamed through this endpoint. The old EPUB cache path is
-cleared before the rename.
+This guard applies to all files until moves can preserve reading state safely.
 
 ### `POST /move`
 
-Moves a file into an existing folder.
-
-```bash
-curl -X POST -d "path=/Books/mybook.epub&dest=/Read" http://crosspoint.local/move
-```
+Temporarily unavailable. Returns `409` without changing files or reading state;
+an active transfer or pending recovery can instead return `503`.
 
 Form parameters:
 
@@ -225,8 +218,7 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `dest` | Yes | Existing destination folder |
 
-Only files can be moved through this endpoint. The old EPUB cache path is
-cleared before the move.
+This guard applies to all files until moves can preserve reading state safely.
 
 ### `POST /delete`
 
