@@ -1,3 +1,4 @@
+#include <GlyphRenderLookup.h>
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -485,6 +486,39 @@ TEST(EpdFont, SolidSymbolsRespectOnDemandFontCoverage) {
   EpdGlyph fallback;
   EXPECT_EQ(font.getGlyphMetrics(0x2588, fallback), &realBlock);
   EXPECT_EQ(font.getGlyphMetrics(0x25A0, fallback), &fallback);
+}
+
+TEST(EpdFont, DrawingRetriesTransientOnDemandGlyphFailure) {
+  struct Provider {
+    EpdGlyph wanted{4, 7, 64, 0, 7, 1, 0};
+    int attempts = 0;
+  };
+  const EpdGlyph replacement{2, 3, 32, 0, 3, 1, 0};
+  const EpdUnicodeInterval replacementInterval{0xFFFD, 0xFFFD, 0};
+  for (bool hasReplacement : {false, true}) {
+    Provider provider;
+    EpdFontData data{};
+    data.glyphMissCtx = &provider;
+    data.glyphMissHandler = [](void* ctx, uint32_t cp) -> const EpdGlyph* {
+      auto& p = *static_cast<Provider*>(ctx);
+      return cp == 'A' && ++p.attempts > 1 ? &p.wanted : nullptr;
+    };
+    if (hasReplacement) {
+      data.glyph = &replacement;
+      data.intervals = &replacementInterval;
+      data.intervalCount = 1;
+    }
+    const EpdFont font(&data);
+    const EpdFontFamily family(12, &font);
+    EpdGlyph firstFallback, retryFallback;
+    const EpdGlyph* first = family.getGlyphMetrics('A', firstFallback);
+    EXPECT_EQ(first, hasReplacement ? &replacement : nullptr);
+    const auto drawn = glyphRenderLookup::forDrawing(family, data, 'A', EpdFontFamily::REGULAR, first,
+                                                     first == &firstFallback, retryFallback);
+    EXPECT_EQ(drawn.glyph, &provider.wanted);
+    EXPECT_FALSE(drawn.solid);
+    EXPECT_EQ(provider.attempts, 2);
+  }
 }
 
 TEST(EpdFont, EmptyFontStillMeasuresSolidSymbols) {
