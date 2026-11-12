@@ -141,10 +141,12 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
       }
       while (remaining >= 4) {
         const uint8_t packed = bitmap[source >> 2];
-        paintPixel(destination, packed >> 6);
-        paintPixel(destination + stepX, (packed >> 4) & 3);
-        paintPixel(destination + 2 * stepX, (packed >> 2) & 3);
-        paintPixel(destination + 3 * stepX, packed & 3);
+        if (packed != 0) {
+          paintPixel(destination, packed >> 6);
+          paintPixel(destination + stepX, (packed >> 4) & 3);
+          paintPixel(destination + 2 * stepX, (packed >> 2) & 3);
+          paintPixel(destination + 3 * stepX, packed & 3);
+        }
         source += 4;
         destination += 4 * stepX;
         remaining -= 4;
