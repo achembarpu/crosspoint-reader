@@ -16,6 +16,7 @@
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#include "GlyphRenderLookup.h"
 
 namespace {
 // Synthesized small caps: lowercase letters draw as capitals at roughly x-height.
@@ -467,16 +468,18 @@ enum class TextRotation { None, Rotated90CW };
 // drawText() scales the advance width by the same factor so layout reserves exactly
 // the right horizontal space for the scaled glyph.
 static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                             const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
-                             const bool pixelState, const EpdFontFamily::Style style, const int scaleNum,
-                             const int scaleDen) {
+                             const EpdFontFamily& fontFamily, const uint32_t cp, const EpdGlyph* glyph,
+                             bool solidFallback, int cursorX, int cursorY, const bool pixelState,
+                             const EpdFontFamily::Style style, const int scaleNum, const int scaleDen) {
   if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
-  EpdGlyph solidFallback;
-  const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, solidFallback, style);
-  if (!glyph) return;
-
   const EpdFontData* fontData = fontFamily.getData(style);
-  if (glyph == &solidFallback) {
+  EpdGlyph retryFallback;
+  const auto result =
+      glyphRenderLookup::forDrawing(fontFamily, *fontData, cp, style, glyph, solidFallback, retryFallback);
+  glyph = result.glyph;
+  solidFallback = result.solid;
+  if (!glyph) return;
+  if (solidFallback) {
     renderer.fillRect(cursorX + glyph->left * scaleNum / scaleDen, cursorY - glyph->top * scaleNum / scaleDen,
                       (glyph->width * scaleNum + scaleDen - 1) / scaleDen,
                       (glyph->height * scaleNum + scaleDen - 1) / scaleDen, pixelState);
@@ -528,17 +531,21 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
 
 template <TextRotation rotation = TextRotation::None>
 static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
-                           const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
-                           const bool pixelState, const EpdFontFamily::Style style) {
+                           const EpdFontFamily& fontFamily, const uint32_t cp, const EpdGlyph* glyph,
+                           bool solidFallback, int cursorX, int cursorY, const bool pixelState,
+                           const EpdFontFamily::Style style) {
   if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
-  EpdGlyph solidFallback;
-  const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, solidFallback, style);
+  const EpdFontData* fontData = fontFamily.getData(style);
+  EpdGlyph retryFallback;
+  const auto result =
+      glyphRenderLookup::forDrawing(fontFamily, *fontData, cp, style, glyph, solidFallback, retryFallback);
+  glyph = result.glyph;
+  solidFallback = result.solid;
   if (!glyph) {
     LOG_ERR("GFX", "No glyph for codepoint %d", cp);
     return;
   }
 
-  const EpdFontData* fontData = fontFamily.getData(style);
   const bool is2Bit = fontData->is2Bit;
   const uint8_t width = glyph->width;
   const uint8_t height = glyph->height;
@@ -562,7 +569,7 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
     }
   }
 
-  if (glyph == &solidFallback) {
+  if (solidFallback) {
     if constexpr (rotation == TextRotation::Rotated90CW) {
       renderer.fillRect(cursorX + fontData->ascender - top, cursorY - left - width + 1, height, width, pixelState);
     } else {
@@ -760,7 +767,8 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
           combiningMark::raiseAboveBase(anchor, combiningGlyph->top, combiningGlyph->height, lastBaseTop);
       const int combiningX = combiningMark::anchorOver(anchor, lastBaseX, lastBaseLeft, lastBaseWidth,
                                                        combiningGlyph->left, combiningGlyph->width);
-      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, combiningX, yPos - raiseBy, black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, combiningGlyph, false, combiningX, yPos - raiseBy,
+                                         black, style);
       continue;
     }
 
@@ -799,12 +807,14 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
 
     if (isSupSub) {
       // yPos already carries the vertical offset applied by TextBlock::render().
-      renderCharScaled(*this, renderMode, font, cp, lastBaseX, yPos, black, style, 1, 2);
+      renderCharScaled(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos, black, style, 1,
+                       2);
     } else if (isSmallCap) {
-      renderCharScaled(*this, renderMode, font, cp, lastBaseX, yPos, black, style, SMALL_CAPS_SCALE_NUM,
-                       SMALL_CAPS_SCALE_DEN);
+      renderCharScaled(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos, black, style,
+                       SMALL_CAPS_SCALE_NUM, SMALL_CAPS_SCALE_DEN);
     } else {
-      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, lastBaseX, yPos, black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos,
+                                         black, style);
     }
     prevCp = cp;
   }
@@ -2384,7 +2394,8 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
       const int combiningX = x - raiseBy;
       const int combiningY = combiningMark::anchorOverRotated90CW(anchor, lastBaseY, lastBaseLeft, lastBaseWidth,
                                                                   combiningGlyph->left, combiningGlyph->width);
-      renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, combiningX, combiningY, black, style);
+      renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, combiningGlyph, false, combiningX,
+                                                combiningY, black, style);
       continue;
     }
 
@@ -2405,7 +2416,8 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     lastBaseTop = glyph ? glyph->top : 0;
     prevAdvanceFP = glyph ? glyph->advanceX : 0;  // 12.4 fixed-point
 
-    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, x, lastBaseY, black, style);
+    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, glyph, glyph == &solidFallback, x, lastBaseY,
+                                              black, style);
     prevCp = cp;
   }
 }
