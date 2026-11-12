@@ -2063,7 +2063,7 @@ TEST(TextBlockStyleCache, MatchesExistingBytesAndUsesOneStyleIoCall) {
       ASSERT_TRUE(file.open(path.c_str(), "wb"));
       HalFileTest::writeCalls = 0;
       ASSERT_TRUE(block.serialize(file));
-      if (!withWordFont) EXPECT_EQ(HalFileTest::writeCalls, 5u);  // four header fields + one style block
+      if (!withWordFont) EXPECT_EQ(HalFileTest::writeCalls, 2u);  // one header and one style block
     }
     std::ifstream input(path, std::ios::binary);
     const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -2077,7 +2077,7 @@ TEST(TextBlockStyleCache, MatchesExistingBytesAndUsesOneStyleIoCall) {
     HalFileTest::readCalls = 0;
     const auto restored = TextBlock::deserialize(file);
     ASSERT_NE(restored, nullptr);
-    if (!withWordFont) EXPECT_EQ(HalFileTest::readCalls, 5u);
+    if (!withWordFont) EXPECT_EQ(HalFileTest::readCalls, 2u);
     const auto& restoredStyle = restored->getBlockStyle();
     EXPECT_EQ(restoredStyle.alignment, style.alignment);
     EXPECT_EQ(restoredStyle.textAlignDefined, style.textAlignDefined);
@@ -2126,6 +2126,92 @@ TEST(TextBlockStyleCache, RejectsShortStyleReadAndWrite) {
   std::filesystem::remove(path);
 }
 
+TEST(TextBlockHeaderCache, PreservesBytesFocusAndParagraphSentinel) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-header-cache.bin";
+  for (int mode : {0, 1, 2}) {
+    const bool empty = mode == 0;
+    const bool focus = mode == 2;
+    const std::vector<std::string> words = empty ? std::vector<std::string>{} : std::vector<std::string>{"ab", "c"};
+    const std::vector<int16_t> positions(words.size(), 0);
+    const std::vector<EpdFontFamily::Style> styles(words.size(), EpdFontFamily::REGULAR);
+    const std::vector<uint8_t> boundaries = focus ? std::vector<uint8_t>{1, 0} : std::vector<uint8_t>{};
+    const std::vector<uint16_t> splits = focus ? std::vector<uint16_t>{3, 0} : std::vector<uint16_t>{};
+    const uint16_t paragraph = empty ? UINT16_MAX : 1;
+    TextBlock block(words, positions, styles, boundaries, splits, BlockStyle{}, {}, {}, {}, paragraph);
+    ASSERT_TRUE(block.valid());
+    {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "wb"));
+      ASSERT_TRUE(block.serialize(file));
+    }
+    std::vector<uint8_t> expected;
+    const auto append = [&](const auto& value) {
+      const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+      expected.insert(expected.end(), bytes, bytes + sizeof(value));
+    };
+    const uint16_t wordCount = words.size();
+    const uint8_t hasFocus = focus ? 1 : 0;
+    const uint16_t textBytes = empty ? 0 : 5;
+    append(wordCount);
+    append(hasFocus);
+    append(textBytes);
+    append(paragraph);
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    ASSERT_GE(bytes.size(), expected.size());
+    EXPECT_TRUE(std::equal(expected.begin(), expected.end(), bytes.begin()));
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    const auto restored = TextBlock::deserialize(file);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_EQ(restored->wordCount(), wordCount);
+    if (!empty) {
+      EXPECT_TRUE(restored->wordStartsParagraph(1));
+      EXPECT_EQ(restored->focusBoundary(0), focus ? 1 : 0);
+      if (focus) EXPECT_EQ(restored->focusSplitX(0), 3);
+    }
+    if (focus) {
+      file.close();
+      {
+        std::fstream encoded(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(encoded);
+        encoded.seekp(sizeof(uint16_t));
+        encoded.put(2);  // Existing caches treat any nonzero focus flag as true.
+      }
+      HalFile legacy;
+      ASSERT_TRUE(legacy.open(path.c_str(), "rb"));
+      const auto legacyRestored = TextBlock::deserialize(legacy);
+      ASSERT_NE(legacyRestored, nullptr);
+      EXPECT_EQ(legacyRestored->focusBoundary(0), 1);
+    }
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(TextBlockHeaderCache, RejectsEveryShortHeaderReadAndWrite) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-short-header-cache.bin";
+  TextBlock block({}, {}, {}, {}, {});
+  constexpr size_t headerBytes = 7;
+  for (size_t count = 0; count < headerBytes; ++count) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    file.limitWritesTo(count);
+    EXPECT_FALSE(block.serialize(file)) << count;
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(block.serialize(file));
+  }
+  for (size_t count = 0; count < headerBytes; ++count) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    file.limitReadsTo(count);
+    EXPECT_EQ(TextBlock::deserialize(file), nullptr) << count;
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(TextBlockRubyCache, BatchedEmptyLengthsKeepExistingBytesAndMixedRuby) {
   const auto path = std::filesystem::temp_directory_path() / "crosspoint-ruby-cache.bin";
   for (size_t count : {0u, 1u, 15u, 16u, 17u, 32u, 33u}) {
@@ -2151,7 +2237,7 @@ TEST(TextBlockRubyCache, BatchedEmptyLengthsKeepExistingBytesAndMixedRuby) {
         ASSERT_TRUE(file.open(path.c_str(), "wb"));
         HalFileTest::writeCalls = 0;
         ASSERT_TRUE(block.serialize(file));
-        if (which == -1) EXPECT_EQ(HalFileTest::writeCalls, 5u + (count ? 1u : 0u) + (count + 15) / 16);
+        if (which == -1) EXPECT_EQ(HalFileTest::writeCalls, 2u + (count ? 1u : 0u) + (count + 15) / 16);
       }
       std::ifstream input(path, std::ios::binary);
       const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -2171,7 +2257,7 @@ TEST(TextBlockRubyCache, BatchedEmptyLengthsKeepExistingBytesAndMixedRuby) {
       const auto restored = TextBlock::deserialize(file);
       ASSERT_NE(restored, nullptr) << "count=" << count << " position=" << which;
       if (which == -1) {
-        EXPECT_EQ(HalFileTest::readCalls, 5u + (count ? 1u : 0u) + (count + 15) / 16);
+        EXPECT_EQ(HalFileTest::readCalls, 2u + (count ? 1u : 0u) + (count + 15) / 16);
         EXPECT_TRUE(restored->getRubyTexts().empty());
       } else {
         EXPECT_EQ(restored->getRubyTexts(), ruby);
