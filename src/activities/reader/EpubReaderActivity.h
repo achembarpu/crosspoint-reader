@@ -142,11 +142,6 @@ class EpubReaderActivity final : public ReaderActivity {
   int lastSavedSpineIndex = -1;
   int lastSavedPage = -1;
   int lastSavedPageCount = -1;
-  // The last save was the end-of-book position.
-  bool lastSavedAtEnd = false;
-  // Chapter title shown in the status bar, cached per spine item.
-  mutable int statusTitleSpine = -1;
-  mutable std::string statusTitle;
   std::optional<uint32_t> lastSavedVisibleTextOffset;
 
   static constexpr int BUILD_PAGES_PER_CHUNK = 8;
@@ -242,7 +237,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft);
   bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
-  void renderStatusBar() const;
+  void renderStatusBar(std::optional<std::string>* chapterTitle = nullptr) const;
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;
   // The orientation the current layout was built for. The control center's
