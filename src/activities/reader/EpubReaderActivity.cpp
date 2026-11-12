@@ -2088,13 +2088,14 @@ void EpubReaderActivity::renderBook() {
     markPageRendered();
   }
 
-  const int estimatedTotalPages = section->estimatedTotalPages();
+  const int estimatedPageCount = section->estimatedTotalPages();
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||
-      estimatedTotalPages != lastSavedPageCount) {
-    if (saveProgress(currentSpineIndex, section->currentPage, estimatedTotalPages)) {
+      estimatedPageCount != lastSavedPageCount || currentPageVisibleOffset != lastSavedVisibleTextOffset) {
+    if (saveProgress(currentSpineIndex, section->currentPage, estimatedPageCount)) {
       lastSavedSpineIndex = currentSpineIndex;
       lastSavedPage = section->currentPage;
-      lastSavedPageCount = estimatedTotalPages;
+      lastSavedPageCount = estimatedPageCount;
+      lastSavedVisibleTextOffset = currentPageVisibleOffset;
     }
   }
 
@@ -2197,7 +2198,11 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
                  ? currentPageVisibleOffset
                  : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
   }
-  return EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
+  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
+  // A failed replacement may have removed the old file. Retry even if the
+  // reader returns to the last position that was successfully saved.
+  if (!saved) lastSavedSpineIndex = -1;
+  return saved;
 }
 
 void EpubReaderActivity::rememberCurrentContentOffset() {
