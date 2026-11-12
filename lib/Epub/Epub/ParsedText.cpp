@@ -9,6 +9,7 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -1180,6 +1181,17 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
   // 'ans[i]' stores the index 'j' of the *last word* in the optimal line starting at 'i'
   std::vector<size_t> ans(totalWordCount);
 
+  // Adjacent candidate lines repeatedly measure the same boundary. Retain
+  // only the nearest boundaries so a long line cannot evict the next row's
+  // useful entries. Indices beyond the compact tag range use the normal path.
+  constexpr size_t GAP_CACHE_SIZE = 4;
+  constexpr uint16_t NO_GAP = UINT16_MAX;
+  std::array<uint16_t, GAP_CACHE_SIZE> gapIndex;
+  std::array<int, GAP_CACHE_SIZE> gapValue;
+  gapIndex.fill(NO_GAP);
+  // Dynamic fonts may retry a failed glyph or kerning lookup during layout.
+  const bool cacheStableGaps = !renderer.isSdCardFont(fontId) && !renderer.getTtfFonts().count(fontId);
+
   // Base Case
   dp[totalWordCount - 1] = 0;
   ans[totalWordCount - 1] = totalWordCount - 1;
@@ -1194,16 +1206,31 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
     for (size_t j = i; j < totalWordCount; ++j) {
       // Add space before word j, unless it's the first word on the line or a continuation
       int gap = 0;
-      if (j > static_cast<size_t>(i) && continuesVec[j]) {
-        // Attached and breakable-attached boundaries both use kerning when kept on one line.
-        gap = renderer.getKerning(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
-                                  getWordStyleAt(j - 1), blockStyle.characterSpacing);
-      } else if (j > static_cast<size_t>(i) && noSpaceBeforeVec[j]) {
-        gap = blockStyle.characterSpacing;
-      } else if (j > static_cast<size_t>(i)) {
-        gap = scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
-                                                  getWordStyleAt(j - 1)),
-                         wordSpacingPercent);
+      if (j > static_cast<size_t>(i)) {
+        if (!continuesVec[j] && noSpaceBeforeVec[j]) {
+          // CJK boundaries need only constant tracking; don't cache them.
+          gap = blockStyle.characterSpacing;
+        } else {
+          const bool cacheable = cacheStableGaps && j - static_cast<size_t>(i) <= GAP_CACHE_SIZE && j < NO_GAP;
+          const size_t slot = j % GAP_CACHE_SIZE;
+          if (cacheable && gapIndex[slot] == j) {
+            gap = gapValue[slot];
+          } else {
+            if (continuesVec[j]) {
+              // Attached and breakable-attached boundaries both use kerning.
+              gap = renderer.getKerning(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
+                                        getWordStyleAt(j - 1), blockStyle.characterSpacing);
+            } else {
+              gap = scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
+                                                        getWordStyleAt(j - 1)),
+                               wordSpacingPercent);
+            }
+            if (cacheable) {
+              gapIndex[slot] = static_cast<uint16_t>(j);
+              gapValue[slot] = gap;
+            }
+          }
+        }
       }
 
       // Calculate extraStartOffset for the first word on the line (i) (protect left margin)
