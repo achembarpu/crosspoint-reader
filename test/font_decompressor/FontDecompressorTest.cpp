@@ -135,4 +135,78 @@ TEST_F(FontDecompressorTest, FallsBackForGroupThatCouldNotBePrewarmed) {
   EXPECT_EQ(decompressor.getStats().cacheMisses, 2u);
 }
 
+TEST_F(FontDecompressorTest, SortedInputFallsBackForDecreasingAndAliasedGlyphIndices) {
+  Fixture fixture(false);
+  const EpdUnicodeInterval intervals[] = {{'A', 'C', 0}, {'D', 'F', 1}};
+  fixture.font.intervals = intervals;
+  fixture.font.intervalCount = 2;
+  fixture.font.ligaturePairCount = 0;
+  FontDecompressor decompressor;
+  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "AABCDEFF"), 0);
+  EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 4u * 8u);
+  for (size_t i = 0; i < 4; ++i) fixture.expectGlyph(decompressor, i);
+  EXPECT_EQ(decompressor.getStats().cacheHits, 4u);
+}
+
+TEST_F(FontDecompressorTest, EmptyAndSingleGlyphInputRemainValid) {
+  Fixture fixture(false);
+  FontDecompressor decompressor;
+  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, ""), 0);
+  EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 0u);
+  ASSERT_EQ(decompressor.prewarmCache(&fixture.font, "AAAA"), 0);
+  EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 8u);
+  fixture.expectGlyph(decompressor, 0);
+}
+
+TEST_F(FontDecompressorTest, SortedAndReverseInputPreserveCapAdmissionAndBitmaps) {
+  constexpr size_t count = FontDecompressor::MAX_PAGE_GLYPHS + 2;
+  std::vector<EpdGlyph> glyphs(count);
+  std::vector<uint8_t> raw(count);
+  for (size_t i = 0; i < count; ++i) {
+    glyphs[i].width = 4;
+    glyphs[i].height = 1;
+    glyphs[i].dataLength = 1;
+    raw[i] = static_cast<uint8_t>(i);
+  }
+  const auto compressed = deflateRaw(raw);
+  const EpdFontGroup group{0, static_cast<uint32_t>(compressed.size()), static_cast<uint32_t>(raw.size()),
+                           static_cast<uint16_t>(count), 0};
+  const EpdUnicodeInterval interval{0x400, 0x400 + count - 1, 0};
+  EpdFontData font{};
+  font.bitmap = compressed.data();
+  font.glyph = glyphs.data();
+  font.intervals = &interval;
+  font.intervalCount = 1;
+  font.is2Bit = true;
+  font.groups = &group;
+  font.groupCount = 1;
+  const auto appendCodepoint = [](std::string& out, uint32_t cp) {
+    out.push_back(static_cast<char>(0xc0 | (cp >> 6)));
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+  };
+  for (bool reverse : {false, true}) {
+    std::string text;
+    for (size_t i = 0; i < count; ++i) appendCodepoint(text, 0x400 + (reverse ? count - 1 - i : i));
+    FontDecompressor decompressor;
+    ASSERT_EQ(decompressor.prewarmCache(&font, text.c_str()), 0);
+    EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, FontDecompressor::MAX_PAGE_GLYPHS * 8u);
+    const size_t excluded = reverse ? 0 : count - 2;
+    const uint8_t* scratch = decompressor.getBitmap(&font, &glyphs[excluded], excluded);
+    ASSERT_NE(scratch, nullptr);
+    EXPECT_EQ(*scratch, raw[excluded]);
+    const uint8_t* second = decompressor.getBitmap(&font, &glyphs[excluded + 1], excluded + 1);
+    ASSERT_EQ(second, scratch);  // Both excluded glyphs use the same hot-group scratch buffer.
+    EXPECT_EQ(*second, raw[excluded + 1]);
+    EXPECT_EQ(decompressor.getStats().cacheMisses, 1u);
+    for (size_t i = 0; i < count; ++i) {
+      const bool expectedCached = reverse ? i >= 2 : i < count - 2;
+      if (!expectedCached) continue;
+      const uint8_t* bitmap = decompressor.getBitmap(&font, &glyphs[i], i);
+      ASSERT_NE(bitmap, nullptr);
+      EXPECT_NE(bitmap, scratch);
+      EXPECT_EQ(*bitmap, raw[i]);
+    }
+  }
+}
+
 }  // namespace
