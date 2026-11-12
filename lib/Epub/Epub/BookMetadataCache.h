@@ -122,6 +122,11 @@ class BookMetadataCache {
 
   // Reading phase (read mode)
   LoadResult load();
+  bool closeReadFile() {
+    const bool closed = !bookFile || bookFile.close();
+    if (closed) loaded = false;
+    return closed;
+  }
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
   // Read only the fields needed by reader status, without allocating hrefs.

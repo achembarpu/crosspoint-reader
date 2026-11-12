@@ -10,6 +10,11 @@ void clearBookCache(const std::string& path);
 // image (/sleep.bmp, or a file in /sleep or /.sleep), removes the converted
 // copies in /.crosspoint so the next sleep converts it again.
 void sleepImageChanged(const char* path);
+// Clear generated data in a known per-book cache directory while preserving
+// progress, temporary progress, link state, and unknown files. Active section
+// work and cache file handles must be stopped before calling; failure may leave only
+// some derived data removed, but does not remove user state.
+bool clearBookDerivedCache(const std::string& cacheRoot);
 
 // Only for an already-gated book replacement. The caller must exclude readers
 // and keep a durable recovery record until replacement completes.
