@@ -56,6 +56,12 @@ class BufferedFileWriter {
     return okFlag;
   }
 
+  // Stop a failed build without flushing its incomplete buffered data.
+  void discard() {
+    fill = 0;
+    okFlag = false;
+  }
+
  private:
   void flushBuffer() {
     if (fill == 0) return;

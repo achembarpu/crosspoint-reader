@@ -2,12 +2,21 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 
 namespace HalFileTest {
 inline bool failNextWrite = false;
 inline bool failNextClose = false;
 inline bool failNextSeek = false;
+inline bool failNextRead = false;
+inline int readsBeforeFailure = -1;
+inline int readsBeforeError = -1;
+inline int sizesBeforeZero = -1;
+inline bool failNextOpen = false;
+inline int opensBeforeFailure = -1;
+inline bool failAbsenceChecks = false;
+inline bool failNextReplaceAfterRemove = false;
 inline size_t readCalls = 0;
 inline size_t readBytes = 0;
 inline size_t writeCalls = 0;
@@ -37,13 +46,24 @@ class HalFile {
     if (result >= 0) --readBytesLeft_;
     return result;
   }
-  size_t read(void* buffer, size_t count) {
+  int read(void* buffer, size_t count) {
     ++HalFileTest::readCalls;
+    if (HalFileTest::readsBeforeError == 0) {
+      HalFileTest::readsBeforeError = -1;
+      return -1;
+    }
+    if (HalFileTest::readsBeforeError > 0) --HalFileTest::readsBeforeError;
+    if (HalFileTest::failNextRead || HalFileTest::readsBeforeFailure == 0) {
+      HalFileTest::failNextRead = false;
+      HalFileTest::readsBeforeFailure = -1;
+      return 0;
+    }
+    if (HalFileTest::readsBeforeFailure > 0) --HalFileTest::readsBeforeFailure;
     const size_t allowed = count < readBytesLeft_ ? count : readBytesLeft_;
     const size_t result = file_ ? std::fread(buffer, 1, allowed, file_) : 0;
     HalFileTest::readBytes += result;
     readBytesLeft_ -= result;
-    return result;
+    return static_cast<int>(result);
   }
   size_t write(const void* buffer, size_t count) {
     ++HalFileTest::writeCalls;
@@ -85,6 +105,11 @@ class HalFile {
   size_t position() const { return file_ ? static_cast<size_t>(std::ftell(file_)) : 0; }
   size_t size() const {
     if (!file_) return 0;
+    if (HalFileTest::sizesBeforeZero == 0) {
+      HalFileTest::sizesBeforeZero = -1;
+      return 0;
+    }
+    if (HalFileTest::sizesBeforeZero > 0) --HalFileTest::sizesBeforeZero;
     const long offset = std::ftell(file_);
     std::fseek(file_, 0, SEEK_END);
     const long end = std::ftell(file_);
@@ -118,7 +143,21 @@ class HalStorage {
   HalFile open(const char* path, int) { return HalFile(resolvePath(path).c_str()); }
   bool openFileForRead(const char*, const std::string& path, HalFile& file) {
     readOpens++;
+    if (HalFileTest::failNextOpen || HalFileTest::opensBeforeFailure == 0) {
+      HalFileTest::failNextOpen = false;
+      HalFileTest::opensBeforeFailure = -1;
+      return false;
+    }
+    if (HalFileTest::opensBeforeFailure > 0) --HalFileTest::opensBeforeFailure;
     return file.open(resolvePath(path).c_str(), "rb");
+  }
+  bool isPathDefinitelyAbsent(const std::string& path) {
+    if (HalFileTest::failAbsenceChecks) return false;
+    std::error_code error;
+    const std::filesystem::path p(path);
+    if (!std::filesystem::is_directory(p.parent_path(), error) || error) return false;
+    const bool exists = std::filesystem::exists(p, error);
+    return !error && !exists;
   }
   bool openFileForWrite(const char*, const std::string& path, HalFile& file) { return file.open(path.c_str(), "wb"); }
   bool exists(const char* path) const {
@@ -128,7 +167,20 @@ class HalStorage {
     return true;
   }
   bool remove(const std::string& path) { return std::remove(resolvePath(path).c_str()) == 0; }
+  bool removeDir(const char* path) {
+    std::error_code error;
+    std::filesystem::remove_all(path, error);
+    return !error;
+  }
   bool rename(const char* from, const char* to) { return std::rename(from, to) == 0; }
+  bool replaceFile(const char* from, const char* to) {
+    if (HalFileTest::failNextReplaceAfterRemove) {
+      HalFileTest::failNextReplaceAfterRemove = false;
+      std::remove(to);
+      return false;
+    }
+    return std::rename(from, to) == 0;
+  }
 };
 
 #define Storage HalStorage::getInstance()
