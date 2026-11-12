@@ -41,6 +41,9 @@ static void flip_runs(bidi_char* from, uchar* levels, int tlevel, int count) {
  * ═══════════════════════════════════════════════════════════════════════ */
 
 uchar bidi_class(ucschar ch) {
+  /* ASCII letters are the first strong character in most English words. */
+  if ((ch | 0x20u) - 'a' < 26u) return L;
+
   static const struct {
     ucschar first, last;
     uchar type;
