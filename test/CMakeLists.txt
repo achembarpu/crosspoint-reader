@@ -107,6 +107,7 @@ add_subdirectory(bmp_stream_writer)
 
 add_subdirectory(clipping_store)
 add_subdirectory(reader_session)
+add_subdirectory(progress_file)
 add_subdirectory(wifi_connection)
 add_subdirectory(plugin_catalog_paging)
 add_subdirectory(plugin_event_budget)
