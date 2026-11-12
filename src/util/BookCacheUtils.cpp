@@ -58,6 +58,10 @@ struct GeneratedDirectory {
   bool sections;
 };
 
+struct DerivedRoot {
+  const std::string& path;
+};
+
 bool removeGeneratedChild(const char* name, bool isDir, void* context) {
   auto& directory = *static_cast<GeneratedDirectory*>(context);
   if (isDir) return true;  // Preserve unknown user directories.
@@ -73,7 +77,7 @@ bool removeGeneratedChild(const char* name, bool isDir, void* context) {
 bool removeDerived(const char* name, bool isDir, void* context) {
   const auto kind = book_cache_derived::classify(name, isDir);
   if (kind == book_cache_derived::Kind::Keep) return true;
-  const std::string path = *static_cast<const std::string*>(context) + "/" + name;
+  const std::string path = static_cast<DerivedRoot*>(context)->path + "/" + name;
   if (kind == book_cache_derived::Kind::File) return Storage.remove(path.c_str());
   GeneratedDirectory directory{path, !strcasecmp(name, "sections")};
   return Storage.visitDirectoryChecked(path.c_str(), removeGeneratedChild, &directory);
@@ -86,9 +90,28 @@ bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
   if (!strncasecmp(name, "xtc_", 4) || !strncasecmp(name, "txt_", 4)) suffix = name + 4;
   if (!suffix || !book_cache_derived::digits(suffix) || *suffix != '\0') return true;
   std::string root = std::string("/.crosspoint/") + name;
-  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &root);
+  DerivedRoot context{root};
+  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &context);
 }
 }  // namespace
+
+bool clearBookDerivedCache(const std::string& root) {
+  constexpr char cachePrefix[] = "/.crosspoint/";
+  if (root.compare(0, sizeof(cachePrefix) - 1, cachePrefix) != 0) return false;
+  const char* name = root.c_str() + sizeof(cachePrefix) - 1;
+  const char* suffix = nullptr;
+  if (!strncmp(name, "epub_", 5)) suffix = name + 5;
+  if (!strncmp(name, "xtc_", 4) || !strncmp(name, "txt_", 4)) suffix = name + 4;
+  if (!suffix || !book_cache_derived::digits(suffix) || *suffix != '\0') return false;
+
+  HalStorage::ExclusiveStorage lock;
+  CacheSearch search{name};
+  if (!Storage.visitDirectoryChecked("/.crosspoint", findCacheRoot, &search)) return false;
+  if (!search.found) return true;
+  if (!search.directory) return false;
+  DerivedRoot context{root};
+  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &context);
+}
 
 bool invalidateBookDerivedCache(const std::string& path) {
   std::string root;
@@ -104,13 +127,7 @@ bool invalidateBookDerivedCache(const std::string& path) {
     return true;
   }
 
-  const auto slash = root.find_last_of('/');
-  if (slash == std::string::npos) return false;
-  CacheSearch search{root.c_str() + slash + 1};
-  if (!Storage.visitDirectoryChecked("/.crosspoint", findCacheRoot, &search)) return false;
-  if (!search.found) return true;
-  if (!search.directory) return false;
-  return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &root);
+  return clearBookDerivedCache(root);
 }
 
 bool invalidateAllBookDerivedCaches() {

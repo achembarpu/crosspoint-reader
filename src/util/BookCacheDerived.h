@@ -17,6 +17,7 @@ inline bool digits(const char*& p) {
 }
 inline Kind classify(const char* name, bool isDirectory) {
   static const char* const files[] = {"book.bin",
+                                      "book.bin.tmp",
                                       "spine.bin.tmp",
                                       "toc.bin.tmp",
                                       ".items.bin",

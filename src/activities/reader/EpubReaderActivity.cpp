@@ -57,6 +57,7 @@
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
@@ -683,8 +684,12 @@ void EpubReaderActivity::openClippings() {
 void EpubReaderActivity::loop() {
   if (loadFailurePopup.isActive()) {
     loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
+    if (cacheClearExitPending && !loadFailurePopup.isActive()) onGoHome();
     return;
   }
+  // A screen transition may be delayed while Bluetooth releases its radio.
+  // Once cache clear has unloaded metadata, do not treat it as a live book.
+  if (cacheClearExitPending) return;
   if (!epub) {
     finish();
     return;
@@ -1291,19 +1296,62 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       return;
     }
     case EpubReaderMenuActivity::MenuAction::DELETE_CACHE: {
+      bool clearFailed = false;
       {
         RenderLock lock;
-        if (epub && section) {
-          uint16_t backupSpine = currentSpineIndex;
-          uint16_t backupPage = section->currentPage;
-          uint16_t backupPageCount = section->pageCount;
-          section.reset();
-          epub->clearCache();
-          epub->setupCacheDir();
-          if (!saveProgress(backupSpine, backupPage, backupPageCount)) {
-            LOG_ERR("ERS", "Failed to save progress before cache clear");
+        if (epub) {
+          const std::string cacheRoot = epub->getCachePath();
+          bool saved = false;
+          // The metadata lookup takes its own lock before accessing storage.
+          // Snapshot before taking the storage lock to keep that order.
+          auto exitInfo = makeUniqueNoThrow<ScreenshotInfo>(getScreenshotInfo());
+          if (!exitInfo) {
+            cacheClearExitPending = true;
+            clearFailed = true;
+          } else {
+            {
+              HalStorage::ExclusiveStorage storageLock;
+              const int page = section ? section->currentPage : nextPageNumber;
+              uint8_t data[10];
+              size_t size = 0;
+              if (!pageReadFailed && page >= 0 && currentPageVisibleOffset.has_value() &&
+                  currentSpineIndex == lastSavedSpineIndex && page == lastSavedPage &&
+                  currentPageVisibleOffset == lastSavedVisibleTextOffset &&
+                  ProgressFile::read(cacheRoot, data, size) == ProgressFile::ReadResult::Loaded &&
+                  size == sizeof(data)) {
+                const auto u16 = [&data](size_t i) { return data[i] | (data[i + 1] << 8); };
+                const uint32_t offset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
+                                        (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+                saved = u16(0) == lastSavedSpineIndex && u16(2) == lastSavedPage && u16(4) == lastSavedPageCount &&
+                        offset == *lastSavedVisibleTextOffset;
+              }
+              if (saved) {
+                cacheClearExitPending = true;
+                cacheClearExitInfo = std::move(exitInfo);
+                if (section) {
+                  nextPageNumber = section->currentPage;
+                  cachedChapterTotalPageCount = section->estimatedTotalPages();
+                }
+                section.reset();
+                ImageBlock::setExtractor(nullptr, nullptr);
+                clearFailed = !epub->closeMetadataFile() || !clearBookDerivedCache(cacheRoot);
+              }
+            }
+            if (!saved) {
+              LOG_ERR("ERS", "Cannot clear cache: saved progress could not be preserved");
+              pendingSyncSaveError = true;
+              requestUpdate();
+              return;
+            }
           }
         }
+      }
+      if (clearFailed) {
+        LOG_ERR("ERS", "Failed to clear generated book cache");
+        const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+        loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLEAR_CACHE_FAILED), options, 1, 0, [](int) {});
+        requestUpdate();
+        return;
       }
       onGoHome();
       return;
@@ -1613,6 +1661,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     loadFailurePopup.processRender(renderer, mappedInput);
     return;
   }
+  if (cacheClearExitPending) return;
   ReaderActivity::render(std::move(lock));
 }
 
@@ -1821,10 +1870,21 @@ void EpubReaderActivity::renderBook() {
             showBuildError();
             return;
           }
+          // Consecutive image-only pages can share a text offset. If the last
+          // page built has the saved offset, build far enough to check the
+          // saved page number before resolving that tie.
+          const auto needSavedPageForOffset = [&]() {
+            if (explicitOffsetJump || !offsetJump || section->pageCount == 0 ||
+                static_cast<int>(section->pageCount) > target)
+              return false;
+            const auto lastOffset = section->getVisibleTextOffsetForPage(section->pageCount - 1);
+            return lastOffset && *lastOffset == *offsetJump;
+          };
           while (!section->isBuildComplete() &&
-                 (anchorJump               ? !section->findAnchor(pendingAnchor)
-                  : offsetJump.has_value() ? !section->buildReachedVisibleTextOffset(*offsetJump)
-                                           : static_cast<int>(section->pageCount) <= target)) {
+                 (anchorJump ? !section->findAnchor(pendingAnchor)
+                  : offsetJump.has_value()
+                      ? !section->buildReachedVisibleTextOffset(*offsetJump) || needSavedPageForOffset()
+                      : static_cast<int>(section->pageCount) <= target)) {
             if (buildPopupPending && millis() - buildStartMs >= BUILD_POPUP_DEADLINE_MS) {
               showBuildPopup(renderer, pagesUntilFullRefresh);
             }
@@ -1852,7 +1912,13 @@ void EpubReaderActivity::renderBook() {
     }
 
     if (offsetJump.has_value()) {
-      if (const auto offsetPage = section->getPageForVisibleTextOffset(*offsetJump)) {
+      const auto savedPageOffset =
+          !explicitOffsetJump && section->currentPage >= 0 && section->currentPage < section->pageCount
+              ? section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage))
+              : std::nullopt;
+      if (savedPageOffset && *savedPageOffset == *offsetJump) {
+        clearDeferredReposition();
+      } else if (const auto offsetPage = section->getPageForVisibleTextOffset(*offsetJump)) {
         section->currentPage = *offsetPage;
         clearDeferredReposition();
       }
@@ -3495,6 +3561,7 @@ void EpubReaderActivity::updateBookmarkFlag() {
 ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
   ScreenshotInfo info;
   info.readerType = ScreenshotInfo::ReaderType::Epub;
+  if (cacheClearExitInfo) return *cacheClearExitInfo;
   if (epub) {
     snprintf(info.title, sizeof(info.title), "%s", epub->getTitle().c_str());
     info.spineIndex = currentSpineIndex;
