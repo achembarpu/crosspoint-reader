@@ -2364,16 +2364,14 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       if (grayPlanes) grayPlaneCapacity = planeBytes;
     }
 #endif
-    const int stripRows =
-#ifdef BOARD_HAS_PSRAM
-        grayPlanes ? gh :
-#endif
-                   STRIP_ROWS;
-
     auto renderPlaneToBuffer = [&](const bool lsbPlane, uint8_t* buf) {
       renderer.setRenderMode(lsbPlane ? GfxRenderer::GRAYSCALE_LSB : GfxRenderer::GRAYSCALE_MSB);
-      for (int y = 0; y < gh; y += stripRows) {
-        const int rows = (gh - y < stripRows) ? (gh - y) : stripRows;
+      // Render an already allocated whole plane at once. Image pixel writers
+      // use 16-bit offsets, so retain bands for planes larger than 64 KiB.
+      const int rowsPerRender =
+          planeBytes <= static_cast<size_t>(std::numeric_limits<uint16_t>::max()) + 1 ? gh : STRIP_ROWS;
+      for (int y = 0; y < gh; y += rowsPerRender) {
+        const int rows = std::min(gh - y, rowsPerRender);
         renderer.beginStripTarget(buf + static_cast<size_t>(y) * gwBytes, y, rows);
         renderer.clearScreen(absoluteImageGrayscale ? 0xFF : 0x00);
         renderGrayscalePass();
