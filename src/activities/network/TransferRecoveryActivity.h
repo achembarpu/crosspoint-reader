@@ -9,6 +9,7 @@ class TransferRecoveryActivity final : public Activity {
   Action action = Action::None;
   bool resetFailed = false;
   bool resetting = false;
+  const bool lcpRecovery;
   OptionPopup popup;
   std::string destination;
   std::string recoveryDirectory;
@@ -22,8 +23,8 @@ class TransferRecoveryActivity final : public Activity {
   void resetRecovery();
 
  public:
-  TransferRecoveryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("TransferRecovery", renderer, mappedInput) {}
+  TransferRecoveryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool lcpRecovery = false)
+      : Activity("TransferRecovery", renderer, mappedInput), lcpRecovery(lcpRecovery) {}
 
   void onEnter() override;
   void loop() override;

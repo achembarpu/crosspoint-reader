@@ -23,18 +23,19 @@
 #include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BundleStaging.h"
 #include "network/HttpDownloader.h"
+#include "util/TaskWatchdog.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 HttpDownloader::DownloadError downloadFontManifest(const char* path) {
-  const uint32_t started = millis();
   auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
   // The first DNS, TCP or TLS attempt can fail just after joining Wi-Fi.
   // Retry only a failure with no HTTP response, not server or storage errors.
   if (result == HttpDownloader::HTTP_ERROR && HttpDownloader::lastStatus() == 0 &&
-      static_cast<uint32_t>(millis() - started) <= 2000 && WiFi.status() == WL_CONNECTED) {
+      HttpDownloader::lastTransportMillis() <= 2000 && WiFi.status() == WL_CONNECTED) {
     delay(500);
     if (WiFi.status() == WL_CONNECTED && ESP.getFreeHeap() >= HttpDownloader::MIN_TLS_FREE_HEAP &&
         ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC) {
@@ -58,11 +59,35 @@ void FontDownloadActivity::activateIndex(const int index) {
       return;
     case FAMILY_LIST:
       nav.selected = index;
-      // Activation starts a download or opens the delete prompt; a lingering
+      // Activation starts a download or opens a menu; a lingering
       // flash would gray an unrelated row.
       app.clearTapFlash();
       activateSelected();  // ends with requestUpdateAndWait itself
       return;
+    case FAMILY_ACTIONS: {
+      app.clearTapFlash();
+      const int familyIndex = pendingActionFamilyIndex_;
+      switch (static_cast<FamilyAction>(index)) {
+        case FamilyAction::Reinstall:
+          if (familyIndex < 0 || familyIndex >= static_cast<int>(families_.size())) {
+            returnToFamilyList();
+            return;
+          }
+          currentFileIndex_ = 0;
+          currentFileTotal_ = families_[familyIndex].fileCount;
+          downloadFamily(families_[familyIndex]);
+          requestUpdateAndWait();
+          return;
+        case FamilyAction::Delete:
+          returnToFamilyList();
+          promptDeleteSelectedFamily();
+          return;
+        case FamilyAction::Cancel:
+          returnToFamilyList();
+          return;
+      }
+      return;
+    }
     case WIFI_SELECTION:
     case LOADING_MANIFEST:
     case DOWNLOADING:
@@ -72,9 +97,17 @@ void FontDownloadActivity::activateIndex(const int index) {
   }
 }
 
-fui::ListNav& FontDownloadActivity::activeNav() { return state_ == GROUP_LIST ? groupNav_ : nav; }
+fui::ListNav& FontDownloadActivity::activeNav() {
+  if (state_ == GROUP_LIST) return groupNav_;
+  if (state_ == FAMILY_ACTIONS) return familyActionNav_;
+  return nav;
+}
 
 void FontDownloadActivity::onBackButton() {
+  if (state_ == FAMILY_ACTIONS) {
+    returnToFamilyList();
+    return;
+  }
   if (state_ != FAMILY_LIST || !hasGroupScreen()) {
     finish();
     return;
@@ -192,10 +225,6 @@ bool FontDownloadActivity::fetchAndParseManifest() {
   clearManifest();
   fontInstaller_.refreshRegistry();
 
-  // Download manifest to a temp file on SD card to avoid holding both
-  // TLS buffers and the full JSON string in RAM simultaneously.
-  static constexpr const char* MANIFEST_TMP = "/fonts_manifest.tmp";
-
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
       ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
     LOG_ERR("FONT", "Low heap for manifest (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
@@ -203,34 +232,38 @@ bool FontDownloadActivity::fetchAndParseManifest() {
     return false;
   }
 
+  // The parser needs an SD-backed copy across several passes. A private
+  // directory reserves its destination without touching a user's files.
+  BundleStaging manifestStage;
+  if (!manifestStage.begin()) {
+    LOG_ERR("FONT", "Failed to reserve manifest staging directory");
+    errorMessage_ = tr(STR_FONT_LIST_READ_ERROR);
+    return false;
+  }
+  const std::string manifestPath = manifestStage.next();
+
   // No downgradeRedirectsToHttp here, unlike the font transfers below: this
   // response carries the crc32 values that are the only integrity anchor for
   // those plain-HTTP downloads.
-  auto result = downloadFontManifest(MANIFEST_TMP);
+  auto result = downloadFontManifest(manifestPath.c_str());
   if (result != HttpDownloader::OK) {
     LOG_ERR("FONT", "Failed to fetch manifest from %s", FONT_MANIFEST_URL);
     errorMessage_ = "Failed to fetch font list";
-    Storage.remove(MANIFEST_TMP);
     return false;
   }
 
   // HTTP client is now closed — TLS buffers freed. Parse JSON from file.
   HalFile manifestFile;
-  if (!Storage.openFileForRead("FONT", MANIFEST_TMP, manifestFile)) {
+  if (!Storage.openFileForRead("FONT", manifestPath.c_str(), manifestFile)) {
     LOG_ERR("FONT", "Failed to open temp manifest");
-    Storage.remove(MANIFEST_TMP);
     errorMessage_ = tr(STR_FONT_LIST_READ_ERROR);
     return false;
   }
 
   struct ManifestCleanup {
     HalFile& file;
-    const char* path;
-    ~ManifestCleanup() {
-      file.close();
-      Storage.remove(path);
-    }
-  } cleanup{manifestFile, MANIFEST_TMP};
+    ~ManifestCleanup() { file.close(); }
+  } cleanup{manifestFile};
 
   JsonDocument doc;
   DeserializationError err;
@@ -524,6 +557,8 @@ int FontDownloadActivity::listCount() const {
       return groupListItemCount();
     case FAMILY_LIST:
       return listItemCount();
+    case FAMILY_ACTIONS:
+      return 3;
     case WIFI_SELECTION:
     case LOADING_MANIFEST:
     case DOWNLOADING:
@@ -601,11 +636,17 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
   constexpr size_t BUF_SIZE = 128;
   uint8_t buf[BUF_SIZE];
   uint32_t crc = 0;
-  while (f.available()) {
-    const int n = f.read(buf, BUF_SIZE);
-    if (n <= 0) break;
+  uint64_t remaining = f.fileSize64();
+  TaskWatchdogYield watchdog;
+  while (remaining) {
+    watchdog.tick();
+    const size_t count = static_cast<size_t>(std::min<uint64_t>(remaining, BUF_SIZE));
+    const int n = f.read(buf, count);
+    if (n <= 0 || static_cast<size_t>(n) > count) return false;
     crc = esp_rom_crc32_le(crc, buf, static_cast<uint32_t>(n));
+    remaining -= static_cast<size_t>(n);
   }
+  if (!f.close()) return false;
   outCrc = crc;
   return true;
 }
@@ -664,6 +705,11 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
 
     downloadUrl_.assign(baseUrl_).append(str(file.name));
 
+    struct FontValidation {
+      FontDownloadActivity* activity;
+      const ManifestFile* file;
+    } validation{this, &file};
+
     auto result = HttpDownloader::downloadToFile(
         downloadUrl_, destPath,
         [this](size_t downloaded, size_t total) {
@@ -686,12 +732,21 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
         // HTTP: the CRC check below (manifest fetched over TLS) covers
         // integrity, and skipping the second TLS session keeps the C3 heap out
         // of MEMORY_E territory.
-        &cancelRequested_, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true);
+        &cancelRequested_, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true, /*requireEpub=*/false,
+        [](const char* path, void* context) {
+          auto& v = *static_cast<FontValidation*>(context);
+          HalFile check;
+          if (!Storage.openFileForRead("FONT", path, check)) return false;
+          const bool validSize = check.fileSize64() == v.file->size;
+          if (!check.close() || !validSize) return false;
+          uint32_t crc = 0;
+          return v.activity->computeFileCrc32(path, crc) && crc == v.file->crc32 &&
+                 v.activity->fontInstaller_.validateCpfontFile(path);
+        },
+        &validation);
 
     if (result == HttpDownloader::ABORTED) {
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+      fontInstaller_.refreshRegistry();
       if (goHomeRequested_) {
         onGoHome();
         return;
@@ -706,48 +761,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
 
     if (result != HttpDownloader::OK) {
       LOG_ERR("FONT", "Download failed: %s (%d)", str(file.name), result);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+      fontInstaller_.refreshRegistry();
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Download failed: ") + str(file.name);
       return;
     }
 
-    uint32_t actualCrc = 0;
-    if (!computeFileCrc32(destPath, actualCrc)) {
-      LOG_ERR("FONT", "Failed to open file for CRC check: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Failed to compute checksum: ") + str(file.name);
-      return;
-    }
-    if (actualCrc != file.crc32) {
-      LOG_ERR("FONT", "CRC32 mismatch for %s: got %08x expected %08x", str(file.name), actualCrc, file.crc32);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Checksum mismatch: ") + str(file.name);
-      return;
-    }
-    LOG_DBG("FONT", "Downloaded %s (size=%u crc32=%08x)", str(file.name), file.size, actualCrc);
-
-    if (!fontInstaller_.validateCpfontFile(destPath)) {
-      LOG_ERR("FONT", "Invalid .cpfont: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Invalid font file: ") + str(file.name);
-      return;
-    }
+    LOG_DBG("FONT", "Downloaded %s (size=%u crc32=%08x)", str(file.name), file.size, file.crc32);
     currentFileIndex_++;
   }
 
@@ -804,11 +825,34 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
   requestUpdate();
 }
 
-bool FontDownloadActivity::isSelectedFamilyDeletable() const {
+bool FontDownloadActivity::isSelectedFamilyInstalled() const {
   if (isDownloadAllRow(nav.selected) || isUpdateAllRow(nav.selected)) return false;
   if (nav.selected < specialRowCount() || nav.selected >= listItemCount()) return false;
   const auto& family = families_[familyIndexFromList(nav.selected)];
-  return family.installed && !family.hasUpdate;
+  return family.installed;
+}
+
+void FontDownloadActivity::promptInstalledFamilyActions(int familyIndex) {
+  closeRouting();
+  {
+    RenderLock lock(*this);
+    pendingActionFamilyIndex_ = familyIndex;
+    familyActionNav_.reset();
+    state_ = FAMILY_ACTIONS;
+    rowsDirty_ = true;
+  }
+  requestUpdate();
+}
+
+void FontDownloadActivity::returnToFamilyList() {
+  closeRouting();
+  {
+    RenderLock lock(*this);
+    state_ = FAMILY_LIST;
+    pendingActionFamilyIndex_ = -1;
+    rowsDirty_ = true;
+  }
+  requestUpdate();
 }
 
 void FontDownloadActivity::activateSelected() {
@@ -833,12 +877,12 @@ void FontDownloadActivity::activateSelected() {
     const int familyIndex = familyIndexFromList(nav.selected);
     if (familyIndex < 0 || familyIndex >= static_cast<int>(families_.size())) return;
     auto& family = families_[familyIndex];
-    if (!family.installed || family.hasUpdate) {
+    if (!family.installed) {
       currentFileIndex_ = 0;
       currentFileTotal_ = family.fileCount;
       downloadFamily(family);
     } else {
-      promptDeleteSelectedFamily();
+      promptInstalledFamilyActions(familyIndex);
       return;
     }
   }
@@ -880,6 +924,9 @@ void FontDownloadActivity::rebuildRowItems() {
     case FAMILY_LIST:
       rebuildFamilyRowItems();
       return;
+    case FAMILY_ACTIONS:
+      rebuildFamilyActionRows();
+      return;
     case WIFI_SELECTION:
     case LOADING_MANIFEST:
     case DOWNLOADING:
@@ -888,6 +935,18 @@ void FontDownloadActivity::rebuildRowItems() {
       rowLabels_.clear();
       rowItems_.clear();
       return;
+  }
+}
+
+void FontDownloadActivity::rebuildFamilyActionRows() {
+  rowItems_.clear();
+  const auto& family = families_[pendingActionFamilyIndex_];
+  const char* labels[] = {family.hasUpdate ? tr(STR_UPDATE) : tr(STR_REINSTALL), tr(STR_DELETE), tr(STR_CANCEL)};
+  for (int i = 0; i < 3; ++i) {
+    fui::ListItem item;
+    item.label = labels[i];
+    item.actionValue = static_cast<int16_t>(i);
+    rowItems_.push_back(item);
   }
 }
 
@@ -936,7 +995,7 @@ void FontDownloadActivity::rebuildFamilyRowItems() {
 // --- Input handling ---
 
 bool FontDownloadActivity::handleCustomInput() {
-  if (state_ == GROUP_LIST || state_ == FAMILY_LIST) {
+  if (state_ == GROUP_LIST || state_ == FAMILY_LIST || state_ == FAMILY_ACTIONS) {
     // The base list protocol (Back/Confirm, touch routing, swipe scroll,
     // button navigation) handles both list states.
     return false;
@@ -1009,24 +1068,31 @@ void FontDownloadActivity::drawChrome() {
   const auto pageWidth = renderer.getScreenWidth();
 
   const char* headerSubtitle = nullptr;
+  if (state_ == FAMILY_ACTIONS && pendingActionFamilyIndex_ >= 0 &&
+      pendingActionFamilyIndex_ < static_cast<int>(families_.size())) {
+    headerSubtitle = str(families_[pendingActionFamilyIndex_].name);
+  }
   if (state_ == FAMILY_LIST && hasGroupScreen()) {
     const int scriptGroupIndex = groupNav_.selected - 1;
     headerSubtitle = scriptGroupIndex >= 0 && scriptGroupIndex < static_cast<int>(scriptGroupLabels_.size())
                          ? str(scriptGroupLabels_[scriptGroupIndex])
                          : tr(STR_ALL_FONTS);
   }
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_FONT_BROWSER),
-                 headerSubtitle);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
+                 state_ == FAMILY_ACTIONS ? tr(STR_MANAGE_FONTS) : tr(STR_FONT_BROWSER), headerSubtitle);
 }
 
 void FontDownloadActivity::drawFooter() {
   if (state_ == GROUP_LIST) {
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  } else if (state_ == FAMILY_ACTIONS) {
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state_ == FAMILY_LIST) {
     const bool hasVisibleFamilies = !filteredIndices_.empty();
     const char* confirmLabel = !hasVisibleFamilies            ? ""
-                               : isSelectedFamilyDeletable()  ? tr(STR_DELETE)
+                               : isSelectedFamilyInstalled()  ? tr(STR_SELECT)
                                : isUpdateAllRow(nav.selected) ? tr(STR_UPDATE)
                                                               : tr(STR_DOWNLOAD);
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, hasVisibleFamilies ? tr(STR_DIR_UP) : "",
@@ -1036,7 +1102,7 @@ void FontDownloadActivity::drawFooter() {
 }
 
 void FontDownloadActivity::render(RenderLock&& lock) {
-  if (state_ == GROUP_LIST || state_ == FAMILY_LIST) {
+  if (state_ == GROUP_LIST || state_ == FAMILY_LIST || state_ == FAMILY_ACTIONS) {
     UiListActivity::render(std::move(lock));
     return;
   }
