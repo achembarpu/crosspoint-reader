@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FontCacheManager.h>
 #include <FreeInkUIIcon.h>
+#include <FsHelpers.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -13,6 +14,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/icons/search32.h"
+#include "util/BookStateGuard.h"
 
 void CatalogActivity::onEnter() {
   UiListActivity::onEnter();
@@ -174,7 +176,8 @@ void CatalogActivity::onDownloadProgress(const size_t downloaded, const size_t t
 HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& url, const std::string& dest,
                                                             const std::string& user, const std::string& password,
                                                             const std::vector<HttpDownloader::Header>& headers,
-                                                            const std::string* postBody, const char* postContentType) {
+                                                            const std::string* postBody, const char* postContentType,
+                                                            bool requireEpub, bool requireAbsent) {
   downloadProgress = downloadTotal = 0;
   lastDownloadStatus = 0;
   lastRenderedPercent = -1;
@@ -189,14 +192,17 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
     LOG_ERR("CAT", "Low heap for download (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     return HttpDownloader::HTTP_ERROR;
   }
+  const bool book = FsHelpers::hasReflowableBookExtension(dest) || FsHelpers::hasXtcExtension(dest);
   if (postBody) {
     return HttpDownloader::postToFile(
         url, *postBody, postContentType ? postContentType : "application/octet-stream", dest,
-        [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload);
+        [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
+        requireEpub, requireAbsent || book, book ? bookStateDefinitelyAbsent : nullptr);
   }
   const auto result = HttpDownloader::downloadToFile(
       url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
-      user, password, headers);
+      user, password, headers, false, requireEpub, nullptr, nullptr, requireAbsent || book,
+      book ? bookStateDefinitelyAbsent : nullptr);
   // lastStatus() is only fresh when this request reached the server.
   if (result == HttpDownloader::HTTP_ERROR || result == HttpDownloader::UNAUTHORIZED) {
     lastDownloadStatus = HttpDownloader::lastStatus();
@@ -209,6 +215,8 @@ void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result,
     onGoHome();
   } else if (result == HttpDownloader::OK || result == HttpDownloader::ABORTED) {
     downloadFinished(result == HttpDownloader::ABORTED);
+  } else if (result == HttpDownloader::DESTINATION_EXISTS) {
+    fail(StrId::STR_DOWNLOAD_BOOK_EXISTS);
   } else {
     LOG_ERR("CAT", "Download failed: %d %s", static_cast<int>(result), detail.c_str());
     fail(StrId::STR_DOWNLOAD_FAILED, detail);

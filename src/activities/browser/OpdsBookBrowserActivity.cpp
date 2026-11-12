@@ -1,6 +1,7 @@
 #include "OpdsBookBrowserActivity.h"
 
 #include <Arduino.h>
+#include <Epub.h>
 #include <FontCacheManager.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
@@ -14,6 +15,7 @@
 #include <OpdsPublicationDoc.h>
 #include <OpdsSearchTemplate.h>
 #include <ResumableFetch.h>
+#include <SecureHttpClient.h>
 #include <StreamingJsonParser.h>
 #include <Util.h>
 #include <WolfsslCrypto.h>
@@ -21,8 +23,8 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <limits>
 
-#include "BookKey.h"
 #include "CrossPointSettings.h"
 #include "LcpPassphraseStore.h"
 #include "MappedInputManager.h"
@@ -31,12 +33,16 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/opdsIcons.h"
-#include "fontIds.h"
+#include "network/EpubSignature.h"
 #include "network/HttpDownloader.h"
 #include "network/LcpDevice.h"
+#include "network/LcpInstallJournal.h"
+#include "network/WifiPowerSaveGuard.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookStateGuard.h"
 #include "util/OpdsFeedError.h"
 #include "util/OpdsFilename.h"
+#include "util/TaskWatchdog.h"
 #include "util/UrlUtils.h"
 
 namespace fui = freeink::ui;
@@ -47,6 +53,15 @@ constexpr char OPDS_STAGING_DIR[] = "/.crosspoint/tmp";
 constexpr char OPDS_STAGING_FILE[] = "/.crosspoint/tmp/opds-download.epub";
 
 constexpr unsigned long GO_HOME_MS = 1000;
+void clearSecret(void* data, size_t size) {
+  volatile uint8_t* bytes = static_cast<volatile uint8_t*>(data);
+  while (size--) *bytes++ = 0;
+}
+
+bool lcpDestinationAvailable(const std::string& path) {
+  HalStorage::ExclusiveStorage storage;
+  return bookStateDefinitelyAbsent(path);
+}
 // ACTION_PAGE values: which pagination link a tab follows.
 constexpr int16_t PAGE_FIRST = 0;
 constexpr int16_t PAGE_PREV = 1;
@@ -114,10 +129,7 @@ void OpdsBookBrowserActivity::onEnter() {
 void OpdsBookBrowserActivity::onExit() {
   releaseEntries();
   navigationHistory.clear();
-  if (!detailCoverPath.empty()) {
-    if (Storage.exists(detailCoverPath.c_str())) Storage.remove(detailCoverPath.c_str());
-    detailCoverPath.clear();
-  }
+  detailCover.reset();
   CatalogActivity::onExit();
 }
 
@@ -562,11 +574,9 @@ bool OpdsBookBrowserActivity::verifyAndRegisterEpub(const std::string& filename)
   }
   if (!(magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)) {
     LOG_ERR("OPDS", "Downloaded file is not an EPUB (magic %02x%02x%02x%02x)", magic[0], magic[1], magic[2], magic[3]);
-    Storage.remove(filename.c_str());
     fail(StrId::STR_OPDS_NOT_A_BOOK);
     return false;
   }
-  clearBookCache(filename);
   library::markLibraryIndexDirty();
   return true;
 }
@@ -618,7 +628,7 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
       const freeink::opds::HttpAuth dlAuth = opdsClient.downloadAuth(downloadUrl);
       std::vector<HttpDownloader::Header> headers = dlAuth.headers;
       if (!dlAuth.bearer.empty()) headers.push_back({"Authorization", "Bearer " + dlAuth.bearer});
-      result = downloadFile(downloadUrl, downloadPath, dlAuth.username, dlAuth.password, headers);
+      result = downloadFile(downloadUrl, downloadPath, dlAuth.username, dlAuth.password, headers, nullptr, nullptr, true);
     }
     if (attempt != 0 || result != HttpDownloader::UNAUTHORIZED || HttpDownloader::lastStatus() != 401 ||
         HttpDownloader::lastAnswerRedirected() ||
@@ -644,10 +654,15 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
     if (!authenticated) break;
   }
 
+  if (result == HttpDownloader::INVALID_CONTENT) {
+    fail(StrId::STR_OPDS_NOT_A_BOOK);
+    return;
+  }
   if (result == HttpDownloader::OK && serverFilename) {
     const std::string name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl);
     if (!name.empty()) filename.replace(filename.rfind('/') + 1, std::string::npos, name);
-    if (!Storage.replaceFile(downloadPath.c_str(), filename.c_str())) {
+    HalStorage::ExclusiveStorage storage;
+    if (!bookStateDefinitelyAbsent(filename) || !Storage.rename(downloadPath.c_str(), filename.c_str())) {
       LOG_ERR("OPDS", "Failed to move download to %s", filename.c_str());
       Storage.remove(downloadPath.c_str());
       result = HttpDownloader::FILE_ERROR;
@@ -657,12 +672,8 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   finishDownload(result);
 }
 
-// LCP acquisition: the href is a small license document (.lcpl), not the
-// book. Fetch it with the catalog's credentials, have the fulfillment
-// service embed it into the encrypted EPUB, then ask for the passphrase and
-// store the unwrapped content key as the book's device-wrapped .key sidecar.
-// From there the standard protected-read path opens it; the reader itself
-// carries no LCP knowledge.
+// LCP acquisition: fetch the license, unlock it, then fulfill the book and
+// store its device-wrapped key. Existing books and key sidecars are preserved.
 void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   beginDownload(book.title);
 
@@ -709,29 +720,120 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   const std::string filename = downloadDestination(book);
   LOG_DBG("OPDS", "LCP fulfill: %s -> %s", licenseUrl.c_str(), filename.c_str());
 
-  // Reclaim the catalog while TLS owns its record buffers, as for a plain
-  // download; downloadFile() gates the heap and pumps cancel input.
+  if (!lcpDestinationAvailable(filename)) {
+    fail(StrId::STR_LCP_DESTINATION_EXISTS);
+    return;
+  }
+  pendingLcpTitle = book.title;
   {
     RenderLock lock;
     releaseEntries();
   }
-  const auto result = downloadFile(freeink::content::LCP_FULFILL_URL, filename, "", "", {}, &licenseText,
-                                   "application/vnd.readium.lcp.license.v1.0+json");
-  if (result != HttpDownloader::OK) {
-    finishDownload(result);
-    return;
-  }
-  if (!verifyAndRegisterEpub(filename)) return;
-
   pendingLcpLicense = std::move(license);
   pendingLcpLicenseText = std::move(licenseText);
   pendingLcpPath = filename;
   startLcpUnlock();
 }
 
+HttpDownloader::DownloadError OpdsBookBrowserActivity::stageLcpBook(const std::string& path) {
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
+      ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC)
+    return HttpDownloader::HTTP_ERROR;
+  HalFile file = Storage.open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL);
+  if (!file) return HttpDownloader::FILE_ERROR;
+  EpubSignature signature;
+  size_t downloaded = 0;
+  bool writeFailed = false;
+  TaskWatchdogYield watchdog;
+  HttpDownloader::DownloadError result = HttpDownloader::OK;
+  {
+    WifiPowerSaveGuard psGuard;
+    freeink::SecureHttpClient http;
+    if (!http.begin(freeink::content::LCP_FULFILL_URL)) {
+      result = HttpDownloader::HTTP_ERROR;
+    } else {
+      http.setTimeout(60000);
+      http.setInsecure();
+      http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+      http.addHeader("Content-Type", "application/vnd.readium.lcp.license.v1.0+json");
+      const int status = http.sendRequest(
+          "POST", reinterpret_cast<const uint8_t*>(pendingLcpLicenseText.data()), pendingLcpLicenseText.size(),
+          [&](const uint8_t* bytes, size_t count) {
+            watchdog.tick();
+            if (http.getStatus() < 200 || http.getStatus() >= 300) return true;
+            if (count > std::numeric_limits<size_t>::max() - downloaded || file.write(bytes, count) != count) {
+              writeFailed = true;
+              return false;
+            }
+            signature.add(bytes, count);
+            downloaded += count;
+            onDownloadProgress(downloaded, http.hasContentLength() ? http.getContentLength() : 0);
+            return true;
+          },
+          [this, &watchdog] {
+            watchdog.tick();
+            return cancelDownload;
+          });
+      if (http.aborted())
+        result = HttpDownloader::ABORTED;
+      else if (writeFailed)
+        result = HttpDownloader::FILE_ERROR;
+      else if (status < 200 || status >= 300 || downloaded == 0 || !http.responseComplete() ||
+               (http.hasContentLength() && downloaded != http.getContentLength()))
+        result = HttpDownloader::HTTP_ERROR;
+      else if (!signature.valid())
+        result = HttpDownloader::INVALID_CONTENT;
+    }
+  }
+  const bool correctSize = file.fileSize64() == downloaded;
+  if (!file.close() || !correctSize) return HttpDownloader::FILE_ERROR;
+  if (result != HttpDownloader::OK) return result;
+  auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+  Epub::SyncMetadata metadata;
+  return epub && epub->loadSyncMetadata(metadata) ? HttpDownloader::OK : HttpDownloader::INVALID_CONTENT;
+}
+
+bool OpdsBookBrowserActivity::fulfillLcpBook(const uint8_t* contentKey, size_t keySize, int64_t expiresAt) {
+  if (!lcpDestinationAvailable(pendingLcpPath)) {
+    fail(StrId::STR_LCP_DESTINATION_EXISTS);
+    return false;
+  }
+  beginDownload(pendingLcpTitle);
+  requestUpdateAndWait();
+  LcpInstallJournal journal;
+  if (!journal.begin(pendingLcpPath)) {
+    journal.abort();
+    fail(StrId::STR_LCP_DESTINATION_EXISTS);
+    return false;
+  }
+  const auto result = stageLcpBook(journal.stagedBook());
+  if (result == HttpDownloader::INVALID_CONTENT) {
+    journal.abort();
+    fail(StrId::STR_OPDS_NOT_A_BOOK);
+    return false;
+  }
+  if (result != HttpDownloader::OK) {
+    journal.abort();
+    finishDownload(result);
+    return false;
+  }
+  if (!journal.stageKey(contentKey, keySize, expiresAt)) {
+    journal.abort();
+    fail(StrId::STR_DOWNLOAD_FAILED);
+    return false;
+  }
+  if (!journal.commit()) {
+    journal.abort();
+    fail(StrId::STR_DOWNLOAD_FAILED);
+    return false;
+  }
+  return verifyAndRegisterEpub(pendingLcpPath);
+}
+
 // One /unlock round trip with an already-derived user-key hash. Terminal
 // failures (unsupported profile, network, key store) call fail() themselves.
-OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(const std::string& userKeyHex) {
+OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(const char* userKeyHex) {
   statusMessage = tr(STR_LOADING);
   requestUpdate(true);
 
@@ -745,39 +847,45 @@ OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(con
   // Up to two attempts: a 401 means the registry no longer knows this device
   // (revoked or reset), so re-enroll fresh once and retry.
   for (int attempt = 0; attempt < 2; ++attempt) {
-    std::string request;
-    request.reserve(pendingLcpLicenseText.size() + 160);
-    request += "{\"device_id\":\"";
-    request += deviceId;
-    request += "\",\"user_key\":\"";
-    request += userKeyHex;
-    request += "\",\"license\":";
-    request += pendingLcpLicenseText;  // verbatim: it parsed as JSON at download time
-    request += '}';
-
-    std::string response;
-    int status = 0;
-    const bool ok = HttpDownloader::postForm(freeink::content::LCP_UNLOCK_URL, request, response, &status);
-    if (status == 401 && attempt == 0) {
-      lcpdevice::forget();
-      if (!lcpdevice::ensureEnrolled(deviceId, notEnrollable)) break;
-      continue;
-    }
-    if (status == 403) return LcpUnlock::WrongPassphrase;
-    if (status == 422) {
-      fail(StrId::STR_LCP_UNSUPPORTED);
-      return LcpUnlock::Failed;
-    }
-    LcpWrappedKey wrapped;
     int64_t expiresAt = 0;
     uint8_t contentKey[32];
-    if (!ok || !parseUnlockResponse(response, &wrapped, &expiresAt) ||
-        !lcpdevice::unwrapContentKey(wrapped.epk, wrapped.iv, wrapped.ct, wrapped.tag, contentKey)) {
-      LOG_ERR("OPDS", "LCP unlock failed (status %d)", status);
-      break;
+    {
+      std::string request;
+      request.reserve(pendingLcpLicenseText.size() + 160);
+      request += "{\"device_id\":\"";
+      request += deviceId;
+      request += "\",\"user_key\":\"";
+      request += userKeyHex;
+      request += "\",\"license\":";
+      request += pendingLcpLicenseText;  // verbatim: it parsed as JSON at download time
+      request += '}';
+
+      std::string response;
+      int status = 0;
+      const bool ok = HttpDownloader::postForm(freeink::content::LCP_UNLOCK_URL, request, response, &status);
+      clearSecret(request.data(), request.size());
+      std::string().swap(request);
+      if (status == 401 && attempt == 0) {
+        lcpdevice::forget();
+        if (!lcpdevice::ensureEnrolled(deviceId, notEnrollable)) break;
+        continue;
+      }
+      if (status == 403) return LcpUnlock::WrongPassphrase;
+      if (status == 422) {
+        fail(StrId::STR_LCP_UNSUPPORTED);
+        return LcpUnlock::Failed;
+      }
+      LcpWrappedKey wrapped;
+      if (!ok || !parseUnlockResponse(response, &wrapped, &expiresAt) ||
+          !lcpdevice::unwrapContentKey(wrapped.epk, wrapped.iv, wrapped.ct, wrapped.tag, contentKey)) {
+        clearSecret(contentKey, sizeof(contentKey));
+        LOG_ERR("OPDS", "LCP unlock failed (status %d)", status);
+        break;
+      }
     }
-    if (!bookkey::write(pendingLcpPath, contentKey, sizeof(contentKey), expiresAt)) break;
-    return LcpUnlock::Ok;
+    const bool installed = fulfillLcpBook(contentKey, sizeof(contentKey), expiresAt);
+    clearSecret(contentKey, sizeof(contentKey));
+    return installed ? LcpUnlock::Ok : LcpUnlock::Failed;
   }
   fail(StrId::STR_DOWNLOAD_FAILED);
   return LcpUnlock::Failed;
@@ -787,9 +895,11 @@ OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(con
 // prompt entirely; only a stale one (403) falls through to the keyboard.
 void OpdsBookBrowserActivity::startLcpUnlock() {
   if (!pendingLcpLicense.provider.empty()) {
-    const std::string saved = LCP_PASSPHRASES.get(pendingLcpLicense.provider);
+    std::string saved = LCP_PASSPHRASES.get(pendingLcpLicense.provider);
     if (!saved.empty()) {
-      switch (requestLcpUnlock(saved)) {
+      const LcpUnlock unlock = requestLcpUnlock(saved.c_str());
+      clearSecret(saved.data(), saved.size());
+      switch (unlock) {
         case LcpUnlock::Ok:
           downloadFinished(false);
           return;
@@ -818,12 +928,11 @@ void OpdsBookBrowserActivity::promptLcpPassphrase(const bool retry) {
   }
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     if (result.isCancelled) {
-      // Keep the book: without its key the reader shows the DRM message, and
-      // re-downloading the title re-offers the passphrase prompt.
+      // No book has been published yet; the download can be retried.
       downloadFinished(false);
       return;
     }
-    const std::string pass = std::get<KeyboardResult>(result.data).text;
+    std::string pass = std::get<KeyboardResult>(result.data).text;
     // The device only hashes the passphrase; profile key derivation (and the
     // production profile's confidential transform, once certified) lives in
     // the LCP service. The hash travels over TLS to our own endpoint — the
@@ -831,15 +940,18 @@ void OpdsBookBrowserActivity::promptLcpPassphrase(const bool retry) {
     freeink::content::WolfsslCrypto crypto;
     uint8_t userKey[32];
     freeink::content::lcpUserKey(crypto, pass.data(), pass.size(), userKey);
+    clearSecret(pass.data(), pass.size());
     char userKeyHex[65];
     for (int i = 0; i < 32; i++) snprintf(userKeyHex + i * 2, 3, "%02x", userKey[i]);
+    clearSecret(userKey, sizeof(userKey));
 
-    switch (requestLcpUnlock(userKeyHex)) {
+    const LcpUnlock unlock = requestLcpUnlock(userKeyHex);
+    if (unlock == LcpUnlock::Ok && !pendingLcpLicense.provider.empty()) {
+      LCP_PASSPHRASES.put(pendingLcpLicense.provider, userKeyHex);
+    }
+    clearSecret(userKeyHex, sizeof(userKeyHex));
+    switch (unlock) {
       case LcpUnlock::Ok:
-        // Remember the working hash per provider so the next borrow from
-        // this library skips the prompt. Best-effort: on failure the reader
-        // just types it again next time.
-        if (!pendingLcpLicense.provider.empty()) LCP_PASSPHRASES.put(pendingLcpLicense.provider, userKeyHex);
         downloadFinished(false);
         return;
       case LcpUnlock::WrongPassphrase:
@@ -959,7 +1071,7 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
   spec.title = std::move(publication.title);
   spec.author = std::move(publication.author);
   spec.showCover = true;
-  spec.coverPath = detailCoverPath;
+  if (detailCover) spec.coverPath = detailCover->path();
   fillDetailInfo(publication, spec);
   spec.descriptionHeading = tr(STR_OPDS_ABOUT_BOOK);
   spec.description = std::move(publication.description);
@@ -973,10 +1085,7 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
     return;
   }
   startActivityForResult(std::move(details), [this](const ActivityResult& result) {
-    if (!detailCoverPath.empty()) {
-      if (Storage.exists(detailCoverPath.c_str())) Storage.remove(detailCoverPath.c_str());
-      detailCoverPath.clear();
-    }
+    detailCover.reset();
     if (result.isCancelled) {
       startBrowse();  // entries were released for heap; rebuild the catalog we came from
     } else {
@@ -989,10 +1098,7 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
 // A cover is optional chrome: any failure just leaves the placeholder, never
 // blocks the page.
 void OpdsBookBrowserActivity::loadDetailCover(const std::string& docUrl, const std::string& coverHref) {
-  if (!detailCoverPath.empty()) {
-    if (Storage.exists(detailCoverPath.c_str())) Storage.remove(detailCoverPath.c_str());
-    detailCoverPath.clear();
-  }
+  detailCover.reset();
   if (coverHref.empty()) return;
 
   const std::string url = UrlUtils::buildUrl(docUrl, coverHref);
@@ -1003,9 +1109,6 @@ void OpdsBookBrowserActivity::loadDetailCover(const std::string& docUrl, const s
   lower.reserve(url.size());
   for (const char c : url) lower += static_cast<char>((c >= 'A' && c <= 'Z') ? c + 32 : c);
   const bool isPng = lower.find(".png") != std::string::npos;
-  std::string tmp = "/.crosspoint/opds_cover";
-  tmp += isPng ? ".png" : ".jpg";
-
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP) {
     LOG_INF("OPDS", "Skipping cover: low heap");
     return;
@@ -1013,13 +1116,20 @@ void OpdsBookBrowserActivity::loadDetailCover(const std::string& docUrl, const s
   const freeink::opds::HttpAuth auth = opdsClient.downloadAuth(url);
   std::vector<HttpDownloader::Header> headers = auth.headers;
   if (!auth.bearer.empty()) headers.push_back({"Authorization", "Bearer " + auth.bearer});
-  const auto result = HttpDownloader::downloadToFile(url, tmp, nullptr, nullptr, auth.username, auth.password, headers);
-  if (result != HttpDownloader::OK) {
-    LOG_ERR("OPDS", "Cover download failed: %d", static_cast<int>(result));
-    if (Storage.exists(tmp.c_str())) Storage.remove(tmp.c_str());
+  detailCover = makeUniqueNoThrow<OpdsCoverStage>(isPng);
+  if (!detailCover || !detailCover->begin()) {
+    detailCover.reset();
+    LOG_ERR("OPDS", "Unable to reserve cover staging");
     return;
   }
-  detailCoverPath = std::move(tmp);
+  const auto result = HttpDownloader::downloadToFile(url, detailCover->path(), nullptr, nullptr, auth.username,
+                                                     auth.password, headers, false, false, nullptr, nullptr, true);
+  if (result != HttpDownloader::OK) {
+    LOG_ERR("OPDS", "Cover download failed: %d", static_cast<int>(result));
+    detailCover.reset();
+    return;
+  }
+  detailCover->markPublished();
 }
 
 // Formats the availability and metadata lines of the details page.

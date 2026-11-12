@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FreeInkUIIcon.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -32,8 +33,11 @@
 #include "activities/util/DetailsActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/UITheme.h"
+#include "network/BundleStaging.h"
 #include "network/HttpDownloader.h"
+#include "network/PluginBundleInstall.h"
 #include "network/ProtectedPaths.h"
+#include "network/SafeDownloadFile.h"
 #include "util/BookCacheUtils.h"
 #include "util/FirmwareIdentity.h"
 #include "util/PluginEvents.h"
@@ -61,7 +65,6 @@ constexpr size_t MAX_API_RESPONSE = 48 * 1024;
 // raw catalog JSON can run 60+ KB (BookFusion inlines heavy per-book
 // metadata), and buffering that in a std::string aborts on low heap. Keep the
 // response until leaving the catalog so downloads can release the parsed rows.
-constexpr char BROWSE_TMP_PATH[] = "/.pcat_tmp.json";
 constexpr size_t MAX_BROWSE_RESPONSE = 1024 * 1024;
 constexpr size_t MAX_BROWSE_LIST_INDEX_RESPONSE = 16 * 1024;
 // Bounds the list vector: a 16 KB index of tiny entries would otherwise reserve
@@ -230,9 +233,9 @@ std::string httpFailureDetail(const int status, const String& body) {
 // Streams the browse temp file through a catalog list parser (null on OOM).
 // False when the reader cannot start or the document is malformed.
 template <typename Parser>
-bool streamBrowseFile(Parser* parser) {
+bool streamBrowseFile(Parser* parser, const std::string& browsePath) {
   HalFile file;
-  if (!parser || !Storage.openFileForRead("PCAT", BROWSE_TMP_PATH, file)) {
+  if (!parser || !Storage.openFileForRead("PCAT", browsePath.c_str(), file)) {
     LOG_ERR("PCAT", "Catalog list reader unavailable");
     return false;
   }
@@ -507,7 +510,8 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
 }
 
 bool PluginCatalogActivity::saveToken(const std::string& value) {
-  return pluginhttp::saveTokenToFile(manifest.tokenFile, manifest.tokenPath, value);
+  return pluginhttp::saveTokenToFile(manifest.tokenFile, manifest.tokenPath, value,
+                                     manifestPath.substr(0, manifestPath.rfind('/')));
 }
 
 bool PluginCatalogActivity::loadToken() {
@@ -570,15 +574,21 @@ std::string PluginCatalogActivity::substituted(std::string tpl, const Item* item
 }
 
 std::string PluginCatalogActivity::downloadDir() const {
+  const std::string pluginDir = manifestPath.substr(0, manifestPath.rfind('/'));
+  const auto safeDirectory = [&pluginDir](const std::string& dir) {
+    return PluginLocations::isPluginRoot(dir) || protectedpaths::isPluginWritePath(dir + "/x", pluginDir);
+  };
   for (const auto& kv : config) {
     if (kv.first != "dest_dir" || kv.second.empty()) continue;
     std::string dir = kv.second.front() == '/' ? kv.second : "/" + kv.second;
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
     if (dir == "/") return "";  // SD root
-    if (protectedpaths::isPluginPath(dir)) return dir;
+    if (safeDirectory(dir)) return dir;
     LOG_ERR("PCAT", "config dest_dir rejected: %s", kv.second.c_str());
   }
-  return manifest.destDir;
+  if (manifest.destDir.empty() || safeDirectory(manifest.destDir)) return manifest.destDir;
+  LOG_ERR("PCAT", "manifest dest_dir rejected: %s", manifest.destDir.c_str());
+  return {};
 }
 
 PluginCatalogActivity::PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -597,7 +607,8 @@ void PluginCatalogActivity::onEnter() {
 }
 
 void PluginCatalogActivity::enterPluginPicker() {
-  Storage.remove(BROWSE_TMP_PATH);
+  browseStaging.reset();
+  browsePath.clear();
   // One scan feeds both the picker list and the event-subscription refresh.
   const std::vector<PluginLocations::Entry> entries = PluginLocations::scanPlugins();
   installedPlugins = discoverPlugins(entries);
@@ -778,7 +789,8 @@ bool PluginCatalogActivity::wantsListPicker() const {
 void PluginCatalogActivity::onExit() {
   items.clear();
   session.reset();  // drop browse TLS before Wi-Fi teardown
-  Storage.remove(BROWSE_TMP_PATH);
+  browseStaging.reset();
+  browsePath.clear();
   CatalogActivity::onExit();
 }
 
@@ -876,19 +888,29 @@ bool PluginCatalogActivity::fetchBrowseResponse() {
     }
     if (browseCurrentUrl.empty()) browseCurrentUrl = substituted(manifest.browseReq.url, nullptr);
   }
+  if (!browseStaging) {
+    HalStorage::ExclusiveStorage lock;
+    browseStaging = std::make_unique<BundleStaging>();
+    if (!browseStaging->begin()) {
+      browseStaging.reset();
+      fail(StrId::STR_FETCH_FEED_FAILED);
+      return false;
+    }
+    browsePath = browseStaging->next();
+  }
   const auto run = [&] {
     const pluginhttp::RequestSpec req = {
         substituted(manifest.isXmlList() ? browseCurrentUrl : activeBrowseUrl(), nullptr), manifest.browseReq.method,
         substituted(manifest.isXmlList() ? manifest.browseReq.body : activeBrowseBody(), nullptr),
         substitutedHeaders(manifest.browseReq.headers, nullptr)};
-    return pluginhttp::requestToFile(session.get(), req.url, req.method, req.body, req.headers, BROWSE_TMP_PATH,
+    return pluginhttp::requestToFile(session.get(), req.url, req.method, req.body, req.headers, browsePath.c_str(),
                                      MAX_BROWSE_RESPONSE);
   };
   int status = run();
   // Rebuild templates with the refreshed token; retry only once.
   if ((status == 401 || status == 403) && manifest.hasPasswordGrant() && refreshCredentialToken()) status = run();
   if (status >= 200 && status < 300) return true;  // includes WebDAV's 207 Multi-Status
-  Storage.remove(BROWSE_TMP_PATH);
+  Storage.remove(browsePath.c_str());
   if (status == 401 || status == 403) {
     state = State::NO_TOKEN;
     requestUpdate();
@@ -926,7 +948,7 @@ bool PluginCatalogActivity::parseXmlList() {
     urls.extensions = manifest.xmlExtensions;
     parser->setUrlOptions(std::move(urls));
   }
-  if (!streamBrowseFile(parser.get())) {
+  if (!streamBrowseFile(parser.get(), browsePath)) {
     fail(StrId::STR_PARSE_FEED_FAILED);
     return false;
   }
@@ -1009,7 +1031,7 @@ bool PluginCatalogActivity::parseUpdateFirstBrowseResponse(const size_t pageOffs
     auto parser = makeUniqueNoThrow<JsonListParser>(
         manifest.itemsPath, rankingFields, unused,
         [](void* context, JsonListParser::Row& row) { (*static_cast<decltype(count)*>(context))(row); }, &count);
-    if (!streamBrowseFile(parser.get())) {
+    if (!streamBrowseFile(parser.get(), browsePath)) {
       fail(StrId::STR_PARSE_FEED_FAILED);
       return false;
     }
@@ -1054,7 +1076,7 @@ bool PluginCatalogActivity::parseUpdateFirstBrowseResponse(const size_t pageOffs
     auto parser = makeUniqueNoThrow<JsonListParser>(
         manifest.itemsPath, rankingFields, unused,
         [](void* context, JsonListParser::Row& row) { (*static_cast<decltype(choose)*>(context))(row); }, &choose);
-    if (!streamBrowseFile(parser.get()) || inconsistentRanking || chosenCount != visibleCount ||
+    if (!streamBrowseFile(parser.get(), browsePath) || inconsistentRanking || chosenCount != visibleCount ||
         seenUpdates + seenOthers != eligibleCount) {
       fail(StrId::STR_PARSE_FEED_FAILED);
       return false;
@@ -1084,7 +1106,7 @@ bool PluginCatalogActivity::parseUpdateFirstBrowseResponse(const size_t pageOffs
     auto parser = makeUniqueNoThrow<JsonListParser>(
         manifest.itemsPath, itemFields, manifest.bundleFilesPath,
         [](void* context, JsonListParser::Row& row) { (*static_cast<decltype(append)*>(context))(row); }, &append);
-    if (!streamBrowseFile(parser.get()) || chosenIndex != chosenCount) {
+    if (!streamBrowseFile(parser.get(), browsePath) || chosenIndex != chosenCount) {
       fail(StrId::STR_PARSE_FEED_FAILED);
       return false;
     }
@@ -1136,7 +1158,7 @@ bool PluginCatalogActivity::parseBrowseResponse() {
         manifest.itemsPath, compatibilityFields, unused,
         [](void* context, JsonListParser::Row& row) { (*static_cast<decltype(selectCompatible)*>(context))(row); },
         &selectCompatible);
-    if (!streamBrowseFile(compatibilityParser.get())) {
+    if (!streamBrowseFile(compatibilityParser.get(), browsePath)) {
       fail(StrId::STR_PARSE_FEED_FAILED);
       return false;
     }
@@ -1176,7 +1198,7 @@ bool PluginCatalogActivity::parseBrowseResponse() {
   auto parser = makeUniqueNoThrow<JsonListParser>(
       manifest.itemsPath, fields, manifest.bundleFilesPath,
       [](void* context, JsonListParser::Row& row) { (*static_cast<decltype(append)*>(context))(row); }, &append);
-  if (!streamBrowseFile(parser.get())) {
+  if (!streamBrowseFile(parser.get(), browsePath)) {
     fail(StrId::STR_PARSE_FEED_FAILED);
     return false;
   }
@@ -1185,14 +1207,10 @@ bool PluginCatalogActivity::parseBrowseResponse() {
   return true;
 }
 
-// Badge each item by comparing its catalog version to the installed copy's
-// manifest (located by folder id across the plugin roots). Only a newer
-// catalog version is an update, so an older catalog never offers a downgrade.
-// Runs once per page.
+// Mark installed plugins across all roots. Bundle updates remain unavailable
+// until they can be recovered as a single transaction.
 void PluginCatalogActivity::computeInstallStatus() {
   if (!manifest.tracksInstalls()) return;
-  JsonDocument filter;
-  filter["version"] = true;
   for (auto& item : items) {
     item.status.clear();
     if (item.id.empty()) continue;
@@ -1205,13 +1223,8 @@ void PluginCatalogActivity::computeInstallStatus() {
       if (!item.version.empty()) item.status = "v" + item.version;
       continue;
     }
-    JsonDocument doc;
-    std::string installed;
-    if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
-      installed = doc["version"] | "";
-    }
-    item.status =
-        PluginLocations::isNewerVersion(item.version, installed) ? tr(STR_UPDATE_AVAILABLE) : tr(STR_INSTALLED);
+    // In-place bundle updates are unavailable until multi-file recovery exists.
+    item.status = tr(STR_INSTALLED);
   }
 }
 
@@ -1283,6 +1296,17 @@ void PluginCatalogActivity::pollAuth() {
 }
 
 void PluginCatalogActivity::downloadItem(const int itemIndex) {
+  if (manifest.isBundle() && !items[itemIndex].files.empty()) {
+    std::string root = downloadDir();
+    while (!root.empty() && root.back() == '/') root.pop_back();
+    const std::string subdir = substituted(manifest.bundleSubdir, &items[itemIndex]);
+    if (subdir.empty() || subdir == "." || subdir.find("..") != std::string::npos ||
+        subdir.find('/') != std::string::npos || subdir.find('\\') != std::string::npos ||
+        !PluginBundleInstall::destinationAvailable(root + "/" + subdir)) {
+      fail(StrId::STR_PLUGIN_INSTALL_CONFLICT);
+      return;
+    }
+  }
   // Own only the selected item's metadata while TLS needs the catalog's heap.
   Item item;
   {
@@ -1343,74 +1367,59 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBundle(const Item& 
   }
   std::string root = downloadDir();
   while (!root.empty() && root.back() == '/') root.pop_back();
-  std::string dir;
-  if (PluginLocations::shouldReuseInstalledBundleDir(root, subdir)) {
-    dir = PluginLocations::findPluginDir(subdir.c_str());
-  }
-  if (dir.empty()) {
-    dir = root;
-    dir += '/';
-    dir += subdir;
-  }
-  if (Storage.exists(dir.c_str())) {
-    HalFile target = Storage.open(dir.c_str());
-    if (!target || !target.isDirectory()) {
-      LOG_ERR("PCAT", "bundle target is not a directory: %s", dir.c_str());
-      return HttpDownloader::FILE_ERROR;
-    }
-  } else if (!Storage.mkdir(dir.c_str())) {
-    LOG_ERR("PCAT", "bundle mkdir failed: %s", dir.c_str());
+  // Updates and non-plugin destinations need a recoverable multi-file journal.
+  // Until one exists, only a new, direct plugin directory can be installed.
+  if (!PluginLocations::isPluginRoot(root) || subdir.find('/') != std::string::npos) {
+    LOG_ERR("PCAT", "bundle requires a new direct plugin directory");
     return HttpDownloader::FILE_ERROR;
   }
+  const std::string dir = root + "/" + subdir;
+  if (!protectedpaths::isPluginWritePath(dir + "/x", dir)) return HttpDownloader::FILE_ERROR;
   std::string base = item.base;
   if (!base.empty() && base.back() != '/') base += '/';
   const size_t total = item.files.size();
-  // Every file downloads to <dest>.new first and replaces <dest> only once the
-  // whole bundle has arrived, so a failed or cancelled update leaves the
-  // installed plugin/theme as it was (a half-installed folder would show up
-  // broken in the next discovery scan).
-  std::vector<std::string> staged;  // final destinations with a complete .new
+  // Download the whole bundle to private staging before publishing any file.
+  // A download failure leaves storage unchanged. During publication the new
+  // directory stays quarantined until every member is safely installed.
+  BundleStaging staging;
+  if (!staging.begin()) return HttpDownloader::FILE_ERROR;
+  std::vector<std::string> staged;  // final destinations with a complete staged file
   staged.reserve(total);
-  bool complete = false;
-  ScopedCleanup rollback{[&] {
-    if (complete) return;
-    for (const auto& path : staged) Storage.remove((path + ".new").c_str());
-    Storage.rmdir(dir.c_str());  // only succeeds when the folder is empty (a fresh install)
-  }};
   for (size_t i = 0; i < total; i++) {
     std::string rel = item.files[i];
     while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
     const std::string dest = dir + "/" + rel;
-    if (rel.empty() || !protectedpaths::isPluginPath(dest)) {
+    bool markerAlias = false;
+    if (rel.empty() || !protectedpaths::isPluginWritePath(dest, dir) || FsHelpers::hasEpubExtension(dest) ||
+        FsHelpers::hasXtcExtension(dest) ||
+        !Storage.compareFatPaths(dest, (dir + "/.installing").c_str(), markerAlias) || markerAlias) {
       // A manifest listing traversal or credential-store entries is hostile
       // or broken either way; abort rather than install a bundle with holes.
       LOG_ERR("PCAT", "unsafe bundle entry rejected: %s", item.files[i].c_str());
       return HttpDownloader::FILE_ERROR;
     }
-    // Create any intermediate folders for nested files ("assets/icon.bin").
-    const size_t slash = dest.find_last_of('/');
-    if (slash != std::string::npos) {
-      const std::string parent = dest.substr(0, slash);
-      if (!Storage.exists(parent.c_str())) Storage.mkdir(parent.c_str());
-    }
-    const auto result = downloadFile(pluginhttp::escapeUrl(base + rel), dest + ".new");
+    const auto result = downloadFile(pluginhttp::escapeUrl(base + rel), staging.next());
     if (result != HttpDownloader::OK) {
       noteFileFailure();
       return result;
     }
     staged.push_back(dest);
   }
-  // ponytail: a failed swap mid-loop leaves a mixed old/new bundle; a
-  // directory-level swap would close that, at the cost of copying the tree.
+  PluginBundleInstall install;
+  if (!install.begin(dir)) {
+    LOG_ERR("PCAT", "bundle destination already exists or cannot be reserved: %s", dir.c_str());
+    return HttpDownloader::FILE_ERROR;
+  }
   for (size_t i = 0; i < staged.size(); i++) {
-    if (!Storage.replaceFile((staged[i] + ".new").c_str(), staged[i].c_str())) {
-      LOG_ERR("PCAT", "bundle swap failed: %s", staged[i].c_str());
-      for (size_t j = i; j < staged.size(); j++) Storage.remove((staged[j] + ".new").c_str());
-      complete = true;  // already-swapped files stay; the rollback must not touch them
+    if (!install.publish(staging.path(i), staged[i])) {
+      LOG_ERR("PCAT", "bundle install failed; directory remains quarantined: %s", dir.c_str());
       return HttpDownloader::FILE_ERROR;
     }
   }
-  complete = true;
+  if (!install.finish()) {
+    LOG_ERR("PCAT", "bundle quarantine could not be cleared: %s", dir.c_str());
+    return HttpDownloader::FILE_ERROR;
+  }
   emitBookDownloaded(manifestPath, staged.empty() ? "" : staged.front(), item.title);
   // Bundles are how plugins install (plugin-store); pick up any new event
   // subscriptions without a restart. Cheap: a few small manifest reads.
@@ -1469,7 +1478,8 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
   if (haveFolder) dest += folder;
   dest += '/';
   dest += filename;
-  if (!protectedpaths::isPluginPath(dest)) {
+  const std::string pluginDir = manifestPath.substr(0, manifestPath.rfind('/'));
+  if (!protectedpaths::isPluginWritePath(dest, pluginDir)) {
     LOG_ERR("PCAT", "unsafe download dest rejected: %s", dest.c_str());
     return HttpDownloader::FILE_ERROR;
   }
@@ -1479,7 +1489,8 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
         sendDownloadHeaders ? substitutedHeaders(manifest.downloadReq.headers, &item)
                             : std::vector<HttpDownloader::Header>{};
     return downloadFile(pluginhttp::escapeUrl(fileUrl), dest, substituted(manifest.dlUser, &item),
-                        substituted(manifest.dlPass, &item), fileHeaders);
+                        substituted(manifest.dlPass, &item), fileHeaders, nullptr, nullptr,
+                        FsHelpers::hasEpubExtension(std::string_view(dest)), true);
   };
   session.reset();  // free browse TLS before the large file GET
   auto result = fetchFile();
@@ -1493,7 +1504,6 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
     noteFileFailure();
     return result;
   }
-  clearBookCache(dest);
   if (library::isLibraryBookFile(dest)) library::markLibraryIndexDirty();
 
   // Optional per-book sidecar (e.g. a service book id keyed by the file's
@@ -1506,16 +1516,22 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
     // can sit next to it ("{dest}.meta.json" - the book metadata convention);
     // {title} alone cannot express that, since the filename is sanitized.
     substituteAll(path, "{dest}", dest);
-    // Sidecar paths legitimately contain '/', but the substituted fields must
-    // not climb out of the tree or land on a credential store.
-    if (!protectedpaths::isPluginPath(path)) {
+    const bool ownFile = path.size() > pluginDir.size() && path.compare(0, pluginDir.size(), pluginDir) == 0 &&
+                         path[pluginDir.size()] == '/';
+    // The manifest cannot establish ownership of an existing file, including
+    // one inside its plugin directory. Leave any existing sidecar intact.
+    if (!protectedpaths::isPluginWritePath(path, pluginDir) || (!ownFile && path != dest + ".meta.json") ||
+        FsHelpers::hasReflowableBookExtension(path) || FsHelpers::hasXtcExtension(path)) {
       LOG_ERR("PCAT", "unsafe sidecar path rejected: %s", path.c_str());
     } else {
       std::string body = substituted(manifest.sidecarBody, &item);
       substituteAll(body, "{md5}", md5);
       substituteAll(body, "{dest}", dest);
-      if (!Storage.writeFile(path.c_str(), String(body.c_str())))
-        LOG_ERR("PCAT", "Sidecar write failed: %s", path.c_str());
+      SafeDownloadFile output;
+      if (!output.begin(path, true) ||
+          output.file().write(reinterpret_cast<const uint8_t*>(body.data()), body.size()) != body.size() ||
+          !output.finish())
+        LOG_ERR("PCAT", "Sidecar write failed or destination already exists: %s", path.c_str());
     }
   }
 
@@ -1761,7 +1777,7 @@ bool PluginCatalogActivity::loadItemDetails(const int itemIndex, ItemDetails& de
           (*static_cast<std::remove_reference_t<decltype(capture)>*>(context))(row);
         },
         &capture);
-    return streamBrowseFile(parser.get());
+    return streamBrowseFile(parser.get(), browsePath);
   };
 
   bool found = false;
@@ -1825,8 +1841,8 @@ void PluginCatalogActivity::showItemDetails(const int itemIndex) {
   if (!item.version.empty()) addFact(std::string(tr(STR_VERSION)) + " " + item.version);
   addFact(item.status);
 
-  const bool updateAvailable = item.status == tr(STR_UPDATE_AVAILABLE);
-  spec.actionLabel = updateAvailable ? tr(STR_UPDATE) : (manifest.tracksInstalls() ? tr(STR_INSTALL) : tr(STR_FETCH));
+  spec.actionLabel = item.status == tr(STR_INSTALLED) ? tr(STR_INSTALLED)
+                                                      : (manifest.tracksInstalls() ? tr(STR_INSTALL) : tr(STR_FETCH));
 
   auto detailsActivity = makeUniqueNoThrow<DetailsActivity>(renderer, mappedInput, std::move(spec));
   if (!detailsActivity) {

@@ -174,8 +174,9 @@ is a copy of the previous file; `NEW.PRT` is the incoming copy. A copy may be
 incomplete after an early failure, so verify the file before restoring it and
 keep the saved copies. Reset recovery only clears the recovery gate and removes
 rebuildable caches; it does not restore a book. Reading progress is retained.
-If power fails while a new file is being written, the incomplete destination
-may need manual inspection before recovery can continue.
+If the destination is incomplete, unreadable, or differs from both saved
+copies after an interrupted replacement, recovery leaves it untouched and
+requires manual inspection. This also applies to interrupted new files.
 
 ### `POST /mkdir`
 
@@ -546,7 +547,8 @@ Notes:
 - `COPY` uses the same replacement and recovery process. `MOVE` permits files
   without associated reading state; it rejects moves of books with cached
   state, bookmarks, clippings, protection sidecars, or a recent/continue-reading
-  reference until their state can be moved safely. An unreadable recent file,
+  reference until their state can be moved safely. Standalone `.key`, `.rights`,
+  `.key.tmp`, and `.rights.tmp` files cannot be moved through WebDAV. An unreadable recent file,
   or two empty files whose identities cannot be checked, can also prevent a
   move. Directory moves are not supported by this handler. If the new file
   is saved but removing the source fails, the server returns an error and keeps
@@ -670,9 +672,12 @@ The device wraps the key with AES-256-GCM under a key derived from its NVS
 secret and writes `<path>.key`; the header (including `expires`) is
 authenticated, so the file only opens on this reader and its loan date cannot
 be edited. The reader enforces `expires` when the book opens.
+The EPUB must already exist with exact path spelling. An existing key or
+unfinished key file is not overwritten.
 
 - **Success:** `200 {"ok":true}`.
-- **Errors:** `400 {"error":"bad path/key"}`; `500 {"error":"cannot store key"}`.
+- **Errors:** `400 {"error":"bad path/key"}`; `409 {"error":"book unavailable or key exists"}`;
+  `503 {"error":"transfer busy"}`; `500 {"error":"cannot store key"}`.
 
 ### `POST /api/fetch`
 
@@ -688,9 +693,18 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   browser connection drops on a very large answer, check whether `dest` was
   installed.
 
-- `dest` must be absolute with no `..`; missing parent folders are created.
-- The transfer is staged in `<dest>.part` and replaces `dest` only when the
-  whole body has arrived, so a failed update keeps the previous file.
+- `dest` must be an absolute, canonical path without short FAT aliases. Missing
+  parent folders are created. Hidden reader-state paths and book key/rights
+  files are forbidden; a plugin may write inside its own plugin directory.
+- Books can only be installed at a new destination whose saved state and
+  sidecars are definitely absent. A book, orphaned state, or uncertain SD read
+  blocks the request instead of replacing it.
+- Other existing files may be replaced only within the resolved plugin's own
+  directory, except `.meta.json` files. Outside it, the destination must be
+  absent, even for non-book assets such as images.
+- The transfer is staged privately and publishes to `dest` only when the whole
+  body has arrived. A failed update keeps the previous file and reading state.
+  The card needs room for the staged body and an independent backup.
 - Installing a book file (`.epub`, `.txt`, `.md`, `.xtc`) marks the Library
   index stale, so the book appears the next time the Library opens. Requests
   that end with `complete:false`, failed transfers, other file types, and
@@ -706,10 +720,17 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   installed.
 - **Segments:** `maxBytes` (at most 4MB) ends the request after that many
   bytes with `complete:false`; send the next request with `offset` set to the
-  returned `bytes` to continue the same `.part`. `api.fetchToSd()` does this
-  loop, keeping each browser request short.
-- A long transfer answers early with `200` chunked and sends whitespace every
-  5s to keep the browser connection open; the JSON result follows at the end.
+  returned `bytes` to continue the same private stage. `api.fetchToSd()` does
+  this loop, keeping each browser request short. Continue with the same URL
+  and headers. A strong ETag ties every segment to the same version; if the
+  server does not provide one, the device fetches the full body in one request
+  instead. A changed URL, headers, redirect target or validator is rejected
+  without publishing the staged download. Only one
+  staged transfer may be active; it is abandoned after two minutes without a
+  continuation, on server shutdown, or on restart.
+- A long transfer answers early with `200` chunked and periodically sends
+  whitespace during download and file reads and writes to keep the browser
+  connection open; the JSON result follows at the end.
 - **Result:** `{"status":200,"bytes":N,"complete":true,"total":N}` (`total`
   when the server reported a size). `status` is the upstream HTTP status, or
   -1 when no answer arrived. `error` is set to `transport failure`,
@@ -721,22 +742,26 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   `400 {"error":"method must be a string"}`;
   `400 {"error":"body must be a string"}`; `400 {"error":"body over 4KB"}`;
   `400 {"error":"offset and maxBytes need a GET without a body"}`;
+  `409 {"error":"destination or reading state exists"}`;
   `409 {"error":"offset mismatch","bytes":N}`
-  when `offset` does not match the `.part` size; `502 {"error":"sd write failed" |
-  "download truncated","bytes":N,"complete":false}`.
+  when `offset` does not match the staged size; `502 {"error":"sd write failed" |
+  "range unsupported" | "download truncated","bytes":N,"complete":false}`.
 
 ### `POST /api/plugin-fs?plugin=<name>&path=<abs path>`
 
 Writes one small file to SD. The content is sent as a multipart file part
 (`api.writeFile()` builds it), so binary data, including NUL bytes, arrives
-intact. It streams to `<path>.tmp` and replaces `path` only after a complete,
-non-empty body. `path` must be absolute, without `..`, and not a credential
-store. A plugin keeps its own files in its install folder (`api.dir`). As with
-`/api/fetch`, writing a book file marks the Library index stale.
+intact. It streams to private staging and publishes `path` only after a complete,
+non-empty body. Existing files may be replaced only inside the resolved plugin's
+own directory, except `.meta.json` files. Other destinations must be absent.
+`path` must be absolute and canonical. Book files, protection
+sidecars and hidden reader-state paths are forbidden; a plugin may write in
+its own plugin directory (`api.dir`). Use `/api/fetch` for a new book.
 
 - **Success:** `200 {"ok":true,"bytes":N}`.
 - **Errors:** `400` (`bad path`, `empty body`, `missing file part`,
-  `upload aborted`); `413 {"error":"too large"}` over 256KB; `500
+  `upload aborted`); `409 {"error":"destination exists"}` when a non-owned
+  destination exists or cannot be proven absent; `413 {"error":"too large"}` over 256KB; `500
   {"error":"cannot write" | "sd write failed"}`. The previous file is kept on
   every error.
 

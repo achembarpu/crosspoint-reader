@@ -62,6 +62,7 @@ class CatalogActivity : public UiListActivity {
   static bool wifiConnected();
   // `detail` (e.g. "HTTP 404") follows the message when not empty.
   void fail(StrId message, const std::string& detail = {});
+  void onDownloadProgress(size_t downloaded, size_t total);
   void beginLoading();
   void checkAndConnectWifi();
   void launchWifiSelection();
@@ -76,14 +77,14 @@ class CatalogActivity : public UiListActivity {
                                              const std::string& user = {}, const std::string& password = {},
                                              const std::vector<HttpDownloader::Header>& headers = {},
                                              const std::string* postBody = nullptr,
-                                             const char* postContentType = nullptr);
+                                             const char* postContentType = nullptr, bool requireEpub = false,
+                                             bool requireAbsent = false);
   void screenHeader(UiScreen& screen, const char* title);
   bool buildStatusScreen(UiScreen& screen, bool boldError = true, bool showDownloadTotal = false);
 
  private:
   static void onSearchEvent(const freeink::ui::ActionEvent&, void* user);
   static void onCancelEvent(const freeink::ui::ActionEvent&, void* user);
-  void onDownloadProgress(size_t downloaded, size_t total);
   // Download input consumes home gestures before ActivityManager sees them.
   bool goHomeAfterCancel = false;
   bool searchPending = false;  // NavPrevious pressed on a searchable top row
