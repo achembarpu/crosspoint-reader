@@ -7,6 +7,7 @@ import tempfile
 repo = Path(__file__).resolve().parents[1]
 dav = (repo / "src/network/WebDAVHandler.cpp").read_text()
 web = (repo / "src/network/CrossPointWebServer.cpp").read_text()
+events = (repo / "src/util/PluginEvents.cpp").read_text()
 
 def method(source, signature):
     return signature + source.split(signature, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
@@ -16,6 +17,8 @@ can_raw = method(dav, "bool WebDAVHandler::canRaw(WebServer& server, const Strin
 dispatch = method(dav, "bool WebDAVHandler::handle(WebServer& server, HTTPMethod method, const String& uri)")
 raw = method(dav, "void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw)")
 put = method(dav, "void WebDAVHandler::handlePut(WebServer& s)")
+event_path = method(events, "bool safeEventDownloadPath(const std::string& path, const std::string& pluginDir)")
+event_download = method(events, "int downloadEventAsset(const std::string& dest, const std::string& url, const std::string& method,\n                       const std::string& body, const pluginhttp::Headers& headers, const bool requireAbsent)")
 wsabort = method(web, "void CrossPointWebServer::abortWsUpload(const char* tag)")
 wsevent = method(web, "void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length)")
 block = web.split("// Diagnostic counters for upload performance analysis", 1)[1].split(
@@ -25,14 +28,18 @@ harness = r'''
 #include <cassert>
 #include <cctype>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 #include <HalStorage.h>
 #include <Memory.h>
 #include <nvs.h>
 #include "ProtectedFileReplacement.h"
 #include "ProtectedPaths.h"
+#include "SafeDownloadFile.h"
 #include "TransferAdmission.h"
 #include "util/TaskWatchdog.h"
 #define LOG_DBG(...) ((void)0)
@@ -55,8 +62,41 @@ String operator+(const char* a, const String& b) { return std::string(a) + stati
 bool invalidateOk = true;
 bool invalidateBookDerivedCache(const std::string&) { return invalidateOk; }
 bool isPathDefinitelyAbsent(const std::string& path) { return !fake::files.count(path); }
+bool bookStateDefinitelyAbsent(const std::string& path) { return !fake::files.count(path); }
+bool bookStateDefinitelyAbsentExceptBook(const std::string& path) { return fake::files.count(path); }
 unsigned long millis() { static unsigned long t = 0; return ++t; }
-namespace FsHelpers { bool isSafePathComponent(const String& s) { return !s.empty() && s.find('/') == s.npos; } }
+namespace FsHelpers {
+bool isSafePathComponent(const String& s) { return !s.empty() && s.find('/') == s.npos; }
+bool hasSuffix(std::string_view path, const char* suffix) {
+  const size_t n = strlen(suffix);
+  return path.size() >= n && !strncasecmp(path.data() + path.size() - n, suffix, n);
+}
+bool hasReflowableBookExtension(std::string_view path) {
+  return hasSuffix(path, ".epub") || hasSuffix(path, ".txt") || hasSuffix(path, ".md");
+}
+bool hasXtcExtension(std::string_view path) { return hasSuffix(path, ".xtc") || hasSuffix(path, ".xtch"); }
+}
+namespace pluginhttp {
+using Headers = std::vector<std::pair<std::string, std::string>>;
+int fakeStatus = 200;
+bool truncated = false, failWrite = false;
+std::string payload = "new asset";
+int requestStream(void*, const std::string&, const std::string&, const std::string&, const Headers&,
+                  const std::function<bool(int, const Headers&, long)>& start,
+                  const std::function<bool(const uint8_t*, size_t)>& data, bool& complete,
+                  const std::function<bool()>&) {
+  if (!start(fakeStatus, {}, static_cast<long>(payload.size()))) { complete = false; return -1; }
+  if (failWrite) {
+    for (const auto& entry : fake::files)
+      if (entry.first.size() >= 4 && entry.first.compare(entry.first.size() - 4, 4, ".PRT") == 0)
+        fake::failWritePath = entry.first;
+    fake::writesUntilFailure = 0;
+  }
+  const bool consumed = data(reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+  complete = !truncated && consumed;
+  return fakeStatus;
+}
+}
 namespace library {
 bool isLibraryBookFile(const char*) { return true; }
 void markLibraryIndexDirty() {}
@@ -139,11 +179,12 @@ struct CrossPointWebServer {
   void handleUpload(UploadState&) const;
   void handleUploadPost(UploadState&) const;
 };
-''' + can_handle + can_raw + raw + dispatch + put + block + wsabort + wsevent + r'''
+''' + can_handle + can_raw + raw + dispatch + put + block + wsabort + wsevent + event_path + event_download + r'''
 constexpr const char* DEST = "/books/book.epub";
 constexpr const char* PROGRESS = "/.crosspoint/epub_42/progress.bin";
 void reset() {
   fake::reset(); fake_nvs::reset(); transferadmission::clearAfterRecovery(); invalidateOk = true;
+  pluginhttp::fakeStatus = 200; pluginhttp::truncated = pluginhttp::failWrite = false; pluginhttp::payload = "new asset";
   wsUploadInProgress = false; wsUploadClientNum = 255; mutationCalls = 0;
   fake::add("/books", "", true); fake::add(DEST, "old book"); fake::add(PROGRESS, "saved progress");
 }
@@ -288,6 +329,29 @@ void failedNewPublicationDoesNotBlockFurtherTransfers() {
   }
 }
 int main() {
+  assert(safeEventDownloadPath("/sleep.bmp", "/.crosspoint/plugins/sample"));
+  assert(safeEventDownloadPath("/.crosspoint/plugins/sample/image.bmp", "/.crosspoint/plugins/sample"));
+  for (const char* path : {"/books/book.epub", "/books/book.XTCH", "/books/book.epub.key.tmp",
+                           "/.crosspoint/epub_42/progress.bin", "/.crosspoint/bookmarks/a.json",
+                           "/.crosspoint/plugins/other/image.bmp", "/.crosspoint//plugins/sample/image.bmp",
+                           "/.crosspoint/plugins/sample/FOO~1.BMP"})
+    assert(!safeEventDownloadPath(path, "/.crosspoint/plugins/sample"));
+  for (int mode = 0; mode < 4; ++mode) {
+    reset();
+    fake::add("/sleep.bmp", "old asset"); fake::add("/sleep.bmp.part", "user part"); fake::add("/sleep.bmp.bak", "user backup");
+    if (mode == 1) pluginhttp::fakeStatus = 401;
+    if (mode == 2) pluginhttp::truncated = true;
+    if (mode == 3) pluginhttp::failWrite = true;
+    const int result = downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, false);
+    assert(result == (mode == 0 ? 200 : mode == 1 ? 401 : -1));
+    assert(fake::files.at("/sleep.bmp")->bytes == (mode == 0 ? "new asset" : "old asset"));
+    assert(fake::files.at("/sleep.bmp.part")->bytes == "user part");
+    assert(fake::files.at("/sleep.bmp.bak")->bytes == "user backup");
+    assert(!transferadmission::isBusy()); checkOld();
+  }
+  reset(); fake::add("/sleep.bmp", "user image");
+  assert(downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, true) == -1);
+  assert(fake::files.at("/sleep.bmp")->bytes == "user image");
   failedNewPublicationDoesNotBlockFurtherTransfers();
   davFailedClose(); multipartWrongLength(); abortCloseFailure(); abortEraseFailure();
   websocket(3,false,false); websocket(0,false,false); websocket(3,true,false); websocket(3,false,true);
@@ -306,7 +370,7 @@ with tempfile.TemporaryDirectory(prefix="xpoint-transfer-callbacks-") as directo
     executable = Path(directory) / "callbacks"
     source.write_text(harness)
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-I", str(repo / "test/transfer_replace/stubs"),
-                    "-I", str(repo / "src/network"), "-I", str(repo / "lib/Memory"), str(source),
+                    "-I", str(repo / "src/network"), "-I", str(repo / "src"), "-I", str(repo / "lib/Memory"), str(source),
                     str(repo / "src/network/ProtectedFileReplacement.cpp"), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 print("HTTP callbacks preserve book state and gate failed transactions")

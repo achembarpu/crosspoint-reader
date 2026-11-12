@@ -63,6 +63,7 @@ class CatalogActivity : public UiListActivity {
   void launchSearch();
   void beginDownload(const std::string& title);
   void finishDownload(HttpDownloader::DownloadError result);
+  void onDownloadProgress(size_t downloaded, size_t total);
   // postBody non-null turns the transfer into a POST of that body (e.g. an
   // LCP license to the fulfillment service), with postContentType as its
   // Content-Type. Same heap gating and cancel/progress pump either way.
@@ -70,14 +71,14 @@ class CatalogActivity : public UiListActivity {
                                              const std::string& user = {}, const std::string& password = {},
                                              const std::vector<HttpDownloader::Header>& headers = {},
                                              const std::string* postBody = nullptr,
-                                             const char* postContentType = nullptr);
+                                             const char* postContentType = nullptr, bool requireEpub = false,
+                                             bool requireAbsent = false);
   void screenHeader(UiScreen& screen, const char* title);
   bool buildStatusScreen(UiScreen& screen, bool boldError = true, bool showDownloadTotal = false);
 
  private:
   static void onSearchEvent(const freeink::ui::ActionEvent&, void* user);
   static void onCancelEvent(const freeink::ui::ActionEvent&, void* user);
-  void onDownloadProgress(size_t downloaded, size_t total);
   // Download input consumes home gestures before ActivityManager sees them.
   bool goHomeAfterCancel = false;
   bool searchPending = false;  // NavPrevious pressed on a searchable top row

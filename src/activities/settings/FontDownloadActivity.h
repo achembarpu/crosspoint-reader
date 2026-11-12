@@ -49,6 +49,7 @@ class FontDownloadActivity final : public UiListActivity {
     LOADING_MANIFEST,
     GROUP_LIST,
     FAMILY_LIST,
+    FAMILY_ACTIONS,
     DOWNLOADING,
     COMPLETE,
     ERROR,
@@ -100,6 +101,7 @@ class FontDownloadActivity final : public UiListActivity {
   // One 4-byte index per manifest family, allocated once and reused for every group.
   FontManifestList<int> filteredIndices_;
   freeink::ui::ListNav groupNav_;
+  freeink::ui::ListNav familyActionNav_;
 
   // Download progress
   size_t currentFileIndex_ = 0;
@@ -113,6 +115,8 @@ class FontDownloadActivity final : public UiListActivity {
   // Set when the cancel came from the home gesture (consumed by the download
   // callback's own input pump); exit to home after the abort unwinds.
   bool goHomeRequested_ = false;
+  enum class FamilyAction { Reinstall, Delete, Cancel };
+  int pendingActionFamilyIndex_ = -1;
 
   // Shared cache for group and family rows. It is rebuilt only when the visible
   // list changes, never for cursor movement or tap flash repaints.
@@ -122,6 +126,7 @@ class FontDownloadActivity final : public UiListActivity {
   void rebuildRowItems();
   void rebuildGroupRowItems();
   void rebuildFamilyRowItems();
+  void rebuildFamilyActionRows();
 
   int listCount() const override;
   void buildScreen(UiScreen& screen) override;
@@ -152,7 +157,9 @@ class FontDownloadActivity final : public UiListActivity {
   int specialRowCount() const;
   bool isDownloadAllRow(int index) const;
   bool isUpdateAllRow(int index) const;
-  bool isSelectedFamilyDeletable() const;
+  bool isSelectedFamilyInstalled() const;
+  void promptInstalledFamilyActions(int familyIndex);
+  void returnToFamilyList();
   void promptDeleteSelectedFamily();
   void onDeleteConfirmationResult(const ActivityResult& result);
   int familyIndexFromList(int listIndex) const;

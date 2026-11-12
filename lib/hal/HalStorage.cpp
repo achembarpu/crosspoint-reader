@@ -278,6 +278,13 @@ bool HalStorage::hasExactPathSpelling(const std::string& path, bool leafMayBeMis
                                         {ScanWatchdog::service, nullptr});
 }
 
+bool HalStorage::compareFatPaths(const std::string& first, const char* second, bool& same) const {
+  if (!second || first.find('\0') != std::string::npos) return false;
+  bool valid = true;
+  same = checked_destination::equivalent(first.c_str(), second, valid);
+  return valid;
+}
+
 bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;

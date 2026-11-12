@@ -1,5 +1,6 @@
 #include "PluginHttp.h"
 
+#include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 
 #include "network/ProtectedPaths.h"
+#include "network/SafeDownloadFile.h"
 #include "network/WifiPowerSaveGuard.h"
 
 namespace {
@@ -170,9 +172,14 @@ bool loadTokenFromFile(const std::string& file, const std::string& path, std::st
   return !out.empty();
 }
 
-bool saveTokenToFile(const std::string& file, const std::string& path, const std::string& value) {
+bool saveTokenToFile(const std::string& file, const std::string& path, const std::string& value,
+                     const std::string& pluginDir) {
   if (file.empty()) return false;
-  if (!allowedFile(file)) return false;
+  if (!protectedpaths::isPluginWritePath(file, pluginDir) || FsHelpers::hasReflowableBookExtension(file) ||
+      FsHelpers::hasXtcExtension(file)) {
+    LOG_ERR("PHTP", "Unsafe token file: %s", file.c_str());
+    return false;
+  }
   JsonDocument doc;
   // Build the nesting the read path expects (numeric segments unsupported).
   std::vector<std::string> segs;
@@ -187,7 +194,10 @@ bool saveTokenToFile(const std::string& file, const std::string& path, const std
     LOG_ERR("PHTP", "Invalid or oversized token JSON");
     return false;
   }
-  if (!Storage.writeFile(file.c_str(), out)) {
+  SafeDownloadFile output;
+  if (!output.begin(file, !protectedpaths::mayReplacePluginFile(file, pluginDir)) ||
+      output.file().write(reinterpret_cast<const uint8_t*>(out.c_str()), out.length()) != out.length() ||
+      !output.finish()) {
     LOG_ERR("PHTP", "Failed to save token file");
     return false;
   }

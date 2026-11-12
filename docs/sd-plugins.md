@@ -31,19 +31,19 @@ first two-dot-free options exist so plugins are easy to copy onto the card
 from a computer. All three roots are scanned; on a name collision the earlier
 root in that order wins.
 
-For bundle installs that target one of those plugin roots with a single direct
-folder name, firmware first reuses an existing same-named plugin directory from
-any supported root. This keeps updates in place with their local settings and
-tokens. If no installed copy exists, the bundle uses its configured destination
-root as before. Nested bundle subdirectories and non-plugin destinations are
-unchanged.
+Firmware-managed bundles and Plugin Hub can be installed only into a new,
+previously absent direct child of a plugin root. In-place plugin updates,
+nested bundle destinations, and non-plugin bundle destinations are temporarily
+unavailable until multi-file recovery can protect existing files. No existing
+plugin settings, tokens, documents, or installation markers are replaced.
 
-During firmware-managed plugin installation, a plugin directory may contain a
-`.installing` marker. Normal plugin discovery and file resolution quarantine that
-directory until the transaction completes, even if `manifest.json`, `plugin.js`,
-or `device.json` is already present. Raw on-disk probes used for migration and
-installer recovery can still see the directory. The marker describes transaction
-state; it does not change the normal plugin validity contract once removed.
+Downloads are staged before a fresh destination is created. The installer then
+creates an `.installing` marker, publishes each file without overwriting an
+existing destination, and removes its marker only after all files succeed.
+Plugin discovery and file resolution ignore the marked directory. An interrupted
+or failed installation can therefore leave an incomplete, quarantined directory;
+inspect it and remove or move it manually before retrying. Firmware does not
+automatically delete an interrupted installation or a pre-existing marker.
 
 ### Enabling plugins and Plugin Hub
 
@@ -190,8 +190,8 @@ Stock CrossPoint currently advertises these catalog capabilities:
 |---|---|---|
 | `catalog.lists` | The catalog manifest can expose named browse lists, including lists supplied dynamically through `browse.lists_url`. | Any plugin can split or dynamically publish multiple catalog views without adding plugin-specific firmware logic. Plugin Hub currently uses this for Official/Community catalogs. |
 | `catalog.notices` | A browse list can display an optional confirmation notice with custom title, message, Confirm, and Cancel labels before opening. | Any plugin can require a generic user notice before entering a catalog or section. Plugin Hub currently uses this for the Community-plugin warning. |
-| `catalog.bundle_install` | A catalog entry can install a multi-file plugin bundle from a base URL plus a file list into the plugin directory. | Any catalog can distribute a plugin or other supported bundle made of multiple files without a dedicated installer in firmware. Plugin Hub currently uses this to install complete plugins. |
-| `catalog.version_tracking` | Catalog item versions are compared with installed plugin manifests to show Installed or Update status. | Any catalog can expose install/update state using the generic installed-plugin version contract. Plugin Hub currently uses it to identify available updates. |
+| `catalog.bundle_install` | A catalog entry can install a multi-file plugin bundle from a base URL plus a file list into the plugin directory. | Any catalog can install a new plugin bundle under a plugin root. Existing-plugin updates require manual installation until multi-file recovery is available. |
+| `catalog.version_tracking` | Catalog entries show Installed for plugins with an installed manifest. | Catalogs can identify existing plugins; in-place bundle updates are temporarily unavailable while multi-file recovery is developed. |
 | `catalog.compatibility` | JSON catalog entries can be filtered by firmware family, minimum plugin API, and required capabilities. | Any catalog can omit entries that require firmware behavior the current device does not provide, while entries with no compatibility metadata remain backward-compatible. Plugin Hub currently uses this for compatibility-aware discovery. |
 | `catalog.item_details` | JSON catalog items can open a Details page with selected-row metadata and optional bounded on-demand HTML/text content. | Any catalog can keep browse rows concise while offering richer information before Fetch/Install/Update. Rich metadata is additive and failure falls back to the normal item details view. |
 | `catalog.encoded_item_fields` | Download, sidecar, and details templates can use the percent-encoded item variables `{id_enc}`, `{title_enc}`, `{author_enc}`, and `{url_enc}`. | A catalog whose URLs carry item text can require this so older firmware, which would send the variable names literally, does not offer the entry. |
@@ -257,7 +257,9 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
   "title": "Service Name",                  // menu label; defaults to folder name
 
   // Relative paths are in the plugin's own folder; absolute paths work too.
-  // The credential stores (wifi/opds/koreader .json) are refused.
+  // Token writes cannot target books, protection sidecars, other hidden
+  // directories, or credential stores. Outside the plugin directory, a
+  // token can only be created, never replaced; keep it in the plugin directory.
   "token": {                                // omit for token-less catalogs
     "file": "token.json",                   // written by auth (either side)
     "path": "token"                         // dotted JSON path inside the file
@@ -382,7 +384,8 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
   until authorized, honoring `authorization_pending`, `slow_down`,
   `expired_token`, and `access_denied`. The token is written to `token.file`
   in the shape `token.path` expects, so the web plugin and the device share
-  one sign-in.
+  one sign-in. The token is staged privately and replaces its old file only
+  after a complete write. Hidden token files must be inside this plugin folder.
 - **Sign-in (`password`)**: no on-device UI — the device silently POSTs the
   stored config credentials to the token endpoint before browsing, and re-mints
   a fresh token automatically after any 401 (these tokens are short-lived).
@@ -477,6 +480,11 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
 - **After download**: the book's layout cache is invalidated and the optional
   sidecar is written. Use the `{dest}.meta.json` convention so the fields ride
   KOSync progress uploads and event handlers (see `plugin-events.md`).
+  The sidecar may target that metadata file or a file in the plugin's own
+  directory; other book, key and reader-state paths are rejected. New book
+  sidecar is published only when its destination remains absent; existing
+  files are preserved, including files in the plugin's own directory. Catalog
+  downloads also require an absent destination, even for non-book files.
   Downloading a book file (`.epub`, `.txt`, `.md`, `.xtc`) also marks the
   Library index stale, so the book appears the next time the Library opens.
   Hidden files and folders (names that start with `.`) don't mark it, because
@@ -598,10 +606,14 @@ browser-side.
 | Write a small file to SD | `api.writeFile(path, base64)` |
 | The plugin's own folder (keep its data here) | `api.dir` |
 | Crypto (hash, HMAC via SHA, AES, RSA) | `api.crypto(op, fields)` or browser `crypto.subtle` |
-| Create / delete / move SD files | same-origin `/mkdir`, `/delete`, `/move` |
+| Create / delete SD files | same-origin `/mkdir`, `/delete` (`/move` and `/rename` are temporarily disabled) |
 | Read a few reader settings | same-origin `GET /api/settings?keys=a,b` (returns only the settings you ask for) |
 | On-device catalog/browse/download | `device.json` (this document) |
 | External app triggers an action | `api.registerAction(name, fn)` + `/api/plugin-jobs` |
+
+Browser plugins run with the File Manager's same-origin access; their code can
+call `/delete` directly. The plugin endpoint write restrictions do not sandbox
+that generic File Manager endpoint, so install browser plugins you trust.
 
 ## Protected content and loan expiry
 

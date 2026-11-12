@@ -5,6 +5,7 @@
 #include <esp_random.h>
 #include <esp_system.h>
 #include <nvs.h>
+#include <strings.h>
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,7 @@
 #include <cstring>
 
 #include "ProtectedPaths.h"
+#include "util/BookStateGuard.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
@@ -21,7 +23,11 @@ namespace {
 constexpr char DIR[] = "/.crosspoint/.transfer";
 constexpr char NVS_NAMESPACE[] = "xptxn";
 constexpr char NVS_KEY[] = "record";
-constexpr uint32_t MAGIC = 0x31524658;  // XFR1
+constexpr uint32_t MAGIC_V1 = 0x31524658;  // XFR1: no persisted policy
+constexpr uint32_t MAGIC_V2 = 0x32524658;  // XFR2: destination flags include the recovery policy
+constexpr uint32_t CARD_MAGIC = MAGIC_V1;  // CARD.MET format is unchanged
+constexpr uint32_t DESTINATION_EXISTED = 1;
+constexpr uint32_t REQUIRE_ABSENT_BOOK_STATE = 2;
 constexpr size_t COPY_BUFFER_SIZE = 4096;
 constexpr size_t MAX_PATH = 512;
 
@@ -31,7 +37,7 @@ struct Digest {
   uint32_t crc = 0;
 };
 struct Record {
-  uint32_t magic = MAGIC;
+  uint32_t magic = MAGIC_V2;
   Phase phase = Phase::Preparing;
   uint32_t nonce[4]{};
   uint32_t destinationExisted = 0;
@@ -41,7 +47,7 @@ struct Record {
   uint32_t checksum = 0;
 };
 struct CardRecord {
-  uint32_t magic = MAGIC;
+  uint32_t magic = CARD_MAGIC;
   uint32_t nonce[4]{};
   uint32_t checksum = 0;
 };
@@ -82,6 +88,18 @@ uint32_t crcBytes(const void* p, size_t n) {
 }
 bool same(const Digest& a, const Digest& b) { return a.size == b.size && a.crc == b.crc; }
 
+bool isBookPath(const char* path) {
+  const char* extension = strrchr(path, '.');
+  if (!extension) return false;
+  return !strcasecmp(extension, ".epub") || !strcasecmp(extension, ".txt") || !strcasecmp(extension, ".md") ||
+         !strcasecmp(extension, ".xtc") || !strcasecmp(extension, ".xtch");
+}
+bool needsBookStateGuard(const Record& record) {
+  return (record.destinationExisted & REQUIRE_ABSENT_BOOK_STATE) ||
+         (record.magic == MAGIC_V1 && !(record.destinationExisted & DESTINATION_EXISTED) &&
+          isBookPath(record.destination));
+}
+
 // NVS is the durable gate. Missing namespace/key means no transaction; any
 // other error is uncertain and blocks publication and startup recovery.
 enum class RecordStatus { Missing, Valid, Error };
@@ -94,10 +112,13 @@ RecordStatus readRecord(Record& record) {
   rc = nvs_get_blob(handle, NVS_KEY, &record, &size);
   nvs_close(handle);
   if (rc == ESP_ERR_NVS_NOT_FOUND) return RecordStatus::Missing;
-  if (rc != ESP_OK || size != sizeof(record) || record.magic != MAGIC ||
+  if (rc != ESP_OK || size != sizeof(record) || (record.magic != MAGIC_V1 && record.magic != MAGIC_V2) ||
       record.checksum != crcBytes(&record, offsetof(Record, checksum)) ||
       !memchr(record.destination, '\0', sizeof(record.destination)) || record.destination[0] != '/' ||
-      protectedpaths::isSensitivePath(record.destination) || record.destinationExisted > 1 ||
+      protectedpaths::isSensitivePath(record.destination) ||
+      (record.magic == MAGIC_V1 && record.destinationExisted > DESTINATION_EXISTED) ||
+      (record.magic == MAGIC_V2 && (record.destinationExisted & ~(DESTINATION_EXISTED | REQUIRE_ABSENT_BOOK_STATE))) ||
+      ((record.destinationExisted & DESTINATION_EXISTED) && (record.destinationExisted & REQUIRE_ABSENT_BOOK_STATE)) ||
       (record.phase != Phase::Preparing && record.phase != Phase::Publishing && record.phase != Phase::Committed &&
        record.phase != Phase::RolledBack))
     return RecordStatus::Error;
@@ -120,7 +141,8 @@ bool clearRecord() {
   return ok;
 }
 
-bool readDigest(const char* path, Digest& digest) {
+bool readDigest(const char* path, Digest& digest, ProtectedFileReplacement::Progress progress = nullptr,
+                void* progressContext = nullptr) {
   HalFile input = Storage.open(path);
   if (!input || input.isDirectory()) return false;
   const uint64_t length = input.fileSize64();
@@ -131,6 +153,7 @@ bool readDigest(const char* path, Digest& digest) {
   TaskWatchdogYield watchdog;
   while (remaining) {
     watchdog.tick();
+    if (progress) progress(progressContext);
     const size_t want = static_cast<size_t>(std::min<uint64_t>(remaining, COPY_BUFFER_SIZE));
     const int n = input.read(buffer.get(), want);
     if (n <= 0 || static_cast<size_t>(n) > want) return false;
@@ -143,13 +166,38 @@ bool readDigest(const char* path, Digest& digest) {
   return true;
 }
 
+// CRC is useful for rejecting changed files cheaply, but a match is not proof
+// that the user's destination is ours. Compare every byte before rollback.
+bool identicalFiles(const char* first, const char* second, uint64_t size) {
+  HalFile a = Storage.open(first);
+  HalFile b = Storage.open(second);
+  if (!a || !b || a.isDirectory() || b.isDirectory() || a.fileSize64() != size || b.fileSize64() != size) return false;
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
+  if (!buffer) return false;
+  constexpr size_t half = COPY_BUFFER_SIZE / 2;
+  uint64_t remaining = size;
+  TaskWatchdogYield watchdog;
+  while (remaining) {
+    watchdog.tick();
+    const size_t count = static_cast<size_t>(std::min<uint64_t>(remaining, half));
+    const int n = a.read(buffer.get(), count);
+    const int m = b.read(buffer.get() + half, count);
+    if (n != static_cast<int>(count) || m != n || memcmp(buffer.get(), buffer.get() + half, count)) return false;
+    remaining -= count;
+  }
+  const bool aClosed = a.close();
+  const bool bClosed = b.close();
+  return aClosed && bClosed;
+}
+
 // The destination is either an exclusive new backup or the existing book.
 // Source and destination must have independent FAT cluster chains.
 bool copyVerified(const char* source, const char* destination, bool exclusive, const Digest& expected,
-                  bool* created = nullptr) {
+                  bool* created = nullptr, ProtectedFileReplacement::Progress progress = nullptr,
+                  void* progressContext = nullptr) {
   if (created) *created = false;
   Digest before;
-  if (!readDigest(source, before) || !same(before, expected)) return false;
+  if (!readDigest(source, before, progress, progressContext) || !same(before, expected)) return false;
   HalFile input = Storage.open(source);
   if (!input || input.isDirectory() || input.fileSize64() != expected.size) return false;
   auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
@@ -164,6 +212,7 @@ bool copyVerified(const char* source, const char* destination, bool exclusive, c
   TaskWatchdogYield watchdog;
   while (remaining) {
     watchdog.tick();
+    if (progress) progress(progressContext);
     const size_t want = static_cast<size_t>(std::min<uint64_t>(remaining, COPY_BUFFER_SIZE));
     const int n = input.read(buffer.get(), want);
     if (n <= 0 || static_cast<size_t>(n) > want ||
@@ -179,7 +228,7 @@ bool copyVerified(const char* source, const char* destination, bool exclusive, c
   if (!ok || remaining || (crc ^ 0xffffffffu) != expected.crc) return false;
   buffer.reset();
   Digest copied;
-  return readDigest(destination, copied) && same(copied, expected);
+  return readDigest(destination, copied, progress, progressContext) && same(copied, expected);
 }
 
 bool cardMatches(const Record& record) {
@@ -188,7 +237,7 @@ bool cardMatches(const Record& record) {
   if (!file || file.isDirectory() || file.fileSize64() != sizeof(CardRecord)) return false;
   CardRecord card{};
   const bool ok = file.read(&card, sizeof(card)) == static_cast<int>(sizeof(card)) && file.close();
-  return ok && card.magic == MAGIC && card.checksum == crcBytes(&card, offsetof(CardRecord, checksum)) &&
+  return ok && card.magic == CARD_MAGIC && card.checksum == crcBytes(&card, offsetof(CardRecord, checksum)) &&
          memcmp(card.nonce, record.nonce, sizeof(card.nonce)) == 0;
 }
 
@@ -211,8 +260,8 @@ bool writeRecoveryInfo(const Record& record) {
   char details[192];
   snprintf(details, sizeof(details), "\nNEW.PRT: %llu bytes, CRC32 %08lX\n%s: %llu bytes, CRC32 %08lX\n",
            static_cast<unsigned long long>(record.stage.size), static_cast<unsigned long>(record.stage.crc),
-           record.destinationExisted ? "OLD.BAK" : "none", static_cast<unsigned long long>(record.backup.size),
-           static_cast<unsigned long>(record.backup.crc));
+           (record.destinationExisted & DESTINATION_EXISTED) ? "OLD.BAK" : "none",
+           static_cast<unsigned long long>(record.backup.size), static_cast<unsigned long>(record.backup.crc));
   info += details;
   HalFile file = Storage.open(paths.info, O_WRONLY | O_CREAT | O_EXCL);
   if (!file) return false;
@@ -292,7 +341,9 @@ ProtectedFileReplacement::BeginResult ProtectedFileReplacement::begin(const std:
   return BeginResult::Ready;
 }
 
-ProtectedFileReplacement::Result ProtectedFileReplacement::finish(Invalidate invalidate, CheckAbsent checkAbsent) {
+ProtectedFileReplacement::Result ProtectedFileReplacement::finish(Invalidate invalidate, CheckAbsent checkAbsent,
+                                                                  Progress progress, void* progressContext,
+                                                                  PrePublish prePublish) {
   HalStorage::ExclusiveStorage storage;
   if (!active) return Result::RecoveryRequired;
   active = false;
@@ -300,29 +351,55 @@ ProtectedFileReplacement::Result ProtectedFileReplacement::finish(Invalidate inv
   Record record{};
   if (readRecord(record) != RecordStatus::Valid || record.phase != Phase::Preparing || !cardMatches(record))
     return Result::RecoveryRequired;
-  if (!Storage.hasExactPathSpelling(record.destination, !record.destinationExisted)) return Result::RecoveryRequired;
+  if (!Storage.hasExactPathSpelling(record.destination, !(record.destinationExisted & DESTINATION_EXISTED)))
+    return Result::RecoveryRequired;
   const auto abandonPreparing = [&record]() {
     return cleanupAndClear(record) ? Result::NotInstalled : Result::RecoveryRequired;
   };
   const Paths paths(record);
-  if (!stagedClosed || !readDigest(paths.stage, record.stage)) return abandonPreparing();
-  if (record.destinationExisted && (!readDigest(record.destination, record.backup) ||
-                                    !copyVerified(record.destination, paths.backup, true, record.backup)))
+  if (!stagedClosed || !readDigest(paths.stage, record.stage, progress, progressContext)) return abandonPreparing();
+  if ((record.destinationExisted & DESTINATION_EXISTED) &&
+      (!readDigest(record.destination, record.backup, progress, progressContext) ||
+       !copyVerified(record.destination, paths.backup, true, record.backup, nullptr, progress, progressContext)))
     return abandonPreparing();
   if (!writeRecoveryInfo(record)) return abandonPreparing();
+  // The check and publication share the exclusive storage lock. A condition
+  // established before a long download may no longer hold here.
+  if (prePublish) {
+    // Only this named policy has durable recovery semantics. Never persist a
+    // callback whose meaning would be lost across a reboot.
+    if (prePublish != bookStateDefinitelyAbsent || (record.destinationExisted & DESTINATION_EXISTED) ||
+        !prePublish(record.destination))
+      return abandonPreparing();
+    record.destinationExisted |= REQUIRE_ABSENT_BOOK_STATE;
+  }
   record.phase = Phase::Publishing;
   if (!writeRecord(record)) return Result::RecoveryRequired;
   if (!invalidate || !invalidate(record.destination)) return Result::RecoveryRequired;
-  if (!record.destinationExisted && (!checkAbsent || !checkAbsent(record.destination))) return Result::RecoveryRequired;
+  if (!(record.destinationExisted & DESTINATION_EXISTED) && (!checkAbsent || !checkAbsent(record.destination)))
+    return Result::RecoveryRequired;
   bool created = false;
-  if (!copyVerified(paths.stage, record.destination, !record.destinationExisted, record.stage, &created)) {
-    if (!record.destinationExisted && discardFailedNewPublication(record, created, checkAbsent))
+  if (!copyVerified(paths.stage, record.destination, !(record.destinationExisted & DESTINATION_EXISTED), record.stage,
+                    &created, progress, progressContext)) {
+    if (!(record.destinationExisted & DESTINATION_EXISTED) && discardFailedNewPublication(record, created, checkAbsent))
       return Result::NotInstalled;
     return Result::RecoveryRequired;
   }
   record.phase = Phase::Committed;
   if (!writeRecord(record)) return Result::RecoveryRequired;
   return cleanupAndClear(record) ? Result::Installed : Result::InstalledCleanupPending;
+}
+
+bool ProtectedFileReplacement::validateStaged(ValidateStage validate, void* context) {
+  HalStorage::ExclusiveStorage storage;
+  if (!active || !validate || !staged.close()) return false;
+  Record record{};
+  if (readRecord(record) != RecordStatus::Valid || record.phase != Phase::Preparing || !cardMatches(record))
+    return false;
+  const Paths paths(record);
+  if (!validate(paths.stage, context)) return false;
+  staged = Storage.open(paths.stage, O_WRONLY | O_AT_END);
+  return static_cast<bool>(staged);
 }
 
 void ProtectedFileReplacement::abort() {
@@ -353,10 +430,34 @@ ProtectedFileReplacement::RecoveryResult ProtectedFileReplacement::recover(Inval
     return cleanupAndClear(record) ? RecoveryResult::Recovered : RecoveryResult::RecoveryRequired;
   if (!Storage.hasExactPathSpelling(record.destination, true)) return RecoveryResult::RecoveryRequired;
   const Paths paths(record);
-  if (!invalidate || !invalidate(record.destination)) return RecoveryResult::RecoveryRequired;
   Digest current;
+  if (needsBookStateGuard(record) && record.phase == Phase::Publishing) {
+    // The guarded target may have appeared while power was off. Only a full
+    // staged copy is ours; never remove or overwrite an uncertain partial file.
+    const bool absent = checkAbsent && checkAbsent(record.destination);
+    if (absent) {
+      if (!bookStateDefinitelyAbsent(record.destination)) return RecoveryResult::RecoveryRequired;
+    } else if (!readDigest(record.destination, current) || !same(current, record.stage) ||
+               !bookStateDefinitelyAbsentExceptBook(record.destination)) {
+      return RecoveryResult::RecoveryRequired;
+    }
+  }
+  bool existingIsBackup = false;
+  if (record.phase == Phase::Publishing && (record.destinationExisted & DESTINATION_EXISTED)) {
+    if (!readDigest(record.destination, current)) return RecoveryResult::RecoveryRequired;
+    existingIsBackup =
+        same(current, record.backup) && identicalFiles(record.destination, paths.backup, record.backup.size);
+    if (!existingIsBackup &&
+        (!same(current, record.stage) || !identicalFiles(record.destination, paths.stage, record.stage.size)))
+      return RecoveryResult::RecoveryRequired;
+  }
+  // Committed and rolled-back guarded books require no more publication.
+  // Reader state may have appeared while offline; leave its caches intact.
+  if (!(needsBookStateGuard(record) && (record.phase == Phase::Committed || record.phase == Phase::RolledBack)) &&
+      (!invalidate || !invalidate(record.destination)))
+    return RecoveryResult::RecoveryRequired;
   if (record.phase == Phase::Publishing) {
-    if (!record.destinationExisted) {
+    if (!(record.destinationExisted & DESTINATION_EXISTED)) {
       // A different or partially written destination may contain external
       // changes. Retain both copies unless it matches the stage or the name
       // can be proven absent before exclusive creation.
@@ -372,13 +473,14 @@ ProtectedFileReplacement::RecoveryResult ProtectedFileReplacement::recover(Inval
       if (!writeRecord(record)) return RecoveryResult::RecoveryRequired;
       return cleanupAndClear(record) ? RecoveryResult::Recovered : RecoveryResult::RecoveryRequired;
     }
-    // Always roll back an uncommitted publication, retaining the untouched copy
-    // until the restored destination has been read back and verified.
-    if (!copyVerified(paths.backup, record.destination, false, record.backup)) return RecoveryResult::RecoveryRequired;
+    // Leave an already-restored original alone. Restore a complete known
+    // staged copy only; partial or externally changed files remain gated.
+    if (!existingIsBackup && !copyVerified(paths.backup, record.destination, false, record.backup))
+      return RecoveryResult::RecoveryRequired;
     record.phase = Phase::RolledBack;
     if (!writeRecord(record)) return RecoveryResult::RecoveryRequired;
   } else if (record.phase == Phase::RolledBack) {
-    if (!record.destinationExisted) {
+    if (!(record.destinationExisted & DESTINATION_EXISTED)) {
       if (!checkAbsent || !checkAbsent(record.destination)) return RecoveryResult::RecoveryRequired;
     } else if (!readDigest(record.destination, current) || !same(current, record.backup)) {
       return RecoveryResult::RecoveryRequired;
@@ -389,6 +491,11 @@ ProtectedFileReplacement::RecoveryResult ProtectedFileReplacement::recover(Inval
     return RecoveryResult::RecoveryRequired;
   }
   return cleanupAndClear(record) ? RecoveryResult::Recovered : RecoveryResult::RecoveryRequired;
+}
+
+bool ProtectedFileReplacement::hasPending() {
+  Record record{};
+  return readRecord(record) != RecordStatus::Missing;
 }
 
 bool ProtectedFileReplacement::pendingInfo(std::string& destination, std::string& privateDirectory) {

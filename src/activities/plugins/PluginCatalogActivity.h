@@ -14,6 +14,7 @@
 #include "util/PluginLocations.h"
 
 class HalFile;
+class BundleStaging;
 namespace freeink {
 class SecureHttpClient;
 }
@@ -137,6 +138,8 @@ class PluginCatalogActivity final : public CatalogActivity {
     std::string detailsUrl, detailsFormat;
   };
 
+  std::unique_ptr<BundleStaging> browseStaging;
+  std::string browsePath;
   std::string manifestPath;  // empty while the picker is showing
   std::string catalogTitle;
   Manifest manifest;

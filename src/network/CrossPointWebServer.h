@@ -5,12 +5,14 @@
 #include <WebServer.h>
 #include <WebSocketsServer.h>
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "ProtectedFileReplacement.h"
+#include "SafeDownloadFile.h"
 
 // Structure to hold file information
 struct FileInfo {
@@ -170,18 +172,27 @@ class CrossPointWebServer {
   void handleFetch();             // POST /api/fetch     -> device downloads a URL to SD
   void handleBookKey();           // POST /api/book-key  -> store a protected book's wrapped content key
   void handlePluginFs();          // POST /api/plugin-fs -> plugin writes a small file to SD
-  void handlePluginFsUpload();    // its multipart file part, streamed to <path>.tmp
+  void handlePluginFsUpload();    // its multipart file part
 
-  // One /api/plugin-fs write in flight: chunks land in `tmp`, which replaces
-  // `path` only after a complete, non-empty body.
+  // One /api/plugin-fs write in flight.
   struct PluginFsUploadState {
-    HalFile file;
-    std::string path, tmp;
+    SafeDownloadFile output;
+    std::string path;
     size_t bytes = 0;
     bool started = false;
     int errorStatus = 0;  // non-zero: HTTP status to answer with
     const char* error = nullptr;
   } pluginFsUpload;
+
+  // Keep a private staged file open between consecutive ranged fetches.
+  SafeDownloadFile pluginFetch;
+  std::string pluginFetchDestination;
+  std::array<uint8_t, 32> pluginFetchUrlHash{};
+  std::array<uint8_t, 32> pluginFetchHeadersHash{};
+  std::array<uint8_t, 32> pluginFetchResourceHash{};
+  std::string pluginFetchValidator;
+  size_t pluginFetchBytes = 0;
+  unsigned long pluginFetchLastActivity = 0;
 
   // SD-plugin job queue. External systems (a companion app, a script) enqueue
   // {plugin, action, args}; any open page hosting the plugin (File Manager,
