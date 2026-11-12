@@ -48,6 +48,9 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pendingScreenshot = false;
   bool pendingSyncSaveError = false;
   bool pageReadFailed = false;
+  bool cacheClearExitPending = false;
+  // Keep reader information available after generated metadata is cleared.
+  std::unique_ptr<ScreenshotInfo> cacheClearExitInfo;
   bool skipNextButtonCheck = false;
   bool automaticPageTurnActive = false;
   bool showBookmarkMessage = false;
