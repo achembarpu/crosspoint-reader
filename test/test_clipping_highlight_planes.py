@@ -12,6 +12,8 @@ pair_condition = "grayPlanes && " + source.split("if (grayPlanes && ", 1)[1].spl
 harness = r"""
 #include <cassert>
 #include <memory>
+#include <optional>
+#include <string>
 struct BoardConfig {
   static inline bool a4 = false;
   static bool isEegoA4() { return a4; }
@@ -69,8 +71,9 @@ int main() {
   const int fontId = 0, orientedMarginTop = 0, orientedMarginLeft = 0;
   const bool absoluteImageGrayscale = false;
   bool needsTextGrayscale = true;
+  std::optional<std::string> chapterTitle;
   auto drawClippingHighlights = [&](Page&, int, int, int) { assert(++order == 1); };
-  auto renderStatusBar = [&] { assert(++order == 3); };
+  auto renderStatusBar = [&](std::optional<std::string>*) { assert(++order == 3); };
 """ + render + r"""
   BoardConfig::a4 = true;
   renderGrayscalePass();
