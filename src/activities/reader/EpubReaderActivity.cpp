@@ -2112,10 +2112,12 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+  // Share the chapter lookup between the scan and draws of this page only.
+  std::optional<std::string> chapterTitle;
   // Scan the status bar too: a CJK book/chapter title redirected to the SD
   // fallback font joins the page's single batch prewarm instead of triggering
   // its own SD pass after the scope ends.
-  renderStatusBar();
+  renderStatusBar(&chapterTitle);
   scope.endScanAndPrewarm();
   const auto tPrewarm = millis();
 
@@ -2156,20 +2158,21 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       page->renderImages(renderer, fontId, orientedMarginLeft, orientedMarginTop);
     }
     // A4 replaces the whole frame with its gray planes, including the status bar.
-    if (absoluteImageGrayscale || BoardConfig::isEegoA4()) renderStatusBar();
+    if (absoluteImageGrayscale || BoardConfig::isEegoA4()) renderStatusBar(&chapterTitle);
   };
 
   if (pageHasImagesNeedingDecode) {
     page->renderWithImagePlaceholders(renderer, fontId, orientedMarginLeft, orientedMarginTop);
-    renderStatusBar();
+    renderStatusBar(&chapterTitle);
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     renderer.clearScreen();
   }
 
   drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
-  renderStatusBar();
+  renderStatusBar(&chapterTitle);
   const auto tBwRender = millis();
+  if (!absoluteImageGrayscale && !BoardConfig::isEegoA4()) chapterTitle.reset();
 
   if (absoluteImageGrayscale) {
     const auto baseMode = cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
@@ -2500,13 +2503,14 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
           static_cast<unsigned>(chapterClippings), static_cast<unsigned>(highlightedWords), millis() - started);
 }
 
-void EpubReaderActivity::renderStatusBar() const {
+void EpubReaderActivity::renderStatusBar(std::optional<std::string>* chapterTitle) const {
   const int currentPage = section ? section->currentPage + 1 : 1;
   const float pageCount = section ? section->estimatedTotalPages() : 1;
   const float sectionChapterProg = (pageCount > 0) ? (static_cast<float>(currentPage) / pageCount) : 0;
   const float bookProgress = epub ? (epub->calculateProgress(currentSpineIndex, sectionChapterProg) * 100) : 0;
 
   std::string title;
+  const std::string* titleToDraw = &title;
   int textYOffset = 0;
   const auto sb = SETTINGS.statusBarSpec();
 
@@ -2527,20 +2531,31 @@ void EpubReaderActivity::renderStatusBar() const {
       textYOffset += UITheme::getInstance().getMetrics().statusBarVerticalMargin;
     }
   } else if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::CHAPTER_TITLE) {
-    title = tr(STR_UNNAMED);
-    if (epub) {
-      const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
-      if (tocIndex != -1) {
-        const auto tocItem = epub->getTocItem(tocIndex);
-        title = tocItem.title;
+    if (chapterTitle && chapterTitle->has_value()) {
+      titleToDraw = &chapterTitle->value();
+    } else {
+      title = tr(STR_UNNAMED);
+      if (epub) {
+        const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
+        if (tocIndex != -1) {
+          auto tocItem = epub->getTocItem(tocIndex);
+          title = std::move(tocItem.title);
+          // Empty may mean a failed SD read. Keep retained heap bounded for
+          // long titles while this page's grayscale buffers are allocated.
+          constexpr size_t MAX_PAGE_TITLE_CAPACITY = 128;
+          if (chapterTitle && !title.empty() && title.capacity() <= MAX_PAGE_TITLE_CAPACITY) {
+            chapterTitle->emplace(std::move(title));
+            titleToDraw = &chapterTitle->value();
+          }
+        }
       }
     }
   } else if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE) {
     title = epub ? epub->getTitle() : "";
   }
 
-  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,
-                    section ? section->isBuilding() : false);
+  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, *titleToDraw, 0, textYOffset, true,
+                    currentPageBookmarked, section ? section->isBuilding() : false);
 }
 
 // ---------------------------------------------------------------------------
