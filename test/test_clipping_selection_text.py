@@ -72,6 +72,7 @@ struct Block {
   std::string packedText;
   std::vector<EpdFontFamily::Style> styles;
   std::vector<int> positions;
+  std::vector<Range> ranges;
   void render(const Renderer&, int, int, int) const;
   bool paragraphStart = true;
   bool prefixSpace = false;
@@ -95,7 +96,7 @@ struct Block {
   EpdFontFamily::Style wordStyle(uint16_t i) const { return styles.empty() ? EpdFontFamily::REGULAR : styles[i]; }
   int wordXpos(uint16_t i) const { return positions.empty() ? 0 : positions[i]; }
   Range wordSourceRange(uint16_t i) const {
-    return prefixSpace && i == 0 ? Range{range.start, range.start + 1} : range;
+    return !ranges.empty() ? ranges[i] : prefixSpace && i == 0 ? Range{range.start, range.start + 1} : range;
   }
   bool wordStartsParagraph(uint16_t i) const { return paragraphStart && i == 0; }
   bool wordHasDiscretionaryHyphen(uint16_t) const { return false; }
@@ -154,6 +155,7 @@ struct Renderer {
   }
   bool sdFont = false;
   mutable size_t coldMeasurements = 0;
+  mutable size_t widthCalls = 0;
   std::set<std::pair<uint8_t, uint32_t>> advances;
   bool isSdCardFont(int) const { return sdFont; }
   int getFontAscenderSize(int) const { return 12; }
@@ -163,6 +165,8 @@ struct Renderer {
     *top = *right = *bottom = *left = 0;
   }
   int getTextAdvanceX(int, const char* text, EpdFontFamily::Style style, int8_t tracking = 0) const {
+    ++widthCalls;
+    if (std::strcmp(text, "ZEROWIDTH") == 0) return 0;
     if (sdFont) {
       const uint8_t* p = reinterpret_cast<const uint8_t*>(text);
       while (const uint32_t cp = utf8NextCodepoint(&p)) {
@@ -272,9 +276,10 @@ struct Settings {
 } SETTINGS;
 struct SavedClippings {
   Clipping clipping;
+  std::vector<Clipping> extras;
   bool hasClippings() const { return true; }
-  size_t clippingCount() const { return 1; }
-  const Clipping* clippingAt(size_t) const { return &clipping; }
+  size_t clippingCount() const { return 1 + extras.size(); }
+  const Clipping* clippingAt(size_t i) const { return i ? &extras[i - 1] : &clipping; }
 } savedClippings;
 #undef CLIPPINGS
 #define CLIPPINGS savedClippings
@@ -573,6 +578,57 @@ int main() {
     assert(activity.renderer.fills[0].width == width);
     assert(reader.clippingAtPoint(*activity.pages[0], width - 1, 8) == 0);
     assert(reader.clippingAtPoint(*activity.pages[0], width, 8) == -1);
+  }
+  {
+    // Offset-anchored highlights must skip unrelated words without breaking
+    // a bridge across a visible zero-width word. Legacy word ordinals still
+    // exclude that word and count punctuation and discretionary hyphens.
+    Renderer renderer;
+    EpubReaderActivity reader{renderer};
+    Page page;
+    auto line = std::make_unique<PageLine>();
+    const char* words[] = {"A", "ZEROWIDTH", "B", "well-", "!", " "};
+    for (uint32_t i = 0; i < 6; ++i) {
+      line->block.packedText += words[i];
+      line->block.packedText += '\0';
+      line->block.styles.push_back(EpdFontFamily::REGULAR);
+      line->block.positions.push_back(i * 20);
+      line->block.ranges.push_back({i, i + 1});
+    }
+    page.elements.push_back(std::move(line));
+    savedClippings.clipping = {};
+    savedClippings.clipping.startOffset = 100;
+    savedClippings.clipping.endOffset = 101;
+    savedClippings.extras.clear();
+    reader.drawClippingHighlights(page, 0, 0, 0);
+    assert(renderer.widthCalls == 0 && renderer.fills.empty());
+
+    savedClippings.clipping.startOffset = 0;
+    savedClippings.clipping.endOffset = 1;
+    Clipping second;
+    second.startOffset = 2;
+    second.endOffset = 3;
+    savedClippings.extras.push_back(second);
+    renderer.widthCalls = 0;
+    reader.drawClippingHighlights(page, 0, 0, 0);
+    assert(renderer.widthCalls == 4 && renderer.fills.size() == 3);
+    assert(renderer.fills[0].x == 0 && renderer.fills[0].width == 8);
+    assert(renderer.fills[1].x == 8 && renderer.fills[1].width == 32);
+    assert(renderer.fills[2].x == 40 && renderer.fills[2].width == 8);
+
+    savedClippings.extras.clear();
+    second.startOffset = second.endOffset = UINT32_MAX;
+    second.pageCount = 1;
+    second.layoutSignature = readerRenderSpecSignature(SETTINGS.readerRenderSpec(480, 800));
+    second.startPage = second.endPage = 0;
+    second.startWordIndex = second.endWordIndex = 1;
+    savedClippings.extras.push_back(second);
+    renderer.widthCalls = 0;
+    renderer.fills.clear();
+    reader.drawClippingHighlights(page, 0, 0, 0);
+    assert(renderer.widthCalls == 5 && renderer.fills.size() == 3);
+    assert(renderer.fills[1].x == 8 && renderer.fills[1].width == 32);
+    savedClippings.extras.clear();
   }
   for (const auto& logical : {std::vector<std::string>{"אחד", "alpha", "beta", "שני"},
                               std::vector<std::string>{"واحد", "alpha", "beta", "اثنان"}}) {

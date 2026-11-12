@@ -2401,6 +2401,20 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
   const uint16_t currentPage = static_cast<uint16_t>(section->currentPage);
   const uint32_t layoutSignature =
       readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
+  // Only legacy page-local clippings depend on the ordinal of every
+  // positive-width word. Offset-anchored clippings can reject words before
+  // asking the renderer for their width.
+  bool needsWordOrdinals = false;
+  for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
+    const Clipping& clipping = *CLIPPINGS.clippingAt(i);
+    if (clipping.spineIndex == currentSpineIndex &&
+        (clipping.startOffset == UINT32_MAX || clipping.endOffset == UINT32_MAX) &&
+        clippingStoredRangeMatchesLayout(clipping, section->pageCount, layoutSignature) &&
+        currentPage >= clipping.startPage && currentPage <= clipping.endPage) {
+      needsWordOrdinals = true;
+      break;
+    }
+  }
   const auto isHighlighted = [&](const uint16_t wordIndex, const TextBlock::SourceRange range) {
     // ponytail: scan at most 256 C3 / 1024 S3 clippings per word; index by chapter if this becomes slow.
     for (size_t index = 0; index < CLIPPINGS.clippingCount(); ++index) {
@@ -2435,12 +2449,17 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
     for (uint16_t i = 0; i < block->wordCount(); ++i) {
       const char* text = block->wordText(i);
       if (!clippingText::hasVisibleText(text)) continue;
+      const auto range = block->wordSourceRange(i);
+      const bool anchoredHighlight = !needsWordOrdinals && isHighlighted(0, range);
+      // If a prior word is highlighted, measure this word even when it is
+      // not: a zero-width word must not break the highlight's connecting gap.
+      if (!needsWordOrdinals && !anchoredHighlight && !hasPreviousHighlight) continue;
       const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
       int width = renderer.getTextAdvanceX(clippingWordFont(renderer, fontId, *block, i), text, style,
                                            block->getBlockStyle().characterSpacing);
       if (width <= 0) continue;
       const uint16_t wordIndex = pageWordIndex++;
-      if (!isHighlighted(wordIndex, block->wordSourceRange(i))) {
+      if (!(needsWordOrdinals ? isHighlighted(wordIndex, range) : anchoredHighlight)) {
         hasPreviousHighlight = false;
         continue;
       }
