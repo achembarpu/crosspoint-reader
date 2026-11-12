@@ -1601,7 +1601,6 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   // BiDi processing: reorder words with UAX#9 in full-line context.
   visualOrderScratch.clear();
-  visualOrderScratch.reserve(lineWordCount);
   // Skip expensive visual-order resolution for pure LTR paragraphs that have no RTL words.
   const bool shouldResolveVisualOrder = blockStyle.isRtl || hasRtlWord;
   const bool willReorder =
