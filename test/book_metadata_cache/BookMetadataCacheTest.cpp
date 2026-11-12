@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -18,6 +19,7 @@ namespace heap {
 bool counting = false;
 size_t live = 0;
 size_t allocations = 0;
+size_t peak = 0;
 
 struct alignas(std::max_align_t) Header {
   size_t size;
@@ -31,6 +33,7 @@ void* allocate(const size_t size) {
   header->counted = counting;
   if (counting) {
     live += size;
+    peak = std::max(peak, live);
     ++allocations;
   }
   return header + 1;
@@ -96,7 +99,7 @@ TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
     BookMetadataCache cache(cacheDir);
     heap::live = 0;
     heap::counting = true;
-    EXPECT_TRUE(cache.load());
+    EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
     const size_t loaded = heap::live;
     for (int i = 0; i < spineCount; i++) EXPECT_EQ(cache.getCumulativeSize(i), cumulative[i]) << "spine " << i;
     EXPECT_EQ(heap::live, loaded) << spineCount << " chapters";
@@ -104,6 +107,234 @@ TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
     resident[spineCount == 5000] = loaded;
   }
   EXPECT_LE(resident[1], resident[0] + 1024) << "30 chapters: " << resident[0] << " B";
+}
+
+TEST(BookMetadataCacheReader, MissingCacheRequiresProvenAbsence) {
+  const std::string dir = cacheDir() + "/missing/parents";
+  std::filesystem::remove_all(cacheDir());
+  BookMetadataCache cache(dir);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Rebuild);
+  HalFileTest::failAbsenceChecks = true;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  HalFileTest::failAbsenceChecks = false;
+}
+
+TEST(BookMetadataCacheReader, FailedLoadPreservesFilesAndRetries) {
+  const std::string dir = cacheDir();
+  const auto sizes = buildBook(dir, 100);
+  std::filesystem::create_directories(dir + "/sections");
+  {
+    std::ofstream(dir + "/progress.bin", std::ios::binary) << "saved reading position";
+  }
+  {
+    std::ofstream(dir + "/sections/0.bin", std::ios::binary) << "saved page cache";
+  }
+  const auto readFile = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string originalBook = readFile(dir + "/book.bin");
+  const std::string originalProgress = readFile(dir + "/progress.bin");
+  const std::string originalSection = readFile(dir + "/sections/0.bin");
+  BookMetadataCache cache(dir);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+
+  for (int failAt : {0, 1, 4, 12, 20}) {
+    HalFileTest::readsBeforeFailure = failAt;
+    EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable) << failAt;
+    EXPECT_FALSE(cache.isLoaded());
+    EXPECT_EQ(cache.getCumulativeSize(1), 0u);
+    EXPECT_EQ(readFile(dir + "/book.bin"), originalBook);
+    EXPECT_EQ(readFile(dir + "/progress.bin"), originalProgress);
+    EXPECT_EQ(readFile(dir + "/sections/0.bin"), originalSection);
+    ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+    EXPECT_EQ(cache.getCumulativeSize(99), sizes[99]);
+  }
+  HalFileTest::failNextSeek = true;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  HalFileTest::failNextOpen = true;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(cache.getCumulativeSize(99), sizes[99]);
+}
+
+TEST(BookMetadataCacheReader, VersionMismatchAndShortOrMalformedRecordsAreDistinguished) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  const std::string path = dir + "/book.bin";
+  std::ifstream in(path, std::ios::binary);
+  const std::string original((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  ASSERT_FALSE(original.empty());
+  const auto write = [&path](const std::string& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  };
+  BookMetadataCache cache(dir);
+  std::string oldVersion = original;
+  oldVersion[0] ^= 0x7f;
+  write(oldVersion);
+  HalFileTest::failNextClose = true;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Rebuild);
+  write(original.substr(0, 1));
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  std::string malformed = original;
+  const size_t href = malformed.find(chapterHref(1));
+  ASSERT_NE(href, std::string::npos);
+  ASSERT_GE(href, sizeof(uint32_t));
+  const uint32_t invalidLength = UINT32_MAX;
+  std::memcpy(malformed.data() + href - sizeof(invalidLength), &invalidLength, sizeof(invalidLength));
+  write(malformed);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  write(original);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+}
+
+TEST(BookMetadataCacheReader, CorruptSpineCountCannotAllocateWindowBeforeBoundsCheck) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  const std::string path = dir + "/book.bin";
+  {
+    std::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
+    const uint16_t count = UINT16_MAX;
+    out.seekp(1 + sizeof(uint32_t));
+    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+  }
+  BookMetadataCache cache(dir);
+  heap::live = heap::peak = 0;
+  heap::counting = true;
+  const auto result = cache.load();
+  heap::counting = false;
+  EXPECT_EQ(result, BookMetadataCache::LoadResult::Unavailable);
+  EXPECT_LT(heap::peak, 1024u);
+}
+
+TEST(BookMetadataCacheWriter, FailedAndInterruptedReplacementPreservesProgressAndCanRetry) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  std::filesystem::create_directories(dir + "/sections");
+  {
+    std::ofstream(dir + "/progress.bin") << "saved position";
+  }
+  {
+    std::ofstream(dir + "/sections/0.bin") << "saved section";
+  }
+  const auto readFile = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string original = readFile(dir + "/book.bin");
+  const std::string progress = readFile(dir + "/progress.bin");
+  const std::string section = readFile(dir + "/sections/0.bin");
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  for (int i = 0; i < 3; ++i) writer.createSpineEntry(chapterHref(i));
+  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+  for (int i = 0; i < 3; ++i) writer.createTocEntry("Chapter " + std::to_string(i), chapterHref(i), "", 1);
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+
+  HalFileTest::failNextWrite = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  HalFileTest::failNextClose = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  HalFileTest::failNextRead = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  HalFileTest::failNextSeek = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  zipEntrySizes.erase(chapterHref(1));
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  zipEntrySizes[chapterHref(1)] = chapterBytes(1);
+  zipCloseFails = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+
+  // Model power loss after FAT removes the destination but before rename.
+  HalFileTest::failNextReplaceAfterRemove = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_FALSE(std::filesystem::exists(dir + "/book.bin"));
+  EXPECT_TRUE(std::filesystem::exists(dir + "/book.bin.tmp"));
+  BookMetadataCache cache(dir);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Rebuild);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  EXPECT_EQ(readFile(dir + "/sections/0.bin"), section);
+  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  EXPECT_EQ(readFile(dir + "/sections/0.bin"), section);
+}
+
+TEST(BookMetadataCacheReader, LoadingChapterSizesDoesNotAllocateEachHref) {
+  const auto sizes = buildBook(cacheDir(), 100);
+  BookMetadataCache cache(cacheDir());
+  HalFileTest::readBytes = 0;
+  heap::allocations = 0;
+  heap::counting = true;
+  const auto result = cache.load();
+  heap::counting = false;
+  const size_t bytes = HalFileTest::readBytes;
+  const size_t allocations = heap::allocations;
+  ASSERT_EQ(result, BookMetadataCache::LoadResult::Loaded);
+  for (size_t i = 0; i < sizes.size(); ++i) EXPECT_EQ(cache.getCumulativeSize(i), sizes[i]);
+  std::printf("load chapter sizes: %zu bytes, %zu allocations\n", bytes, allocations);
+  EXPECT_LT(allocations, 10u);
+}
+
+TEST(BookMetadataCacheWriter, TocIndexReadFailuresPreserveOldMetadataAndProgress) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  {
+    std::ofstream(dir + "/progress.bin") << "saved position";
+  }
+  const auto readFile = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string original = readFile(dir + "/book.bin");
+  const std::string progress = readFile(dir + "/progress.bin");
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  for (int i = 0; i < 400; ++i) writer.createSpineEntry(chapterHref(i));
+  ASSERT_TRUE(writer.endContentOpfPass());
+  HalFileTest::failNextSeek = true;
+  EXPECT_FALSE(writer.beginTocPass());
+  HalFileTest::failNextRead = true;
+  EXPECT_FALSE(writer.beginTocPass());
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  ASSERT_TRUE(writer.beginTocPass());
+  writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
+  HalFileTest::failNextClose = true;
+  EXPECT_FALSE(writer.endTocPass());
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  ASSERT_TRUE(writer.beginTocPass());
+  writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+  zipBatchFails = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+}
+
+TEST(BookMetadataCacheWriter, SmallTocScanReadFailureAbortsPass) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  writer.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+  HalFileTest::failNextRead = true;
+  writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
+  EXPECT_FALSE(writer.endTocPass());
+  BookMetadataCache cache(dir);
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
 }
 
 TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedStrings) {
@@ -117,6 +348,8 @@ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedString
   const std::string anchor(160, 'a');
   zipEntrySizes.clear();
   zipEntrySizes[href] = 123;
+  zipEntrySizes[secondHref] = 0;
+  zipEntrySizes[thirdHref] = 0;
   BookMetadataCache writer(dir);
   ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
   writer.createSpineEntry(href);
@@ -130,7 +363,7 @@ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedString
   ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
 
   BookMetadataCache cache(dir);
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   HalFileTest::readBytes = 0;
   heap::allocations = 0;
   heap::counting = true;
@@ -169,7 +402,7 @@ TEST(BookMetadataCacheReader, TargetedReadsRejectTruncatedEntriesAndRetryFailedS
   const std::string dir = cacheDir();
   buildBook(dir, 3);
   BookMetadataCache cache(dir);
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   const int expected = cache.getSpineEntry(0).tocIndex;
   ASSERT_GE(expected, 0);
   HalFileTest::readBytes = 0;
@@ -245,7 +478,7 @@ TEST(BookMetadataCacheSizes, TruncatedWindowFallsBackToTheTotalBeforeIt) {
   const size_t href = bytes.find(chapterHref(64));
   ASSERT_NE(href, std::string::npos);
   BookMetadataCache cache(cacheDir);
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getCumulativeSize(0), cumulative[0]);
   std::filesystem::resize_file(path, href + chapterHref(64).size());  // just before item 64's size
   EXPECT_EQ(cache.getCumulativeSize(63), cumulative[63]);
@@ -266,7 +499,8 @@ TEST(BookMetadataCacheSizes, SpineIndexForSizeMatchesLinearScan) {
     const std::vector<uint32_t> cumulative = buildBook(cacheDir, spineCount);
     BookMetadataCache scanned(cacheDir);
     BookMetadataCache cache(cacheDir);
-    ASSERT_TRUE(scanned.load() && cache.load());
+    ASSERT_EQ(scanned.load(), BookMetadataCache::LoadResult::Loaded);
+    ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
     std::vector<uint32_t> totals;
     for (int i = 0; i < spineCount; i++) totals.push_back(scanned.getCumulativeSize(i));
     const uint32_t bookSize = cumulative.back();
@@ -323,6 +557,6 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
       chapterHref(0), "", 1);
   ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
   ASSERT_TRUE(cache.buildBookBin("book.epub", {}));
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
 }

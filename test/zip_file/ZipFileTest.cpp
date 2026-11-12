@@ -223,6 +223,43 @@ TEST_F(ZipFileTest, ReportsSizesForStoredAndDeflatedEntries) {
   EXPECT_EQ(sizeOf(zip, "OEBPS/chapter.xhtml"), DEFLATED_TEXT.size());
 }
 
+TEST_F(ZipFileTest, ReportsCloseFailureAndRemainsReusable) {
+  ZipBuilder builder;
+  builder.addStored("content", "text");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  HalFile::failNextClose = true;
+  EXPECT_FALSE(zip.close());
+  EXPECT_FALSE(zip.isOpen());
+  EXPECT_TRUE(zip.close());
+  ASSERT_TRUE(zip.open());
+  EXPECT_TRUE(zip.close());
+}
+
+TEST_F(ZipFileTest, BatchSizeLookupRejectsFailedOrShortNameReads) {
+  ZipBuilder builder;
+  builder.addStored("alpha", "short").addStored("bravo", "a much longer payload");
+  for (const bool shortRead : {false, true}) {
+    install(builder);
+    ZipFile zip(path);
+    ASSERT_TRUE(zip.open());
+    std::deque<ZipFile::SizeTarget> targets = {{ZipFile::fnvHash64("alpha", 5), 5, 0},
+                                               {ZipFile::fnvHash64("bravo", 5), 5, 1}};
+    std::sort(targets.begin(), targets.end(),
+              [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
+    std::deque<uint32_t> sizes(2, 0);
+    const size_t secondName = centralDirOffset + 46 + 5 + 46;
+    if (shortRead)
+      HalFile::shortReadOffset = secondName;
+    else
+      HalFile::failReadOffset = secondName;
+    EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), -1);
+    EXPECT_EQ(sizes[0], 5u);
+    EXPECT_EQ(sizes[1], 0u);
+  }
+}
+
 TEST_F(ZipFileTest, ExtractsStoredAndDeflatedEntriesToMemory) {
   ZipBuilder builder;
   builder.addStored("mimetype", "application/epub+zip")
