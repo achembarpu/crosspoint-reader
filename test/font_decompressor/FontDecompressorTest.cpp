@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "FontDecompressor.h"
+#include "builtinFonts/notosans_16_regular.h"
 
 namespace {
 int allocationsBeforeFailure = -1;
@@ -123,6 +124,45 @@ TEST_F(FontDecompressorTest, ExtractsInterleavedGroupOffsets) {
   EXPECT_EQ(decompressor.getStats().cacheHits, 10u);
 }
 
+TEST_F(FontDecompressorTest, ExtractsSparseGlyphsAcrossGroups) {
+  for (bool interleaved : {false, true}) {
+    for (const char* text : {"HA", "BJ", "G", "IA"}) {
+      Fixture fixture(interleaved);
+      FontDecompressor decompressor;
+      ASSERT_EQ(decompressor.prewarmCache(&fixture.font, text), 0);
+      for (const char* ch = text; *ch; ++ch) fixture.expectGlyph(decompressor, *ch - 'A');
+      EXPECT_EQ(decompressor.getStats().cacheMisses, 0u);
+    }
+  }
+}
+
+TEST_F(FontDecompressorTest, BuiltInEnglishGlyphsMatchFallback) {
+  const EpdFontData& font = notosans_16_regular;
+  FontDecompressor prewarmed;
+  FontDecompressor fallback;
+  ASSERT_EQ(prewarmed.prewarmCache(&font, "The quick brown fox jumps over a lazy dog. fish fluffs\xC3\xA9"), 0);
+  for (uint32_t cp : {uint32_t('T'), uint32_t('q'), uint32_t('f'), uint32_t('i'), uint32_t('s'), uint32_t(0xe9),
+                      uint32_t(0xfb00), uint32_t(0xfb01), uint32_t(0xfb02)}) {
+    uint32_t index = 0;
+    bool found = false;
+    for (uint32_t i = 0; i < font.intervalCount; ++i) {
+      const auto& interval = font.intervals[i];
+      if (cp >= interval.first && cp <= interval.last) {
+        index = interval.offset + cp - interval.first;
+        found = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(found);
+    const auto* warm = prewarmed.getBitmap(&font, &font.glyph[index], index);
+    const auto* cold = fallback.getBitmap(&font, &font.glyph[index], index);
+    ASSERT_NE(warm, nullptr);
+    ASSERT_NE(cold, nullptr);
+    EXPECT_EQ(std::memcmp(warm, cold, font.glyph[index].dataLength), 0) << cp;
+  }
+  EXPECT_EQ(prewarmed.getStats().cacheMisses, 0u);
+}
+
 TEST_F(FontDecompressorTest, FallsBackForGroupThatCouldNotBePrewarmed) {
   Fixture fixture(true);
   FontDecompressor decompressor;
@@ -136,16 +176,61 @@ TEST_F(FontDecompressorTest, FallsBackForGroupThatCouldNotBePrewarmed) {
 }
 
 TEST_F(FontDecompressorTest, SortedInputFallsBackForDecreasingAndAliasedGlyphIndices) {
-  Fixture fixture(false);
-  const EpdUnicodeInterval intervals[] = {{'A', 'C', 0}, {'D', 'F', 1}};
-  fixture.font.intervals = intervals;
-  fixture.font.intervalCount = 2;
-  fixture.font.ligaturePairCount = 0;
+  for (bool interleaved : {false, true}) {
+    Fixture fixture(interleaved);
+    const EpdUnicodeInterval intervals[] = {{'A', 'C', 0}, {'D', 'F', 1}};
+    fixture.font.intervals = intervals;
+    fixture.font.intervalCount = 2;
+    fixture.font.ligaturePairCount = 0;
+    FontDecompressor decompressor;
+    EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "AABCDEFF"), 0);
+    EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 4u * 8u);
+    for (size_t i = 0; i < 4; ++i) fixture.expectGlyph(decompressor, i);
+    EXPECT_EQ(decompressor.getStats().cacheHits, 4u);
+  }
+}
+
+TEST_F(FontDecompressorTest, InterleavedGroupCapSkipsEarlyGlyphWithoutLosingLaterGlyphs) {
+  constexpr uint32_t count = 129;
+  std::vector<EpdGlyph> glyphs(count);
+  std::vector<EpdFontGroup> groups(count);
+  std::vector<uint16_t> groupMap(count);
+  const auto compressed = deflateRaw({0xd3});
+  for (uint32_t i = 0; i < count; ++i) {
+    glyphs[i].width = 4;
+    glyphs[i].height = 1;
+    glyphs[i].dataLength = 1;
+    groups[i] = {0, static_cast<uint32_t>(compressed.size()), 1, 1, i};
+    groupMap[i] = i;
+  }
+  const EpdUnicodeInterval interval{0x400, 0x400 + count - 1, 0};
+  EpdFontData font{};
+  font.bitmap = compressed.data();
+  font.glyph = glyphs.data();
+  font.intervals = &interval;
+  font.intervalCount = 1;
+  font.is2Bit = true;
+  font.groups = groups.data();
+  font.groupCount = count;
+  font.glyphToGroup = groupMap.data();
+  std::string text;
+  for (uint32_t i = count; i > 0; --i) {
+    const uint32_t cp = 0x400 + i - 1;
+    text.push_back(static_cast<char>(0xc0 | (cp >> 6)));
+    text.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+  }
   FontDecompressor decompressor;
-  EXPECT_EQ(decompressor.prewarmCache(&fixture.font, "AABCDEFF"), 0);
-  EXPECT_EQ(decompressor.getStats().pageGlyphsBytes, 4u * 8u);
-  for (size_t i = 0; i < 4; ++i) fixture.expectGlyph(decompressor, i);
-  EXPECT_EQ(decompressor.getStats().cacheHits, 4u);
+  ASSERT_EQ(decompressor.prewarmCache(&font, text.c_str()), 0);
+  for (uint32_t i = 1; i < count; ++i) {
+    const auto* bitmap = decompressor.getBitmap(&font, &glyphs[i], i);
+    ASSERT_NE(bitmap, nullptr);
+    ASSERT_EQ(*bitmap, 0xd3);
+  }
+  EXPECT_EQ(decompressor.getStats().cacheHits, 128u);
+  const auto* fallback = decompressor.getBitmap(&font, &glyphs[0], 0);
+  ASSERT_NE(fallback, nullptr);
+  EXPECT_EQ(*fallback, 0xd3);
+  EXPECT_EQ(decompressor.getStats().cacheMisses, 1u);
 }
 
 TEST_F(FontDecompressorTest, EmptyAndSingleGlyphInputRemainValid) {
