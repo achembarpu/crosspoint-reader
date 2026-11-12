@@ -2,9 +2,14 @@
 #include <functional>
 #include <map>
 #include <string>
+class HalStorage {
+ public:
+  struct ExclusiveStorage {};
+};
 struct FakeStorage {
   using Visitor = bool (*)(const char*, bool, void*);
   std::map<std::string, bool> entries;
+  std::map<std::string, std::string> contents;
   int failScan = 0, scans = 0;
   std::string failRemove;
   bool visitDirectoryChecked(const char* path, Visitor visitor, void* context) {
@@ -20,7 +25,11 @@ struct FakeStorage {
     }
     return true;
   }
-  bool remove(const char* path) { return failRemove != path && entries.erase(path) == 1; }
+  bool remove(const char* path) {
+    if (failRemove == path || entries.erase(path) != 1) return false;
+    contents.erase(path);
+    return true;
+  }
   bool removeDir(const char* path) {
     if (failRemove == path || !entries.erase(path)) return false;
     const std::string prefix = std::string(path) + "/";

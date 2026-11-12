@@ -64,6 +64,8 @@ class Epub {
   bool loadMetadata(std::string& title, std::string& author);
   bool loadSyncMetadata(SyncMetadata& metadata);
   bool clearCache() const;
+  // For a menu cache clear after all section readers have stopped.
+  bool closeMetadataFile() const { return !bookMetadataCache || bookMetadataCache->closeReadFile(); }
   void setupCacheDir() const;
   const std::string& getCachePath() const;
   const std::string& getPath() const;
