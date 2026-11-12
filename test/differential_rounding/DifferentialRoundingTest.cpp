@@ -1,6 +1,8 @@
 #include <Utf8.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -8,6 +10,41 @@
 #include "lib/EpdFont/EpdFont.h"
 #include "lib/EpdFont/EpdFontData.h"
 #include "lib/EpdFont/EpdFontFamily.h"
+
+TEST(EpdFont, AsciiKerningSearchMatchesFullSortedTable) {
+  std::array<uint16_t, 256> left{}, right{};
+  std::array<uint8_t, 256> leftClasses{}, rightClasses{};
+  const int8_t matrix[] = {-8, -4, -1, 2, 0, 3, 5, 7, 9};
+  for (int shape = 0; shape < 4; ++shape) {
+    const uint16_t count = shape == 3 ? 63 : 256;
+    for (uint16_t i = 0; i < count; ++i) {
+      left[i] = shape == 0 ? i * 3 : shape == 2 ? i / 2 : i;
+      right[i] = shape == 0 ? i * 2 : shape == 2 ? i / 3 : i;
+      leftClasses[i] = i % 3 + 1;
+      rightClasses[i] = (i + 1) % 3 + 1;
+    }
+    EpdFontData data{};
+    data.kernLeftCodepoints = left.data();
+    data.kernRightCodepoints = right.data();
+    data.kernLeftClassIds = leftClasses.data();
+    data.kernRightClassIds = rightClasses.data();
+    data.kernLeftEntryCount = count;
+    data.kernRightEntryCount = count;
+    data.kernLeftClassCount = 3;
+    data.kernRightClassCount = 3;
+    data.kernMatrix = matrix;
+    const EpdFont font(&data);
+    for (uint32_t cp = 0; cp < 512; ++cp) {
+      const uint16_t other = (cp * 37 + 11) % 512;
+      const auto l = std::lower_bound(left.begin(), left.begin() + count, cp);
+      const auto r = std::lower_bound(right.begin(), right.begin() + count, other);
+      const int expected = l != left.begin() + count && *l == cp && r != right.begin() + count && *r == other
+                               ? matrix[(leftClasses[l - left.begin()] - 1) * 3 + rightClasses[r - right.begin()] - 1]
+                               : 0;
+      ASSERT_EQ(font.getKerning(cp, other), expected) << "shape=" << shape << " cp=" << cp;
+    }
+  }
+}
 
 // ============================================================================
 // Synthetic test font

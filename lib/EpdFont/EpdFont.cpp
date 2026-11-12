@@ -104,6 +104,13 @@ static uint8_t lookupKernClassSplit(const uint16_t* codepoints, const uint8_t* c
     return 0;
   }
   const auto target = static_cast<uint16_t>(cp);
+  // Many built-in fonts put all ASCII kerning entries in the first 64 slots.
+  // The boundary check also keeps the first match if entries are duplicated.
+  if (target < 128 && count > 64 && codepoints[63] >= target) {
+    const uint16_t* end = codepoints + 64;
+    const auto it = std::lower_bound(codepoints, end, target);
+    return (it != end && *it == target) ? classIds[it - codepoints] : 0;
+  }
   const uint16_t* end = codepoints + count;
   const auto it = std::lower_bound(codepoints, end, target);
   return (it != end && *it == target) ? classIds[it - codepoints] : 0;
