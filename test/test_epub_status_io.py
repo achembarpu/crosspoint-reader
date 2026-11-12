@@ -83,10 +83,7 @@ struct Section {
   bool isBuilding() const { return false; }
 };
 struct Epub {
-  struct TocItem { std::string title, href, anchor; };
   std::string title = std::string(64, 'T');
-  std::string href = std::string(160, 'H');
-  std::string anchor = std::string(80, 'A');
   mutable int spineReads = 0;
   mutable int tocReads = 0;
   mutable size_t metadataBytes = 0;
@@ -95,14 +92,13 @@ struct Epub {
   float calculateProgress(int, float page) const { return page; }
   int getTocIndexForSpineIndex(int) const {
     ++spineReads;
-    metadataBytes += href.size();
-    std::string loadedHref = href;
+    metadataBytes += 10;  // lookup offset, href length, index
     return missingIndex ? -1 : 0;
   }
-  TocItem getTocItem(int) const {
+  std::string getTocTitle(int) const {
     ++tocReads;
-    metadataBytes += (emptyTitle ? 0 : title.size()) + href.size() + anchor.size();
-    return {emptyTitle ? std::string{} : title, href, anchor};
+    metadataBytes += 8 + (emptyTitle ? 0 : title.size());  // lookup offset, length, title
+    return emptyTitle ? std::string{} : title;
   }
   std::string getTitle() const { return "Book title"; }
 };

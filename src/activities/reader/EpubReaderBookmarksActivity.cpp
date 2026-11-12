@@ -52,7 +52,7 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
   bookmarkRowItems.reserve(bookmarks.size());
   for (const auto& bookmark : bookmarks) {
     const auto tocIndex = epub->getTocIndexForSpineIndex(bookmark.computedSpineIndex);
-    const auto tocTitle = (tocIndex >= 0) ? epub->getTocItem(tocIndex).title : tr(STR_UNNAMED);
+    const auto tocTitle = (tocIndex >= 0) ? epub->getTocTitle(tocIndex) : tr(STR_UNNAMED);
     std::string subtitle = std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "% - ";
     if (bookmark.computedChapterPageCount > 0) {
       subtitle += std::to_string(bookmark.computedChapterProgress + 1) + "/" +
