@@ -4,10 +4,14 @@
 #include <GfxRenderer.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -1998,6 +2002,129 @@ TEST_F(ChapterBlockDecorationTest, AncestorShadePaintsBeforeNestedBorders) {
 }
 
 }  // namespace
+
+TEST(TextBlockStyleCache, MatchesExistingBytesAndUsesOneStyleIoCall) {
+  BlockStyle style;
+  style.alignment = CssTextAlign::Right;
+  style.textAlignDefined = true;
+  style.marginTop = -12;
+  style.marginBottom = 23;
+  style.marginLeft = -34;
+  style.marginRight = 45;
+  style.paddingTop = 56;
+  style.paddingBottom = -67;
+  style.paddingLeft = 78;
+  style.paddingRight = -89;
+  style.textIndent = 91;
+  style.textIndentDefined = true;
+  style.isRtl = true;
+  style.directionDefined = true;
+  style.characterSpacing = -3;
+  style.fontId = 123456;
+
+  // Reference the original field-by-field wire encoding, not BlockStyle's
+  // padded in-memory representation.
+  std::vector<uint8_t> styleBytes;
+  const auto append = [&](const auto& value) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+    styleBytes.insert(styleBytes.end(), bytes, bytes + sizeof(value));
+  };
+  append(style.alignment);
+  append(style.textAlignDefined);
+  append(style.marginTop);
+  append(style.marginBottom);
+  append(style.marginLeft);
+  append(style.marginRight);
+  append(style.paddingTop);
+  append(style.paddingBottom);
+  append(style.paddingLeft);
+  append(style.paddingRight);
+  append(style.textIndent);
+  append(style.textIndentDefined);
+  append(style.isRtl);
+  append(style.directionDefined);
+  append(style.characterSpacing);
+  append(style.fontId);
+
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-style-cache.bin";
+  for (bool withWordFont : {false, true}) {
+    const std::vector<std::string> words = withWordFont ? std::vector<std::string>{"word"} : std::vector<std::string>{};
+    const std::vector<int16_t> positions(words.size(), 0);
+    const std::vector<EpdFontFamily::Style> styles(words.size(), EpdFontFamily::REGULAR);
+    TextBlock block(words, positions, styles, {}, {}, style);
+    ASSERT_TRUE(block.valid());
+    if (withWordFont) {
+      const uint8_t slots[] = {1};
+      const int32_t fonts[] = {345, 0, 0};
+      ASSERT_TRUE(block.setWordFonts(slots, fonts));
+    }
+    {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "wb"));
+      HalFileTest::writeCalls = 0;
+      ASSERT_TRUE(block.serialize(file));
+      if (!withWordFont) EXPECT_EQ(HalFileTest::writeCalls, 5u);  // four header fields + one style block
+    }
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    const size_t suffix = withWordFont ? 1 + sizeof(int32_t) * TextBlock::MAX_WORD_FONTS + 1 : 1;
+    ASSERT_GE(bytes.size(), styleBytes.size() + suffix);
+    const auto styleStart = bytes.end() - static_cast<ptrdiff_t>(styleBytes.size() + suffix);
+    EXPECT_TRUE(std::equal(styleBytes.begin(), styleBytes.end(), styleStart));
+    EXPECT_EQ(*(styleStart + static_cast<ptrdiff_t>(styleBytes.size())), withWordFont ? 1 : 0);
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    HalFileTest::readCalls = 0;
+    const auto restored = TextBlock::deserialize(file);
+    ASSERT_NE(restored, nullptr);
+    if (!withWordFont) EXPECT_EQ(HalFileTest::readCalls, 5u);
+    const auto& restoredStyle = restored->getBlockStyle();
+    EXPECT_EQ(restoredStyle.alignment, style.alignment);
+    EXPECT_EQ(restoredStyle.textAlignDefined, style.textAlignDefined);
+    EXPECT_EQ(restoredStyle.marginTop, style.marginTop);
+    EXPECT_EQ(restoredStyle.marginBottom, style.marginBottom);
+    EXPECT_EQ(restoredStyle.marginLeft, style.marginLeft);
+    EXPECT_EQ(restoredStyle.marginRight, style.marginRight);
+    EXPECT_EQ(restoredStyle.paddingTop, style.paddingTop);
+    EXPECT_EQ(restoredStyle.paddingBottom, style.paddingBottom);
+    EXPECT_EQ(restoredStyle.paddingLeft, style.paddingLeft);
+    EXPECT_EQ(restoredStyle.paddingRight, style.paddingRight);
+    EXPECT_EQ(restoredStyle.textIndent, style.textIndent);
+    EXPECT_EQ(restoredStyle.textIndentDefined, style.textIndentDefined);
+    EXPECT_EQ(restoredStyle.isRtl, style.isRtl);
+    EXPECT_EQ(restoredStyle.directionDefined, style.directionDefined);
+    EXPECT_EQ(restoredStyle.characterSpacing, style.characterSpacing);
+    EXPECT_EQ(restoredStyle.fontId, style.fontId);
+    if (withWordFont) EXPECT_EQ(restored->wordFontId(0, 7), 345);
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(TextBlockStyleCache, RejectsShortStyleReadAndWrite) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-short-style-cache.bin";
+  TextBlock block({}, {}, {}, {}, {});
+  ASSERT_TRUE(block.valid());
+  constexpr size_t headerBytes = 2 + 1 + 2 + 2;
+  constexpr size_t styleBytes = 29;
+  for (size_t count = 0; count < styleBytes; ++count) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    file.limitWritesTo(headerBytes + count);
+    EXPECT_FALSE(block.serialize(file)) << "style bytes=" << count;
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(block.serialize(file));
+  }
+  for (size_t count = 0; count < styleBytes; ++count) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    file.limitReadsTo(headerBytes + count);
+    EXPECT_EQ(TextBlock::deserialize(file), nullptr) << "style bytes=" << count;
+  }
+  std::filesystem::remove(path);
+}
 
 TEST(ParagraphIndentation, OverridesNonnegativeCssAndPreservesHangingIndent) {
   GfxRenderer renderer;

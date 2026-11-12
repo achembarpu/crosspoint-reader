@@ -7,11 +7,40 @@
 #include <MemoryManager.h>
 #include <Serialization.h>
 
+#include <array>
 #include <cstring>
 #include <string_view>
 
 #include "../../../../src/fontIds.h"
 #include "../CjkBreaks.h"
+
+namespace {
+// These are the existing serialized fields in their existing order, without
+// the padding and layout-only members present in BlockStyle itself.
+template <typename Style, typename Visitor>
+void visitCachedStyle(Style& style, Visitor&& visit) {
+  visit(style.alignment);
+  visit(style.textAlignDefined);
+  visit(style.marginTop);
+  visit(style.marginBottom);
+  visit(style.marginLeft);
+  visit(style.marginRight);
+  visit(style.paddingTop);
+  visit(style.paddingBottom);
+  visit(style.paddingLeft);
+  visit(style.paddingRight);
+  visit(style.textIndent);
+  visit(style.textIndentDefined);
+  visit(style.isRtl);
+  visit(style.directionDefined);
+  visit(style.characterSpacing);
+  visit(style.fontId);
+}
+
+constexpr size_t CACHED_STYLE_BYTES = sizeof(CssTextAlign) + 4 * sizeof(bool) + 9 * sizeof(int16_t) + sizeof(int8_t) +
+                                      sizeof(int32_t) + sizeof(uint8_t);  // includes the following font flag
+static_assert(CACHED_STYLE_BYTES <= 64, "cached line style should fit on the stack");
+}  // namespace
 
 size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes) {
   // Layout documented in TextBlock.h: 16-bit arrays first, then 8-bit arrays, then text.
@@ -480,27 +509,28 @@ bool TextBlock::serialize(HalFile& file) const {
     serialization::writeString(file, (i < rubyTexts.size()) ? rubyTexts[i] : std::string());
   }
 
-  // Style (alignment + margins/padding/indent)
-  serialization::writePod(file, blockStyle.alignment);
-  serialization::writePod(file, blockStyle.textAlignDefined);
-  serialization::writePod(file, blockStyle.marginTop);
-  serialization::writePod(file, blockStyle.marginBottom);
-  serialization::writePod(file, blockStyle.marginLeft);
-  serialization::writePod(file, blockStyle.marginRight);
-  serialization::writePod(file, blockStyle.paddingTop);
-  serialization::writePod(file, blockStyle.paddingBottom);
-  serialization::writePod(file, blockStyle.paddingLeft);
-  serialization::writePod(file, blockStyle.paddingRight);
-  serialization::writePod(file, blockStyle.textIndent);
-  serialization::writePod(file, blockStyle.textIndentDefined);
-  serialization::writePod(file, blockStyle.isRtl);
-  serialization::writePod(file, blockStyle.directionDefined);
-  serialization::writePod(file, blockStyle.characterSpacing);
-  serialization::writePod(file, blockStyle.fontId);
-
-  // Per-word fonts: a flag, then the font table and one slot per word.
+  // Keep the existing byte order while writing the style and font flag in one call.
   const uint8_t hasWordFonts = wordFontData ? 1 : 0;
-  serialization::writePod(file, hasWordFonts);
+  std::array<uint8_t, CACHED_STYLE_BYTES> serializedStyle{};
+  size_t styleOffset = 0;
+  bool validStyleSize = true;
+  const auto append = [&](const auto& value) {
+    if (sizeof(value) > serializedStyle.size() - styleOffset) {
+      validStyleSize = false;
+      return;
+    }
+    memcpy(serializedStyle.data() + styleOffset, &value, sizeof(value));
+    styleOffset += sizeof(value);
+  };
+  visitCachedStyle(blockStyle, append);
+  append(hasWordFonts);
+  if (!validStyleSize || styleOffset != serializedStyle.size() ||
+      file.write(serializedStyle.data(), serializedStyle.size()) != serializedStyle.size()) {
+    LOG_ERR("TXB", "Serialization failed: line style");
+    return false;
+  }
+
+  // Per-word fonts: the font table and one slot per word follow the flag.
   if (hasWordFonts) {
     const size_t size = sizeof(int32_t) * MAX_WORD_FONTS + numWords;
     if (file.write(wordFontData.get(), size) != size) {
@@ -593,27 +623,31 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
     block->rubyTexts[i] = std::move(scratch);
   }
 
-  // Style (alignment + margins/padding/indent)
+  // Read the style and following font flag without changing the cache format.
   BlockStyle& blockStyle = block->blockStyle;
-  serialization::readPod(file, blockStyle.alignment);
-  serialization::readPod(file, blockStyle.textAlignDefined);
-  serialization::readPod(file, blockStyle.marginTop);
-  serialization::readPod(file, blockStyle.marginBottom);
-  serialization::readPod(file, blockStyle.marginLeft);
-  serialization::readPod(file, blockStyle.marginRight);
-  serialization::readPod(file, blockStyle.paddingTop);
-  serialization::readPod(file, blockStyle.paddingBottom);
-  serialization::readPod(file, blockStyle.paddingLeft);
-  serialization::readPod(file, blockStyle.paddingRight);
-  serialization::readPod(file, blockStyle.textIndent);
-  serialization::readPod(file, blockStyle.textIndentDefined);
-  serialization::readPod(file, blockStyle.isRtl);
-  serialization::readPod(file, blockStyle.directionDefined);
-  serialization::readPod(file, blockStyle.characterSpacing);
-  serialization::readPod(file, blockStyle.fontId);
-
+  std::array<uint8_t, CACHED_STYLE_BYTES> serializedStyle{};
+  const int styleBytesRead = file.read(serializedStyle.data(), serializedStyle.size());
+  if (styleBytesRead != static_cast<int>(serializedStyle.size())) {
+    LOG_ERR("TXB", "Deserialization failed: line style");
+    return nullptr;
+  }
+  size_t styleOffset = 0;
+  bool validStyleSize = true;
+  const auto read = [&](auto& value) {
+    if (sizeof(value) > serializedStyle.size() - styleOffset) {
+      validStyleSize = false;
+      return;
+    }
+    memcpy(&value, serializedStyle.data() + styleOffset, sizeof(value));
+    styleOffset += sizeof(value);
+  };
+  visitCachedStyle(blockStyle, read);
   uint8_t hasWordFonts = 0;
-  serialization::readPod(file, hasWordFonts);
+  read(hasWordFonts);
+  if (!validStyleSize || styleOffset != serializedStyle.size()) {
+    LOG_ERR("TXB", "Deserialization failed: line style size");
+    return nullptr;
+  }
   if (hasWordFonts > 1) {
     LOG_ERR("TXB", "Deserialization failed: bad word font flag %u", hasWordFonts);
     return nullptr;
