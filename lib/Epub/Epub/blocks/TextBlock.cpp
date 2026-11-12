@@ -91,7 +91,8 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
   // Same invariant as deserialize(): a block never holds an all-empty rubyTexts, so a
   // ruby-less line costs nothing beyond its arena. Normalize other callers' all-empty
   // vectors as well; move-assigning an empty vector frees the buffer (clear() would not).
-  if (!hasRuby()) {
+  if (std::none_of(this->rubyTexts.begin(), this->rubyTexts.end(),
+                   [](const std::string& text) { return !text.empty(); })) {
     this->rubyTexts = std::vector<std::string>{};
   }
 
@@ -172,12 +173,7 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
   }
 }
 
-bool TextBlock::hasRuby() const {
-  for (const auto& rt : rubyTexts) {
-    if (!rt.empty()) return true;
-  }
-  return false;
-}
+bool TextBlock::hasRuby() const { return !rubyTexts.empty(); }
 
 bool TextBlock::setWordFonts(const uint8_t* slots, const int32_t (&fonts)[MAX_WORD_FONTS]) {
   wordFontData = makeUniqueNoThrow<uint8_t[]>(sizeof(fonts) + numWords);
@@ -259,7 +255,12 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   const bool blockHasRuby = hasRuby();
   std::vector<RubyDrawInfo> rubies;
   if (blockHasRuby && !scanning) {
-    rubies.resize(numWords);
+    // Sparse ruby lines need draw state only for non-empty annotations.
+    const auto end = rubyTexts.begin() + std::min<size_t>(numWords, rubyTexts.size());
+    const size_t rubyCount =
+        std::count_if(rubyTexts.begin(), end, [](const std::string& text) { return !text.empty(); });
+    rubies.resize(rubyCount);
+    size_t rubyIndex = 0;
     for (uint16_t i = 0; i < numWords; i++) {
       if (i < rubyTexts.size() && !rubyTexts[i].empty() && (wordStyle(i) & EpdFontFamily::RUBY_CONTINUE) == 0) {
         int groupWordCount = 1;
@@ -277,7 +278,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
             renderer.getTextAdvanceX(fontId, wordText(lastWordIdx), wordStyle(lastWordIdx), tracking);
         const int groupActualWidth = (xposArr[lastWordIdx] + lastWordWidth) - xposArr[i];
 
-        RubyDrawInfo& info = rubies[i];
+        RubyDrawInfo& info = rubies[rubyIndex++];
         info.text = rubyTexts[i];
         info.baseDir = baseDir;
         info.x = leaderWordX - (rubyWidth - groupActualWidth) / 2;  // default: centered
@@ -352,7 +353,8 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
 
   // Loop-invariant: hoisted out of the word loop so rubyTexts is scanned once,
   // not once per word.
-  const int rubyShift = getRubyShift(ascender);
+  const int rubyShift = blockHasRuby ? ascender / 2 : 0;
+  size_t rubyIndex = 0;
 
   for (uint16_t i = 0; i < numWords; i++) {
     const char* word = wordText(i);
@@ -408,7 +410,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
         renderer.drawText(fontId, 0, 0, rubyTexts[i].c_str(), true, EpdFontFamily::SUP);
       } else {
         const int rubyY = wordY - ascender;
-        const RubyDrawInfo& ruby = rubies[i];
+        const RubyDrawInfo& ruby = rubies[rubyIndex++];
         if (ruby.spread == 0) {
           renderer.drawText(fontId, ruby.x, rubyY, rubyTexts[i].c_str(), true, EpdFontFamily::SUP, ruby.baseDir,
                             tracking);
