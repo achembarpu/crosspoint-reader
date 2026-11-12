@@ -126,6 +126,9 @@ class BookMetadataCache {
                                 uint32_t& total, uint32_t& first, uint16_t* spineCount = nullptr);
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
+  // Read only the fields needed by reader status, without allocating hrefs.
+  int getSpineTocIndex(int index);
+  std::string getTocTitle(int index);
   // Cumulative byte size up to and including the given spine item (0 if out of range
   // or not loaded).
   uint32_t getCumulativeSize(int index) const;

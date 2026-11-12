@@ -7,6 +7,7 @@
 #include <ZipFile.h>
 
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -654,6 +655,49 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
   serialization::readPod(bookFile, tocEntryPos);
   bookFile.seek(tocEntryPos);
   return readTocEntry(bookFile);
+}
+
+int BookMetadataCache::getSpineTocIndex(const int index) {
+  if (!loaded || index < 0 || index >= static_cast<int>(spineCount)) return -1;
+  HalStorage::ExclusiveStorage storage;
+  uint32_t entryPos = 0;
+  uint32_t hrefLength = 0;
+  int16_t tocIndex = -1;
+  const uint64_t fileSize = bookFile.fileSize64();
+  const uint64_t lutPos = static_cast<uint64_t>(lutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(index);
+  if (lutPos > fileSize || fileSize - lutPos < sizeof(entryPos) || !bookFile.seek64(lutPos) ||
+      !serialization::tryReadPod(bookFile, entryPos) || entryPos > fileSize ||
+      fileSize - entryPos < sizeof(hrefLength) || !bookFile.seek64(entryPos) ||
+      !serialization::tryReadPod(bookFile, hrefLength))
+    return -1;
+  const uint64_t afterLength = static_cast<uint64_t>(entryPos) + sizeof(hrefLength);
+  const uint64_t tail = sizeof(uint32_t) + sizeof(tocIndex);
+  if (fileSize - afterLength < tail || hrefLength > fileSize - afterLength - tail ||
+      !bookFile.seek64(afterLength + hrefLength + sizeof(uint32_t)) || !serialization::tryReadPod(bookFile, tocIndex))
+    return -1;
+  return tocIndex;
+}
+
+std::string BookMetadataCache::getTocTitle(const int index) {
+  if (!loaded || index < 0 || index >= static_cast<int>(tocCount)) return {};
+  HalStorage::ExclusiveStorage storage;
+  uint32_t entryPos = 0;
+  uint32_t titleLength = 0;
+  const uint64_t fileSize = bookFile.fileSize64();
+  const uint64_t lutPos = static_cast<uint64_t>(lutOffset) +
+                          sizeof(uint32_t) * (static_cast<uint64_t>(spineCount) + static_cast<uint64_t>(index));
+  std::string title;
+  if (lutPos > fileSize || fileSize - lutPos < sizeof(entryPos) || !bookFile.seek64(lutPos) ||
+      !serialization::tryReadPod(bookFile, entryPos) || entryPos > fileSize || fileSize - entryPos < sizeof(uint32_t) ||
+      !bookFile.seek64(entryPos) || !serialization::tryReadPod(bookFile, titleLength))
+    return {};
+  const uint64_t afterLength = static_cast<uint64_t>(entryPos) + sizeof(titleLength);
+  if (titleLength > fileSize - afterLength || titleLength > title.max_size() ||
+      titleLength > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+    return {};
+  title.resize(titleLength);
+  if (titleLength && bookFile.read(&title[0], titleLength) != static_cast<int>(titleLength)) return {};
+  return title;
 }
 
 BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(HalFile& file) const {
