@@ -95,16 +95,17 @@ The File Manager page can:
 - Upload files, using WebSocket upload when available and HTTP upload as a fallback
 - Create folders
 - Download files
-- Rename files
-- Move files into existing folders
 - Delete one or more selected files or empty folders, hidden ones included
   (shown when **Show Hidden Files** is on)
 
+Web file-manager rename and move are temporarily unavailable to protect reading
+state. This also applies to files without reading state.
+
 Uploads do not replace a file that has the same name: the upload fails with
 "File already exists". API clients can replace a file with
-`POST /upload?overwrite=1` (see `webserver-endpoints.md`). When EPUB files are
-replaced, moved, renamed, or deleted through the web server, the matching book
-cache is cleared so stale metadata is not reused.
+`POST /upload?overwrite=1` (see [endpoint details](webserver-endpoints.md)).
+Replacing a book removes rebuildable cache data while preserving its saved
+reading position.
 
 ### Settings
 

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -201,6 +202,24 @@ def run(binary, repo, root):
             status, body = request("/books/sample.epub", "PUT", data, {"Content-Type": "application/epub+zip"})
             check(status == 204, f"WebDAV replacement returned {status}: {body[:200]!r}")
             check_state(data)
+
+            # The web file manager must refuse moves before touching any
+            # book, progress or protection sidecar.
+            key = sd / "books/sample.epub.key"
+            key.write_bytes(b"saved key")
+            for endpoint, fields in (
+                ("/rename", {"path": "/books/sample.epub", "name": "renamed.epub"}),
+                ("/move", {"path": "/books/sample.epub", "dest": "/"}),
+            ):
+                status, reply = request(endpoint, "POST", urllib.parse.urlencode(fields).encode(),
+                                        {"Content-Type": "application/x-www-form-urlencoded"})
+                check(status == 409 and b"temporarily unavailable" in reply,
+                      f"{endpoint} did not explain its refusal: {status} {reply!r}")
+                check_state(data)
+                check(key.read_bytes() == b"saved key", f"{endpoint} changed the key")
+            check(not (sd / "books/renamed.epub").exists() and not (sd / "sample.epub").exists(),
+                  "web move created a destination")
+            key.unlink()
 
             data = multipart.read_bytes()
             boundary = "CrossPointTransferTest"
