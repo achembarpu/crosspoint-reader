@@ -5,6 +5,7 @@
 #include <Logging.h>
 #include <Utf8.h>
 
+#include <algorithm>
 #include <cstdlib>
 
 // Decompressed-glyph page slots and the hot-group buffers are placed in PSRAM
@@ -268,26 +269,47 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
   uint32_t neededGlyphs[MAX_PAGE_GLYPHS];
   uint16_t glyphCount = 0;
   bool glyphCapWarned = false;
-
   const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8Text);
+  // Scanner input is normally sorted. A decreasing index switches to the
+  // original arbitrary-order path, including for aliased font intervals.
   while (*p) {
+    const unsigned char* const start = p;
     uint32_t cp = utf8NextCodepoint(&p);
     if (cp == 0) break;
 
     int32_t glyphIdx = findGlyphIndex(fontData, cp);
     if (glyphIdx < 0) continue;
+    const uint32_t index = static_cast<uint32_t>(glyphIdx);
+    if (glyphCount > 0 && index < neededGlyphs[glyphCount - 1]) {
+      p = start;
+      break;
+    }
+    if (glyphCount > 0 && index == neededGlyphs[glyphCount - 1]) continue;
+    if (glyphCount < MAX_PAGE_GLYPHS) {
+      neededGlyphs[glyphCount++] = index;
+    } else if (!glyphCapWarned) {
+      LOG_DBG("FDC", "Glyph cap (%u) reached during prewarm; excess glyphs will use hot-group fallback",
+              MAX_PAGE_GLYPHS);
+      glyphCapWarned = true;
+    }
+  }
 
-    // Deduplicate
+  while (*p) {
+    uint32_t cp = utf8NextCodepoint(&p);
+    if (cp == 0) break;
+    int32_t glyphIdx = findGlyphIndex(fontData, cp);
+    if (glyphIdx < 0) continue;
+    const uint32_t index = static_cast<uint32_t>(glyphIdx);
     bool found = false;
     for (uint16_t i = 0; i < glyphCount; i++) {
-      if (neededGlyphs[i] == static_cast<uint32_t>(glyphIdx)) {
+      if (neededGlyphs[i] == index) {
         found = true;
         break;
       }
     }
     if (!found) {
       if (glyphCount < MAX_PAGE_GLYPHS) {
-        neededGlyphs[glyphCount++] = static_cast<uint32_t>(glyphIdx);
+        neededGlyphs[glyphCount++] = index;
       } else if (!glyphCapWarned) {
         LOG_DBG("FDC", "Glyph cap (%u) reached during prewarm; excess glyphs will use hot-group fallback",
                 MAX_PAGE_GLYPHS);
@@ -385,15 +407,25 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     slot.glyphs[i] = {neededGlyphs[i], 0, 0};
   }
 
-  // Sort by glyphIndex for binary search in getBitmap()
+  // Insertion sort is cheap for the usual sorted scan. Bound its shifts and
+  // finish with in-place heap sort for reverse or otherwise disordered input.
+  const size_t shiftBudget = static_cast<size_t>(glyphCount) * 2;
+  size_t shifts = 0;
   for (uint16_t i = 1; i < glyphCount; i++) {
     PageGlyphEntry key = slot.glyphs[i];
     int j = i - 1;
     while (j >= 0 && slot.glyphs[j].glyphIndex > key.glyphIndex) {
       slot.glyphs[j + 1] = slot.glyphs[j];
+      ++shifts;
       j--;
     }
     slot.glyphs[j + 1] = key;
+    if (shifts > shiftBudget) {
+      const auto byIndex = [](const PageGlyphEntry& a, const PageGlyphEntry& b) { return a.glyphIndex < b.glyphIndex; };
+      std::make_heap(slot.glyphs, slot.glyphs + glyphCount, byIndex);
+      std::sort_heap(slot.glyphs, slot.glyphs + glyphCount, byIndex);
+      break;
+    }
   }
 
   // Step 3b: Pre-scan to compute each needed glyph's byte-aligned offset within its group.
