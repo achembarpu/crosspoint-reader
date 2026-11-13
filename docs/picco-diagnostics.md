@@ -1,0 +1,97 @@
+# Picco USB diagnostics
+
+This interface is for a Picco running this project's firmware. It is disabled
+by default. Enable **Settings → System → USB diagnostics**, or use `on` below;
+both change the same saved setting. `off` stops CrossPoint serial logging,
+diagnostic snapshots and injected input. Crash-report error history remains
+enabled. ROM, ESP-IDF and SDK messages outside CrossPoint's logger can still
+appear, particularly during boot. The regular on-device screenshot feature is
+independent of this setting.
+
+The USB connection has no authentication. Anyone with serial access can enable
+diagnostics and send input, including input that changes settings or files.
+Keep the cable and host under your control. USB Drive mode and the storage
+recovery loop suspend this interface. The tool never flashes firmware.
+
+From this checkout, with the existing `.venv` dependencies installed:
+
+```sh
+PICCO_PORT=/dev/cu.usbmodem21101  # Replace with the verified device port.
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" status
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" on
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" state
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" stats
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" key next
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" tap 240 400
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" swipe 350 400 100 400
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" frame /private/tmp/picco-frame.pbm
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" off
+```
+
+`state` reports the current activity, orientation, logical screen dimensions,
+and whether input can be accepted. Tap and swipe coordinates use those logical
+dimensions. Key, tap and swipe responses mean an event was queued, not that a
+particular action succeeded. Wait for the resulting screen and inspect it before
+issuing the next action. A busy response means retry after the screen settles.
+No automatic retry is made after a timeout: the action might have happened.
+Synthetic input bypasses physical sensors, so it cannot verify calibration,
+button wiring, holds, multi-touch, drag paths or power-button behavior.
+
+The framebuffer capture is a single black-and-white firmware buffer, copied
+under the render lock into temporary PSRAM. It does not capture grayscale panel
+planes, physical display quality, or the actual state of the glass. The PBM is
+in native 800×480 panel coordinates; the response records orientation. Capture
+allocates one framebuffer-sized PSRAM block until `D END`, disabling diagnostics,
+or 60 seconds of inactivity. The host verifies a checksum before creating the
+output and refuses to overwrite an existing file.
+
+For a baseline, return to Home and run:
+
+```sh
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" restart
+```
+
+This requests the same software restart to Home as the existing Settings
+restart action. It does not erase storage or restore settings. It is rejected
+away from a settled Home screen so it does not interrupt a book or transfer.
+Reconnect after the device boots; a lost acknowledgment does not prove the
+restart failed. A software restart is not a cold power cycle, and caches and
+settings on the SD card survive it. The UI restart action remains available.
+
+## Recording and analysis
+
+```sh
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" \
+  --trace /private/tmp/picco-session.jsonl sample --seconds 60 --interval 2
+.venv/bin/python tools/picco/device.py analyze /private/tmp/picco-session.jsonl
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" monitor --seconds 30
+```
+
+`monitor` is passive and can observe older firmware. `sample` requests stats;
+the diagnostic protocol requires this firmware and must be enabled. Traces can
+include book names, paths, settings and other private data. Keep them local,
+do not commit them, and remove them when no longer needed. Trace files are
+created exclusively and never overwritten.
+
+Stats include uptime, CPU clock, internal RAM and PSRAM free/total/minimum and
+largest contiguous block, main-loop maximum elapsed time since boot, loop-task
+stack low-water mark, and current activity. Per-core busy estimates use the
+change in ESP-IDF idle-task runtime counters divided by elapsed timer time;
+they include measurement and scheduling effects and are not hardware cycle
+profiles. The first sample has no utilization estimate. One counter wrap is
+handled; a restart, an interval of at least 2³² microseconds, or an idle delta
+greater than the elapsed time invalidates a sample pair. Sampling, serial logs,
+screenshots and input all perturb timing; compare runs with the same diagnostic
+settings and sampling rate. Serial log lines can be dropped while a diagnostic
+response is being sent or when the USB transport is congested, so a trace is
+not a lossless execution record. SDK and ROM output bypasses the response lock
+and can interrupt a response; treat a timeout or malformed response as an
+unknown outcome for an input or restart. The maximum loop time includes time spent
+waiting in an activity and is not a CPU utilization measurement.
+
+The serial client deliberately avoids pyserial DTR/RTS ioctls because they can
+reset the ESP32. The operating system and USB driver may still change control
+lines when a port is opened or closed; reset-free attach is not guaranteed.
+Opening the monitor once on the connected device produced a USB serial reset
+before this precaution was added. Do not assume attach is non-disruptive until
+it has been verified on the target host and firmware.
