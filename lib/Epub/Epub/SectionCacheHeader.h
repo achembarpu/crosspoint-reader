@@ -24,7 +24,8 @@ struct Header {
 // Read the existing serialized fields in one operation. A short read or failed
 // seek is ambiguous; the caller must not replace or delete the old cache.
 template <typename File>
-LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version, uint8_t partialVersion, Header& out) {
+LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version, uint8_t partialVersion, Header& out,
+                      bool ignoreLayout = false) {
   static_assert(sizeof(bool) == sizeof(uint8_t));
   std::array<uint8_t, HEADER_SIZE> bytes{};
   const int bytesRead = file.read(bytes.data(), bytes.size());
@@ -62,13 +63,15 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   read(listItems);
   read(visible);
   if (extraSpacing > 1 || hyphenation > 1 || embeddedStyle > 1 || focus > 1) return LoadResult::Unavailable;
-  if (spec.fontId != cached.fontId || spec.lineCompression != cached.lineCompression ||
-      spec.extraParagraphSpacing != (extraSpacing != 0) || spec.paragraphIndentSpaces != cached.paragraphIndentSpaces ||
-      spec.paragraphAlignment != cached.paragraphAlignment || spec.viewportWidth != cached.viewportWidth ||
-      spec.viewportHeight != cached.viewportHeight || spec.hyphenationEnabled != (hyphenation != 0) ||
-      spec.embeddedStyle != (embeddedStyle != 0) || spec.imageRendering != cached.imageRendering ||
-      spec.focusReadingEnabled != (focus != 0) || spec.characterSpacing != cached.characterSpacing ||
-      spec.wordSpacingPercent != cached.wordSpacingPercent || spec.publisherFonts != cached.publisherFonts)
+  if (!ignoreLayout &&
+      (spec.fontId != cached.fontId || spec.lineCompression != cached.lineCompression ||
+       spec.extraParagraphSpacing != (extraSpacing != 0) ||
+       spec.paragraphIndentSpaces != cached.paragraphIndentSpaces ||
+       spec.paragraphAlignment != cached.paragraphAlignment || spec.viewportWidth != cached.viewportWidth ||
+       spec.viewportHeight != cached.viewportHeight || spec.hyphenationEnabled != (hyphenation != 0) ||
+       spec.embeddedStyle != (embeddedStyle != 0) || spec.imageRendering != cached.imageRendering ||
+       spec.focusReadingEnabled != (focus != 0) || spec.characterSpacing != cached.characterSpacing ||
+       spec.wordSpacingPercent != cached.wordSpacingPercent || spec.publisherFonts != cached.publisherFonts))
     return LoadResult::Rebuild;
   out.partial = fileVersion == partialVersion;
   if (out.partial) {

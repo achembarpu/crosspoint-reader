@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "SectionCacheHeader.h"
+#include "SectionPath.h"
 
 namespace {
 struct File {
@@ -67,6 +68,13 @@ File fixture(const ReaderRenderSpec& s, bool partial) {
 }
 }  // namespace
 
+TEST(SectionPath, MissingAncestorIsAbsenceButUnreadableParentsAreNot) {
+  const auto missingSections = [](const std::string& path) { return path == "/cache/sections"; };
+  EXPECT_TRUE(section_path::definitelyAbsent("/cache/sections/0.bin.part", missingSections));
+  EXPECT_TRUE(section_path::definitelyAbsent("/cache/sections/0.bin", missingSections));
+  EXPECT_FALSE(section_path::definitelyAbsent("/cache/sections/0.bin.part", [](const std::string&) { return false; }));
+}
+
 TEST(SectionCacheHeader, ValidAndSettingsMismatch) {
   ReaderRenderSpec spec;
   spec.fontId = 123;
@@ -82,6 +90,10 @@ TEST(SectionCacheHeader, ValidAndSettingsMismatch) {
   file = fixture(spec, false);
   ++spec.fontId;
   EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Rebuild);
+  file = fixture(spec, false);
+  ++spec.fontId;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out, true), sectionCache::LoadResult::Loaded);
+  EXPECT_EQ(out.pageCount, 2);
   file = fixture(spec, false);
   file.data[0] = 73;
   EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Rebuild);

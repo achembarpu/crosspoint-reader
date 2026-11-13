@@ -14,6 +14,7 @@ ProgressComparison compareOrdered(const uint32_t local, const uint32_t remote) {
 
 ProgressComparison compareProgress(const CrossPointPosition& local, const float localPercentage,
                                    const CrossPointPosition& remote, const float remotePercentage) {
+  if (local.isImageAnchor || remote.isImageAnchor) return ProgressComparison::Unknown;
   if (local.hasResolvedSpineIndex && remote.hasResolvedSpineIndex) {
     if (local.spineIndex != remote.spineIndex) {
       return local.spineIndex > remote.spineIndex ? ProgressComparison::LocalAhead : ProgressComparison::RemoteAhead;

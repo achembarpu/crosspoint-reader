@@ -13,6 +13,7 @@
 
 #include "Epub/css/CssParser.h"
 #include "Page.h"
+#include "SectionPath.h"
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
 
@@ -138,6 +139,9 @@ uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
     LOG_ERR("SCT", "Failed to serialize page %d", builtPageCount_);
     return 0;
   }
+  if (imageTarget_ && !imageTargetPage_ && page->containsImageSourcePosition(*imageTarget_)) {
+    imageTargetPage_ = builtPageCount_;
+  }
   LOG_DBG("SCT", "Page %d processed", builtPageCount_);
 
   builtPageCount_++;
@@ -191,13 +195,7 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
 sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
   using sectionCache::LoadResult;
   if (!Storage.openFileForRead("SCT", filePath, file)) {
-    std::string component = filePath;
-    while (component.size() > 1) {
-      if (Storage.isPathDefinitelyAbsent(component)) return LoadResult::Rebuild;
-      const size_t slash = component.rfind('/');
-      if (slash == std::string::npos || slash == 0) break;
-      component.resize(slash);
-    }
+    if (isSectionDefinitelyAbsent()) return LoadResult::Rebuild;
     return LoadResult::Unavailable;
   }
   sectionCache::Header header;
@@ -888,6 +886,27 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   auto result = loadPageAt(page);
   if (!result) stopBuildAfterReadFailure();
   return result;
+}
+
+std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const {
+  if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
+  HalFile cached;
+  if (!Storage.openFileForRead("SCT", filePath, cached)) return nullptr;
+  sectionCache::Header header;
+  const auto result =
+      sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header, true);
+  if (!cached.close() || result != sectionCache::LoadResult::Loaded || page >= header.pageCount) return nullptr;
+  return loadPageAt(page);
+}
+
+bool Section::hasUnresolvedBuildFile() const {
+  return !section_path::definitelyAbsent(binTmpPath(),
+                                         [](const std::string& path) { return Storage.isPathDefinitelyAbsent(path); });
+}
+
+bool Section::isSectionDefinitelyAbsent() const {
+  return section_path::definitelyAbsent(filePath,
+                                        [](const std::string& path) { return Storage.isPathDefinitelyAbsent(path); });
 }
 
 std::string Section::getTextFromSectionFile() {
