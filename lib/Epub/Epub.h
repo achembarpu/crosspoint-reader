@@ -51,6 +51,7 @@ class Epub {
                        bool metadataOnly = false, ZipFile* sharedZip = nullptr, bool normalizeLookup = false,
                        bool* noCoverPathFound = nullptr);
   bool generateThumbBmpForCover(int height, const std::string& coverImageHref) const;
+  bool generateGrayThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool openProtection();
   bool parseTocNcxFile(ZipFile* sharedZip) const;
   bool parseTocNavFile(ZipFile* sharedZip) const;
@@ -85,9 +86,13 @@ class Epub {
   bool generateCoverBmp(bool cropped = false, bool originalThresholds = false) const;
   std::string getThumbBmpPath() const;
   std::string getThumbBmpPath(int height) const;
+  std::string getGrayThumbBmpPath() const;
+  std::string getGrayThumbBmpPath(int height) const;
   bool generateThumbBmp(int height) const;
+  bool generateGrayThumbBmp(int height) const;
   // Locate the cover without building spine, TOC, or reading caches.
   bool generateThumbBmpFromSource(int height);
+  bool generateGrayThumbBmpFromSource(int height);
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;
   bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize,

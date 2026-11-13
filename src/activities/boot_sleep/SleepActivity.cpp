@@ -745,9 +745,8 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
   // Same-sized BMPs share a byte count, so the key includes mtime; |n avoids reusing old dithered caches.
   const std::string key = path + '|' + std::to_string(file.size()) + '|' + std::to_string(file.modificationTime()) +
                           '|' + std::to_string(renderer.getScreenWidth()) + 'x' +
-                          std::to_string(renderer.getScreenHeight()) + (crop ? "|c" : "|f") +
-                          (thresholds ? std::string("|t") + panelGrayLevelsTag() : "") +
-                          (source.hasNativePalette() ? "|n" : "");
+                          std::to_string(renderer.getScreenHeight()) + (crop ? "|c" : "|f") + (thresholds ? "|t" : "") +
+                          (source.hasNativePalette() ? "|n" : "") + "|dither2";
   const std::string cachePath = "/.crosspoint/sleep_" + std::to_string(std::hash<std::string>{}(key)) + ".bmp";
   if (!Storage.exists(cachePath.c_str())) {
     const std::string tmpPath = cachePath + ".tmp";

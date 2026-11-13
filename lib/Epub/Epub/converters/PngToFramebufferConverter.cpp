@@ -2,6 +2,7 @@
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <ImageOpsConfig.h>
 #include <Logging.h>
@@ -18,6 +19,7 @@
 #include "PortraitImageWriter.h"
 #endif
 
+#include "AreaResampler.h"
 #include "DirectPixelWriter.h"
 #include "DitherUtils.h"
 #include "PixelCache.h"
@@ -59,6 +61,9 @@ struct PngContext {
 
   uint8_t* grayLineBuffer{nullptr};
   uint8_t* alphaLineBuffer{nullptr};
+  AreaResampler resampler;
+  bool downsampling{false};
+  bool success{true};
   uint32_t lastYieldMs{0};  // throttle state for yieldDuringDecode()
 
 #if CROSSPOINT_ACCELERATED_IMAGES
@@ -390,6 +395,35 @@ void convertLineToGray(const uint8_t* pPixels, uint8_t* grayLine, int width, int
   }
 }
 
+void renderFilteredPngRow(void* context, int dstY, const uint32_t* sums, int divisor) {
+  auto& ctx = *static_cast<PngContext*>(context);
+  const int outY = ctx.config->y + dstY;
+  if (outY < 0 || outY >= ctx.screenHeight) return;
+
+  DirectPixelWriter pw;
+  pw.init(*ctx.renderer);
+  pw.beginRow(outY);
+  bool caching = ctx.caching;
+  DirectCacheWriter cw;
+  if (caching) {
+    if (!ctx.cache.advanceTo(dstY)) {
+      caching = false;
+      ctx.caching = false;
+    } else {
+      cw.init(ctx.cache.buffer, ctx.cache.bytesPerRow, ctx.cache.bandRows, ctx.cache.originX);
+      cw.beginRow(outY, ctx.config->y + ctx.cache.bandStart);
+    }
+  }
+  for (int x = 0; x < ctx.dstWidth; ++x) {
+    const int outX = ctx.config->x + x;
+    if (outX < 0 || outX >= ctx.screenWidth) continue;
+    const uint8_t gray = static_cast<uint8_t>((sums[x] + divisor / 2) / divisor);
+    const uint8_t level = ctx.config->useDithering ? applyBayerDither4Level(gray, outX, outY) : quantize4Level(gray);
+    pw.writePixel(outX, level);
+    if (caching) cw.writePixel(outX, level);
+  }
+}
+
 int pngDrawCallback(PNGDRAW* pDraw) {
   PngContext* ctx = reinterpret_cast<PngContext*>(pDraw->pUser);
   if (!ctx || !ctx->config || !ctx->renderer || !ctx->grayLineBuffer) return 0;
@@ -400,6 +434,18 @@ int pngDrawCallback(PNGDRAW* pDraw) {
   int srcWidth = ctx->srcWidth;
   if (srcY < ctx->cropTop || srcY >= ctx->cropTop + ctx->visibleHeight) return 1;
   const int visibleSrcY = srcY - ctx->cropTop;
+
+  if (ctx->downsampling) {
+    const uint32_t transparentColor = ctx->decoder ? ctx->decoder->getTransparentColor() : 0;
+    convertLineToGray(pDraw->pPixels, ctx->grayLineBuffer, srcWidth, pDraw->iPixelType, pDraw->iBpp, pDraw->pPalette,
+                      pDraw->iHasAlpha, transparentColor, nullptr);
+    if (!ctx->resampler.addRow(ctx->grayLineBuffer, ctx->cropLeft, visibleSrcY, renderFilteredPngRow, ctx)) {
+      LOG_ERR("PNG", "Unexpected scanline order at row %d", srcY);
+      ctx->success = false;
+      return 0;
+    }
+    return 1;
+  }
 
   // Map source rows with the exact output-height ratio. During downscaling,
   // multiple source rows can select the same output row; during upscaling, one
@@ -498,7 +544,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
           if (useDithering) {
             ditheredGray = applyBayerDither4Level(gray, outX, outY);
           } else {
-            ditheredGray = gray >> 6;
+            ditheredGray = quantize4Level(gray);
           }
           pw.writePixel(outX, ditheredGray, ctx->alphaLineBuffer != nullptr);
           if (caching) cw.writePixel(outX, ditheredGray);
@@ -653,6 +699,9 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   ctx.grayLineBuffer = lineBuffers.get();
   ctx.alphaLineBuffer = retainAlpha ? ctx.grayLineBuffer + grayBufSize : nullptr;
 
+  ctx.downsampling = !retainAlpha && ctx.dstWidth > 0 && ctx.dstHeight > 0 && ctx.dstWidth <= ctx.visibleWidth &&
+                     ctx.dstHeight <= ctx.visibleHeight &&
+                     (ctx.dstWidth < ctx.visibleWidth || ctx.dstHeight < ctx.visibleHeight);
   // Stream the pixel cache to disk. PNGdec delivers source scanlines top to
   // bottom and we emit at most one (downscaled) output row per callback, so the
   // band only needs a single row. Streaming keeps the working set tiny, so
@@ -670,6 +719,12 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
 #if CROSSPOINT_ACCELERATED_IMAGES
   allocatePortraitLevels(ctx);
 #endif
+  if (ctx.downsampling &&
+      (HalMemory::getInternalHeap().freeBytes < 50 * 1024 + static_cast<size_t>(ctx.dstWidth) * sizeof(uint32_t) ||
+       !ctx.resampler.begin(ctx.visibleWidth, ctx.visibleHeight, ctx.dstWidth, ctx.dstHeight))) {
+    LOG_DBG("PNG", "Resampling unavailable; using nearest-neighbor scaling");
+    ctx.downsampling = false;
+  }
 
   unsigned long decodeStart = millis();
   ctx.lastYieldMs = decodeStart;
@@ -683,7 +738,7 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   ctx.grayLineBuffer = nullptr;
   ctx.alphaLineBuffer = nullptr;
 
-  if (rc != PNG_SUCCESS) {
+  if (rc != PNG_SUCCESS || !ctx.success || (ctx.downsampling && !ctx.resampler.complete())) {
     LOG_ERR("PNG", "Decode failed: %d", rc);
     if (ctx.caching) ctx.cache.abort();
     return false;

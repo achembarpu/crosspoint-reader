@@ -30,9 +30,15 @@ inline Kind classify(const char* name, bool isDirectory) {
                                       "cover_original_crop.bmp",
                                       "cover_legacy_v2.bmp",
                                       "cover_legacy_v2_crop.bmp",
+                                      "cover_original_v2.bmp",
+                                      "cover_original_v2_crop.bmp",
+                                      "cover_legacy_v3.bmp",
+                                      "cover_legacy_v3_crop.bmp",
                                       ".cover.jpg",
                                       ".cover.png",
-                                      ".cover.gif"};
+                                      ".cover.gif",
+                                      ".gray-cover.jpg",
+                                      ".gray-cover.png"};
   if (isDirectory) {
     return !strcasecmp(name, "sections") || !strcasecmp(name, "html") ? Kind::Directory : Kind::Keep;
   }
@@ -40,7 +46,8 @@ inline Kind classify(const char* name, bool isDirectory) {
     if (!strcasecmp(name, item)) return Kind::File;
   if (!strncasecmp(name, "thumb_", 6)) {
     const char* p = name + 6;
-    if (digits(p) && !strcasecmp(p, ".bmp")) return Kind::File;
+    if (!strncasecmp(p, "gray_", 5)) p += 5;
+    if (digits(p) && (!strcasecmp(p, ".bmp") || !strcasecmp(p, ".bmp.tmp"))) return Kind::File;
   }
   if (!strncasecmp(name, "img_", 4)) {
     const char* p = name + 4;
@@ -50,7 +57,7 @@ inline Kind classify(const char* name, bool isDirectory) {
       if (!digits(p) || *p++ != '_') return Kind::Keep;
     }
     if (digits(p) && (!strcasecmp(p, ".jpg") || !strcasecmp(p, ".jpeg") || !strcasecmp(p, ".png") ||
-                      !strcasecmp(p, ".gif") || !strcasecmp(p, ".pxc")))
+                      !strcasecmp(p, ".gif") || !strcasecmp(p, ".pxc") || !strcasecmp(p, "_v2.pxc")))
       return Kind::File;
   }
   return Kind::Keep;
