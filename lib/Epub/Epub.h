@@ -49,7 +49,8 @@ class Epub {
   bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
   bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
                        bool metadataOnly = false, ZipFile* sharedZip = nullptr);
-  bool generateThumbBmpForCover(int height, const std::string& coverImageHref) const;
+  bool generateThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray = false) const;
+  bool generateDualThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool generateGrayThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool openProtection();
   bool parseTocNcxFile() const;
@@ -84,7 +85,7 @@ class Epub {
   bool generateThumbBmp(int height) const;
   bool generateGrayThumbBmp(int height) const;
   // Locate the cover without building spine, TOC, or reading caches.
-  bool generateThumbBmpFromSource(int height);
+  bool generateThumbBmpFromSource(int height, bool includeGray = false);
   bool generateGrayThumbBmpFromSource(int height);
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;

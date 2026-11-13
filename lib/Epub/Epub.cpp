@@ -1048,13 +1048,13 @@ bool Epub::generateThumbBmp(int height) const {
   return generateThumbBmpForCover(height, bookMetadataCache->coreMetadata.coverItemHref);
 }
 
-bool Epub::generateThumbBmpFromSource(int height) {
+bool Epub::generateThumbBmpFromSource(int height, bool includeGray) {
   if (Storage.exists(getThumbBmpPath(height).c_str())) return true;
   if (Txt::isTxtOrMd(filepath)) {
     std::string companionCover = Txt::findCompanionCoverImage(filepath);
     if (companionCover.empty()) return false;
     setupCacheDir();
-    return generateThumbBmpForCover(height, companionCover);
+    return generateThumbBmpForCover(height, companionCover, includeGray);
   }
   // Parser input and metadata outlive parsing but exceed the small task stack budget.
   auto metadata = makeUniqueNoThrow<BookMetadataCache::BookMetadata>();
@@ -1072,14 +1072,132 @@ bool Epub::generateThumbBmpFromSource(int height) {
   // The cover of a protected book is encrypted like everything else.
   if (!decryptor && !openProtection()) return false;
   setupCacheDir();
-  return generateThumbBmpForCover(height, metadata->coverItemHref);
+  return generateThumbBmpForCover(height, metadata->coverItemHref, includeGray);
 }
 
-bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHref) const {
+bool Epub::generateDualThumbBmpForCover(int height, const std::string& href) const {
+  if (height <= 0 || href.empty()) return false;
+  const int width = height * 0.6;
+  const auto monoPath = getThumbBmpPath(height);
+  const auto grayPath = getGrayThumbBmpPath(height);
+  const auto grayTempPath = grayPath + ".tmp";
+
+  const bool companion = Txt::isTxtOrMd(filepath);
+  enum class Format { Jpeg, Png, Gif };
+  Format format;
+  if (FsHelpers::hasJpgExtension(href))
+    format = Format::Jpeg;
+  else if (FsHelpers::hasPngExtension(href))
+    format = Format::Png;
+  else if (!companion && FsHelpers::hasGifExtension(href))
+    format = Format::Gif;
+  else
+    return false;
+  const bool gif = format == Format::Gif;
+  if (gif && (!gifGenerationMutex || xSemaphoreTake(gifGenerationMutex, portMAX_DELAY) != pdTRUE)) {
+    LOG_ERR("EBP", "Failed to lock GIF cache generation");
+    return false;
+  }
+  const ScopedCleanup unlock{[gif]() {
+    if (gif) xSemaphoreGive(gifGenerationMutex);
+  }};
+  if (Storage.exists(monoPath.c_str())) return true;
+  const char* tempName = nullptr;
+  switch (format) {
+    case Format::Jpeg:
+      tempName = "/.dual-cover.jpg";
+      break;
+    case Format::Png:
+      tempName = "/.dual-cover.png";
+      break;
+    case Format::Gif:
+      tempName = "/.cover.gif";
+      break;
+  }
+  const auto sourcePath = companion ? href : getCachePath() + tempName;
+  const ScopedCleanup cleanup{[&]() {
+    if (!companion) Storage.remove(sourcePath.c_str());
+  }};
+  if (!companion && !(gif ? extractGifCover(*this, href, sourcePath) : extractItemToFile(href, sourcePath)))
+    return false;
+
+  HalFile source, mono, gray;
+  const auto monoTempPath = monoPath + ".tmp";
+  if (!Storage.openFileForRead("EBP", sourcePath, source) || !Storage.openFileForWrite("EBP", monoTempPath, mono)) {
+    mono.close();
+    Storage.remove(monoTempPath.c_str());
+    return false;
+  }
+  CheckedThumbOutput checkedMono(mono);
+  const bool needGray = !Storage.exists(grayPath.c_str());
+  const bool grayOpened = needGray && Storage.openFileForWrite("EBP", grayTempPath, gray);
+  CheckedThumbOutput checkedGray(gray);
+  const auto convertMono = [&](HalFile& input, Print& output) {
+    switch (format) {
+      case Format::Jpeg:
+        return JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(input, output, width, height);
+      case Format::Png:
+        return PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(input, output, width, height);
+      case Format::Gif:
+        return GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(input, output, width, height);
+    }
+    return false;
+  };
+  bool converted = false;
+  if (!grayOpened) {
+    converted = convertMono(source, checkedMono);
+  } else {
+    switch (format) {
+      case Format::Jpeg:
+        converted =
+            JpegToBmpConverter::jpegFileToDualBmpStreamsWithSize(source, checkedMono, checkedGray, width, height);
+        break;
+      case Format::Png:
+        converted = PngToBmpConverter::pngFileToDualBmpStreamsWithSize(source, checkedMono, checkedGray, width, height);
+        break;
+      case Format::Gif:
+        converted = GifToBmpConverter::gifFileToDualBmpStreamsWithSize(source, checkedMono, checkedGray, width, height);
+        break;
+    }
+  }
+  const bool sourceClosed = source.close();
+  const bool monoClosed = mono.close();
+  const bool grayClosed = !grayOpened || gray.close();
+  const bool monoReady = converted && sourceClosed && monoClosed && checkedMono.ok();
+  const bool grayReady = converted && sourceClosed && grayOpened && grayClosed && checkedGray.ok();
+  const bool monoPublished = monoReady && Storage.rename(monoTempPath.c_str(), monoPath.c_str());
+  if (!monoPublished) Storage.remove(monoTempPath.c_str());
+  if (needGray && (!grayReady || !Storage.rename(grayTempPath.c_str(), grayPath.c_str())))
+    Storage.remove(grayTempPath.c_str());
+  if (!converted && grayOpened && sourceClosed && monoClosed && grayClosed) {
+    HalFile retrySource, retryMono;
+    if (!Storage.openFileForRead("EBP", sourcePath, retrySource) ||
+        !Storage.openFileForWrite("EBP", monoTempPath, retryMono)) {
+      retryMono.close();
+      Storage.remove(monoTempPath.c_str());
+      return false;
+    }
+    CheckedThumbOutput checkedRetry(retryMono);
+    const bool retried = convertMono(retrySource, checkedRetry);
+    const bool retrySourceClosed = retrySource.close();
+    const bool retryMonoClosed = retryMono.close();
+    const bool published = retried && retrySourceClosed && retryMonoClosed && checkedRetry.ok() &&
+                           Storage.rename(monoTempPath.c_str(), monoPath.c_str());
+    if (!published) Storage.remove(monoTempPath.c_str());
+    return published;
+  }
+  return monoPublished;
+}
+
+bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray) const {
   if (coverImageHref.empty()) {
     LOG_DBG("EBP", "No known cover image for thumbnail");
     return false;
   }
+
+  if (includeGray && (FsHelpers::hasJpgExtension(coverImageHref) || FsHelpers::hasPngExtension(coverImageHref) ||
+                      (!Txt::isTxtOrMd(filepath) && FsHelpers::hasGifExtension(coverImageHref))))
+    return generateDualThumbBmpForCover(height, coverImageHref);
 
   if (Txt::isTxtOrMd(filepath)) {
     return Txt::convertCoverImageToBmp(coverImageHref, getThumbBmpPath(height), height);

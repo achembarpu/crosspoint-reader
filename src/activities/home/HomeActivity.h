@@ -83,9 +83,10 @@ class HomeActivity final : public Activity {
   void loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();
   void resolveGridCoverPaths();
-  void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect);
+  void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect, bool& grayAttempted);
   bool grayscaleCoverGridEnabled() const;
-  void prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect);
+  void prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect,
+                             const std::array<bool, CoverGridHomeUi::MAX_BOOKS>& grayAttempted);
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

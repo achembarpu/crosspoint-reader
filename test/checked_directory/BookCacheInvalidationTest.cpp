@@ -25,6 +25,8 @@ int main() {
                            "thumb_gray_120.bmp.tmp",
                            ".gray-cover.jpg",
                            ".gray-cover.png",
+                           ".dual-cover.jpg",
+                           ".dual-cover.png",
                            "cover_original_v2.bmp",
                            "cover_legacy_v3_crop.bmp",
                            "css_rules.cache"})
@@ -45,7 +47,8 @@ int main() {
   for (const char* name :
        {"book.bin", "book.bin.tmp", "img_0_0.jpg", "img_0_0.pxc", "img_0_x123_0.gif", "img_0_x123_0.pxc",
         "img_0_x123_0_v2.pxc", "thumb_120.bmp", "thumb_gray_120.bmp", "thumb_gray_120.bmp.tmp", ".gray-cover.jpg",
-        ".gray-cover.png", "cover_original_v2.bmp", "cover_legacy_v3_crop.bmp", "css_rules.cache", "sections/0.bin"})
+        ".gray-cover.png", ".dual-cover.jpg", ".dual-cover.png", "cover_original_v2.bmp", "cover_legacy_v3_crop.bmp",
+        "css_rules.cache", "sections/0.bin"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;

@@ -123,6 +123,47 @@ TEST_F(GifBmpTest, WritesNativeAndScaledThumbnails) {
   }
 }
 
+TEST_F(GifBmpTest, DualThumbnailsMatchSeparateDecodes) {
+  for (const auto [width, height] : {std::pair{8, 4}, {4, 4}, {32, 16}}) {
+    Output expectedMono, expectedGray;
+    ASSERT_TRUE(GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(file, expectedMono, width, height));
+    ASSERT_TRUE(GifToBmpConverter::gifFileToBmpStreamWithSize(file, expectedGray, width, height, true));
+
+    Output mono, gray;
+    ASSERT_TRUE(GifToBmpConverter::gifFileToDualBmpStreamsWithSize(file, mono, gray, width, height));
+    EXPECT_EQ(mono.bytes, expectedMono.bytes);
+    EXPECT_EQ(gray.bytes, expectedGray.bytes);
+    checkBmp(mono, width, width / 2, 1);
+    checkBmp(gray, width, width / 2, 2);
+  }
+}
+
+TEST_F(GifBmpTest, DualGrayWriteFailureKeepsCompleteMonochrome) {
+  Output expectedMono, expectedGray;
+  ASSERT_TRUE(GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(file, expectedMono, 8, 4));
+  ASSERT_TRUE(GifToBmpConverter::gifFileToBmpStreamWithSize(file, expectedGray, 8, 4, true));
+  for (const size_t limit : {size_t{0}, size_t{1}, size_t{69}, size_t{70}, expectedGray.bytes.size() - 1}) {
+    Output mono, gray;
+    gray.limit = limit;
+    EXPECT_TRUE(GifToBmpConverter::gifFileToDualBmpStreamsWithSize(file, mono, gray, 8, 4)) << limit;
+    EXPECT_EQ(mono.bytes, expectedMono.bytes) << limit;
+    EXPECT_LT(gray.bytes.size(), expectedGray.bytes.size()) << limit;
+  }
+}
+
+TEST_F(GifBmpTest, DualMonoWriteFailureKeepsCompleteGrayscale) {
+  Output expectedMono, expectedGray;
+  ASSERT_TRUE(GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(file, expectedMono, 8, 4));
+  ASSERT_TRUE(GifToBmpConverter::gifFileToBmpStreamWithSize(file, expectedGray, 8, 4, true));
+  for (const size_t limit : {size_t{0}, size_t{1}, size_t{61}, size_t{62}, expectedMono.bytes.size() - 1}) {
+    Output mono, gray;
+    mono.limit = limit;
+    EXPECT_TRUE(GifToBmpConverter::gifFileToDualBmpStreamsWithSize(file, mono, gray, 8, 4)) << limit;
+    EXPECT_LT(mono.bytes.size(), expectedMono.bytes.size()) << limit;
+    EXPECT_EQ(gray.bytes, expectedGray.bytes) << limit;
+  }
+}
+
 TEST_F(GifBmpTest, RejectsEveryShortHeaderWriteAndShortRows) {
   for (const bool oneBit : {false, true}) {
     for (size_t limit = 0; limit <= (oneBit ? 62u : 70u); ++limit) {

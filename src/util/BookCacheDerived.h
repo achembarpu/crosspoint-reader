@@ -38,7 +38,9 @@ inline Kind classify(const char* name, bool isDirectory) {
                                       ".cover.png",
                                       ".cover.gif",
                                       ".gray-cover.jpg",
-                                      ".gray-cover.png"};
+                                      ".gray-cover.png",
+                                      ".dual-cover.jpg",
+                                      ".dual-cover.png"};
   if (isDirectory) {
     return !strcasecmp(name, "sections") || !strcasecmp(name, "html") ? Kind::Directory : Kind::Keep;
   }

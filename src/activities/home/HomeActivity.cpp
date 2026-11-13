@@ -120,7 +120,8 @@ void HomeActivity::resolveGridCoverPaths() {
   }
 }
 
-void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
+void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect,
+                                 bool& grayAttempted) {
   if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
     return;
   // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
@@ -137,7 +138,8 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
       popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
       GUI.fillPopupProgress(renderer, popupRect, 0);
     }
-    if (epub->generateThumbBmpFromSource(height)) {
+    grayAttempted = grayscaleCoverGridEnabled();
+    if (epub->generateThumbBmpFromSource(height, grayAttempted)) {
       return;
     }
   } else if (FsHelpers::hasXtcExtension(book.path)) {
@@ -169,7 +171,8 @@ bool HomeActivity::grayscaleCoverGridEnabled() const {
 #endif
 }
 
-void HomeActivity::prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect) {
+void HomeActivity::prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect,
+                                         const std::array<bool, CoverGridHomeUi::MAX_BOOKS>& grayAttempted) {
   for (auto& path : grayCoverPaths) path.clear();
   if (!grayscaleCoverGridEnabled()) return;
   for (size_t i = 0; i < recentBooks.size() && i < grayCoverPaths.size(); ++i) {
@@ -181,6 +184,7 @@ void HomeActivity::prepareGrayGridCovers(int height, bool& showingLoading, Rect&
       grayCoverPaths[i] = epub->getGrayThumbBmpPath();
       continue;
     }
+    if (grayAttempted[i]) continue;
     if (!showingLoading) {
       showingLoading = true;
       popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -196,6 +200,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
   recentsLoading = true;
   bool showingLoading = false;
   Rect popupRect;
+  std::array<bool, CoverGridHomeUi::MAX_BOOKS> grayAttempted{};
 
   int progress = 0;
   for (RecentBook& book : recentBooks) {
@@ -203,7 +208,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     // would rescale the dithered thumb at draw time and alias badly.
     const int thumbHeight = coverGridUi ? coverGridUi->thumbHeightFor() : coverHeight;
     if (coverGridUi) {
-      loadGridCover(book, thumbHeight, showingLoading, popupRect);
+      loadGridCover(book, thumbHeight, showingLoading, popupRect, grayAttempted[progress]);
       ++progress;
       if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
       continue;
@@ -257,7 +262,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     progress++;
   }
 
-  if (coverGridUi) prepareGrayGridCovers(coverGridUi->thumbHeightFor(), showingLoading, popupRect);
+  if (coverGridUi) prepareGrayGridCovers(coverGridUi->thumbHeightFor(), showingLoading, popupRect, grayAttempted);
   recentsLoaded = true;
   recentsLoading = false;
 }
