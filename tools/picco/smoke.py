@@ -67,10 +67,12 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SHOT:{output}/page-1.bmp", "600:DOWN",
+        "0:WAIT:SCREEN:.*1/5", "1000:SHOT:{output}/page-1.bmp", "1400:DOWN",
         "0:WAIT:SCREEN:.*2/5", "300:SHOT:{output}/page-2.bmp", "600:QUIT",
     ], [r"Device: picco", r"SCREEN:.*Browse Files", r"SCREEN:.*1/5", r"SCREEN:.*2/5", r"Progress saved:.*page=1"],
         ["page-1.bmp", "page-2.bmp"])
+    if "Idle prewarm:" in (root / "reading/simulator.log").read_text():
+        raise RuntimeError("built-in fonts unexpectedly prewarmed a discarded next page")
     run_scenario(root, "settings-switch", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "300:SHOT:{output}/settings.bmp",
