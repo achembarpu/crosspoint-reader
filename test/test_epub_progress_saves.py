@@ -33,10 +33,15 @@ struct Epub {
   int writtenCount = -1;
   bool writeSucceeds = true;
   bool canonicalExists = false;
+  const char* getCachePath() const { return "/cache"; }
 };
 
+namespace ProgressFile {
+bool preserve(const char*, const uint8_t*, size_t) { return true; }
+}
+
 namespace EpubReaderUtils {
-bool saveProgress(Epub& epub, int, int, int count, std::optional<uint32_t>) {
+bool saveProgress(Epub& epub, int, int, int count, std::optional<uint32_t>, std::optional<uint32_t>, bool) {
   ++epub.writes;
   epub.writtenCount = count;
   // Model failure after the old progress file has been removed.
@@ -52,14 +57,21 @@ struct Reader {
   Epub book;
   Epub* epub = &book;
   bool pageReadFailed = false;
+  bool currentPageUnanchoredImage = false;
   bool automaticPageTurnActive = true;
   bool lastSaveWarning = false;
   int currentSpineIndex = 3;
+  int currentImageSpineIndex = -1;
+  uint8_t legacyProgress[10] = {};
+  size_t legacyProgressSize = 0;
+  bool legacyRebuildPending = false;
   int lastSavedSpineIndex = -1;
   int lastSavedPage = -1;
   int lastSavedPageCount = -1;
   std::optional<uint32_t> currentPageVisibleOffset = 44;
   std::optional<uint32_t> lastSavedVisibleTextOffset;
+  std::optional<uint32_t> currentPageImagePosition;
+  std::optional<uint32_t> lastSavedImagePosition;
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void repaint() {
 """ + decision + r"""
@@ -70,6 +82,12 @@ struct Reader {
 """ + save_method + r"""
 
 int main() {
+  Reader ambiguous;
+  ambiguous.legacyProgressSize = 10;
+  ambiguous.currentPageUnanchoredImage = true;
+  assert(ambiguous.saveProgress(ambiguous.currentSpineIndex, ambiguous.chapter.currentPage, 100));
+  assert(ambiguous.book.writes == 1 && ambiguous.legacyProgressSize == 10);
+  assert(ambiguous.legacyProgress[2] == ambiguous.chapter.currentPage);
   Reader reader;
   reader.repaint();
   assert(reader.book.writes == 1 && reader.book.writtenCount == 100);

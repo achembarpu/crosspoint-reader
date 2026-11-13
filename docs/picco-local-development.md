@@ -44,6 +44,7 @@ mise run sim            # interactive SDL window; T toggles the slide switch
 mise run test-sim       # rebuild, then isolated headless scenarios
 mise run test-guide-cover # exercise EPUB guide-cover selection in the simulator
 mise run test-spine-resume # verify saved EPUB positions and first-open behavior
+mise run test-image-reflow # verify image positions through layout changes
 mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-host      # upstream and Picco host regression tests
 ```
@@ -91,6 +92,16 @@ context. A metadata-cache error can also be a temporary SD failure; retry before
 clearing any cached book data. If indexing still fails, check the original EPUB:
 a missing or unreadable chapter can prevent indexing rather than producing an
 incomplete cache.
+
+Text and image positions use extended progress records that older firmware
+cannot read. Back up the whole book cache before downgrading. When an older
+progress record is first updated, a checked `progress.legacy.<number>` copy is
+kept in the book cache; do not delete it during recovery. KOReader sync also
+backs up the prior position before replacing it. Syncing an image XPath is
+temporarily unavailable because it cannot yet identify a specific image safely.
+If the saved image cannot be found, enable images or restore the original EPUB and retry. Old records do
+not identify individual images, so if the original section cache is missing
+or belongs to another book the exact image may no longer be recoverable.
 
 In a restricted macOS sandbox, `mise` may need its state directory redirected
 to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.

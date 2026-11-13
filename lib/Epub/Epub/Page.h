@@ -176,6 +176,27 @@ class Page {
                        [](const std::unique_ptr<PageElement>& el) { return el->getTag() == TAG_PageImage; });
   }
 
+  // Only choose an image anchor when the page starts with the image; text
+  // before it remains the semantic start of a text-and-image page.
+  std::optional<ImageSourcePosition> leadingImageSourcePosition() const {
+    for (const auto& element : elements) {
+      if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
+      if (element->getTag() != TAG_PageImage) return std::nullopt;
+      return static_cast<const PageImage&>(*element).getImageBlock().getSourcePosition();
+    }
+    return std::nullopt;
+  }
+
+  // A saved image can move below text on its new page after repagination.
+  bool containsImageSourcePosition(ImageSourcePosition position) const {
+    for (const auto& element : elements) {
+      if (element->getTag() == TAG_PageImage &&
+          static_cast<const PageImage&>(*element).getImageBlock().getSourcePosition() == position)
+        return true;
+    }
+    return false;
+  }
+
   bool hasImagesNeedingDecode() const {
     return std::any_of(elements.begin(), elements.end(), [](const std::unique_ptr<PageElement>& element) {
       return element->getTag() == TAG_PageImage &&

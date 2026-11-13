@@ -1,10 +1,22 @@
 #pragma once
 #include <HalStorage.h>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "Block.h"
+
+struct ImageSourcePosition {
+  uint32_t offset;
+  uint32_t occurrence;
+
+  bool operator==(const ImageSourcePosition& other) const {
+    return offset == other.offset && occurrence == other.occurrence;
+  }
+  bool operator!=(const ImageSourcePosition& other) const { return !(*this == other); }
+};
 
 class ImageBlock final : public Block {
  public:
@@ -12,6 +24,36 @@ class ImageBlock final : public Block {
   ~ImageBlock() override = default;
 
   const std::string& getImagePath() const { return imagePath; }
+  const std::string& getSourcePath() const { return srcPath; }
+  // New cache names retain the byte position of this image in its XHTML.
+  // Legacy ordinal names have no source position.
+  std::optional<ImageSourcePosition> getSourcePosition() const {
+    const size_t slash = imagePath.find_last_of('/');
+    size_t pos = slash == std::string::npos ? 0 : slash + 1;
+    if (imagePath.compare(pos, 4, "img_") != 0) return std::nullopt;
+    pos += 4;
+    const size_t spineStart = pos;
+    while (pos < imagePath.size() && imagePath[pos] >= '0' && imagePath[pos] <= '9') ++pos;
+    if (pos == spineStart || pos + 2 > imagePath.size() || imagePath[pos] != '_' || imagePath[pos + 1] != 'x')
+      return std::nullopt;
+    pos += 2;
+    const auto readNumber = [&](uint32_t& number) {
+      const size_t start = pos;
+      number = 0;
+      while (pos < imagePath.size() && imagePath[pos] >= '0' && imagePath[pos] <= '9') {
+        const uint32_t digit = static_cast<uint32_t>(imagePath[pos] - '0');
+        if (number > (UINT32_MAX - digit) / 10) return false;
+        number = number * 10 + digit;
+        ++pos;
+      }
+      return pos != start;
+    };
+    ImageSourcePosition result{};
+    if (!readNumber(result.offset) || pos >= imagePath.size() || imagePath[pos++] != '_' ||
+        !readNumber(result.occurrence) || pos + 1 >= imagePath.size() || imagePath[pos] != '.')
+      return std::nullopt;
+    return result;
+  }
   int16_t getWidth() const { return width; }
   int16_t getHeight() const { return height; }
 
