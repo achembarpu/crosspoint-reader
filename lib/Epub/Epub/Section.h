@@ -9,6 +9,7 @@
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
 #include "SectionCacheHeader.h"
+#include "blocks/ImageBlock.h"
 
 class Page;
 class GfxRenderer;
@@ -62,6 +63,8 @@ class Section {
   // Pages laid out by the active build (== build_->lut.size()). Distinct from pageCount,
   // which is the pages *available to read* and also counts a loaded partial file's pages.
   uint16_t builtPageCount_ = 0;
+  std::optional<ImageSourcePosition> imageTarget_;
+  std::optional<uint16_t> imageTargetPage_;
   // A partial section file (suspended build from a previous session) is loaded at filePath.
   // Its pages 0..partialPageCount_-1 are readable while a rebuild extends past them.
   bool partial_ = false;
@@ -128,6 +131,15 @@ class Section {
   // Unified page read: from the active build if it has reached the page, otherwise from
   // the on-disk file (finalized section, or a partial the rebuild hasn't caught up to).
   std::unique_ptr<Page> loadPage(int page);
+  // Read a checked old-layout page before rebuilding a legacy position.
+  std::unique_ptr<Page> loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const;
+  bool hasUnresolvedBuildFile() const;
+  bool isSectionDefinitelyAbsent() const;
+  void setImageTarget(ImageSourcePosition target) {
+    imageTarget_ = target;
+    imageTargetPage_.reset();
+  }
+  std::optional<uint16_t> imageTargetPage() const { return imageTargetPage_; }
 
   std::string getTextFromSectionFile();
 

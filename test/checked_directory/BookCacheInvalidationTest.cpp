@@ -9,7 +9,8 @@ int main() {
   const std::string root = "/.crosspoint/epub_123";
   Storage.entries[root] = true;
   for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "book.bin", "img_0_0.jpg",
-                           "book.bin.tmp", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache"})
+                           "book.bin.tmp", "img_0_0.pxc", "img_0_x123_0.gif", "img_0_x123_0.pxc",
+                           "img_0_x123_notes.gif", "thumb_120.bmp", "css_rules.cache"})
     Storage.entries[root + "/" + name] = false;
   Storage.contents[root + "/progress.bin"] = "saved-progress";
   Storage.contents[root + "/progress.bin.tmp"] = "recoverable-progress";
@@ -21,11 +22,11 @@ int main() {
   assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
   assert(Storage.contents[root + "/progress.bin.tmp"] == "recoverable-progress");
   assert(Storage.contents[root + "/links.bin"] == "saved-links");
-  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user"})
+  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif"})
     assert(Storage.entries.count(root + "/" + name));
   assert(Storage.entries.count(root + "/sections/notes.user"));
-  for (const char* name :
-       {"book.bin", "book.bin.tmp", "img_0_0.jpg", "img_0_0.pxc", "thumb_120.bmp", "css_rules.cache", "sections/0.bin"})
+  for (const char* name : {"book.bin", "book.bin.tmp", "img_0_0.jpg", "img_0_0.pxc", "img_0_x123_0.gif",
+                           "img_0_x123_0.pxc", "thumb_120.bmp", "css_rules.cache", "sections/0.bin"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;

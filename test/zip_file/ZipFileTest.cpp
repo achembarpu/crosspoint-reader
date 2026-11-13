@@ -8,10 +8,45 @@
 #include <string>
 #include <vector>
 
+#include "Epub/StreamContentIdentity.h"
+
 namespace {
 
 constexpr uint16_t METHOD_STORED = 0;
 constexpr uint16_t METHOD_DEFLATED = 8;
+
+uint32_t testCrc(uint32_t crc, const uint8_t* data, uint32_t size) {
+  crc = ~crc;
+  for (uint32_t i = 0; i < size; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+TEST(StreamContentIdentity, HashesPlaintextChunksAndPreservesOutputsOnFailure) {
+  struct FakeDecryptor {
+    bool fail = false;
+    bool decryptToSink(const std::string&, bool (*sink)(void*, const uint8_t*, size_t), void* context) {
+      const auto* first = reinterpret_cast<const uint8_t*>("1234");
+      const auto* second = reinterpret_cast<const uint8_t*>("56789");
+      return sink(context, first, 4) && sink(context, second, 5) && !fail;
+    }
+  } decryptor;
+  uint32_t crc = 17, size = 19;
+  int yields = 0;
+  ASSERT_TRUE(stream_content_identity::read(
+      decryptor, "chapter", crc, size, testCrc, [](void* context) { ++*static_cast<int*>(context); }, &yields));
+  EXPECT_EQ(crc, 0xcbf43926u);
+  EXPECT_EQ(size, 9u);
+  EXPECT_EQ(yields, 2);
+  decryptor.fail = true;
+  crc = 17;
+  size = 19;
+  EXPECT_FALSE(stream_content_identity::read(decryptor, "chapter", crc, size, testCrc));
+  EXPECT_EQ(crc, 17u);
+  EXPECT_EQ(size, 19u);
+}
 
 // "Hello from the deflated entry. " repeated four times, raw deflate (no zlib header).
 const std::string DEFLATED_TEXT = [] {
@@ -221,6 +256,25 @@ TEST_F(ZipFileTest, ReportsSizesForStoredAndDeflatedEntries) {
   ZipFile zip(path);
   EXPECT_EQ(sizeOf(zip, "mimetype"), 20u);
   EXPECT_EQ(sizeOf(zip, "OEBPS/chapter.xhtml"), DEFLATED_TEXT.size());
+}
+
+TEST_F(ZipFileTest, ContentIdentityRejectsDuplicateOrUnreadableDirectoryEntries) {
+  ZipBuilder builder;
+  builder.addStored("chapter.xhtml", "image chapter").addStored("other.xhtml", "other");
+  install(builder);
+  ZipFile zip(path);
+  uint32_t crc = 99, size = 99;
+  ASSERT_TRUE(zip.getContentIdentity("chapter.xhtml", crc, size));
+  EXPECT_EQ(crc, 0u);  // This test ZIP deliberately uses a zero CRC.
+  EXPECT_EQ(size, 13u);
+  EXPECT_FALSE(zip.getContentIdentity("missing.xhtml", crc, size));
+  HalFile::shortReadOffset = centralDirOffset + 46;
+  EXPECT_FALSE(zip.getContentIdentity("chapter.xhtml", crc, size));
+
+  ZipBuilder duplicate;
+  duplicate.addStored("chapter.xhtml", "one").addStored("chapter.xhtml", "two");
+  install(duplicate);
+  EXPECT_FALSE(zip.getContentIdentity("chapter.xhtml", crc, size));
 }
 
 TEST_F(ZipFileTest, ReportsCloseFailureAndRemainsReusable) {
