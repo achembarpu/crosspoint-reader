@@ -46,6 +46,7 @@ mise run test-guide-cover # exercise EPUB guide-cover selection in the simulator
 mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-image-reflow # verify image positions through layout changes
 mise run test-picco-drivers # simulator profile and SDK driver models
+mise run test-picco-diagnostics # diagnostic protocol, controls and analysis
 mise run test-host      # upstream and Picco host regression tests
 ```
 
@@ -69,6 +70,9 @@ The host simulator checks firmware behavior, not actual panel refresh, touch
 calibration, physical memory limits, SDMMC, USB, charging or power behavior.
 Those need hardware testing. The simulator profile and SDK driver tests exercise
 their host models rather than the physical device.
+
+For opt-in USB control, screenshots, traces and live resource samples on a Picco
+running this firmware, see [Picco USB diagnostics](picco-diagnostics.md).
 
 LCP downloads require a destination with no existing book, sidecars, or saved
 reading state. Use another download folder when the destination is occupied;

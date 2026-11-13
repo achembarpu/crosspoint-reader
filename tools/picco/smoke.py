@@ -79,6 +79,17 @@ def main() -> None:
         "500:SWITCH_ON", "800:SWITCH_OFF", "1200:QUIT",
     ], [r"Entering activity: SettingsList", r"Slide switch on", r"Slide switch off"],
         ["settings.bmp"])
+    # Reopen the same simulated card to verify both persistence and UI control.
+    settings_steps = [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,560",
+        "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
+        "0:WAIT:SCREEN:.*USB diagnostics", "200:TAP:180,325", "1000:QUIT",
+    ]
+    for expected in (1, 0):
+        run_scenario(root, "diagnostics-setting", settings_steps, [], [])
+        settings = json.loads((root / "diagnostics-setting/sd/.crosspoint/settings.json").read_text())
+        if settings.get("diagnosticsEnabled") != expected:
+            raise RuntimeError(f"diagnostics setting was not saved as {expected}")
 
 
 if __name__ == "__main__":

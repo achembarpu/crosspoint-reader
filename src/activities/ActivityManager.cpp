@@ -75,9 +75,16 @@ void ActivityManager::renderTaskTrampoline(void* param) {
   self->renderTaskLoop();
 }
 
+void ActivityManager::notifyRenderTask() {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  diagnosticsRenders.posted();
+#endif
+  xTaskNotify(renderTaskHandle, 1, eIncrement);
+}
+
 void ActivityManager::renderTaskLoop() {
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    const auto notifications = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -90,6 +97,11 @@ void ActivityManager::renderTaskLoop() {
       currentActivity->render(std::move(lock));
       paintedVisit.store(renderingVisit, std::memory_order_release);
     }
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+    diagnosticsRenders.completed(notifications);
+#else
+    (void)notifications;
+#endif
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
     taskENTER_CRITICAL(&activityManagerSpinlock);
@@ -111,7 +123,7 @@ void ActivityManager::loop() {
     // processing a pending action here could re-enable filesystem users while
     // the USB host still owns the raw SD card.
     if (requestedUpdate.exchange(false) && renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
+      notifyRenderTask();
     }
     return;
   }
@@ -239,7 +251,7 @@ void ActivityManager::loop() {
     // Using direct notification to signal the render task to update
     // Increment counter so multiple rapid calls won't be lost
     if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
+      notifyRenderTask();
     }
   }
 }
@@ -423,6 +435,35 @@ bool ActivityManager::remoteClick(const RemoteButton button) {
   return mappedInput.injectRemoteClick(button);
 }
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+bool ActivityManager::diagnosticsReady() const {
+  return currentActivity && pendingAction == PendingAction::None && !requestedUpdate.load() &&
+         !diagnosticsRenders.busy() && !RenderLock::peek();
+}
+
+bool ActivityManager::diagnosticsCanRestart() const {
+  return isForegroundHomeShown() && diagnosticsReady() && mappedInput.canInjectDiagnosticInput();
+}
+
+bool ActivityManager::diagnosticsClick(const RemoteButton button) {
+  if (!diagnosticsReady() || !mappedInput.canInjectDiagnosticInput()) return false;
+  if (isRemoteReaderContext() && (button == RemoteButton::Next || button == RemoteButton::Previous)) {
+    return remoteTurn(button == RemoteButton::Next, false);
+  }
+  return mappedInput.injectRemoteClick(button);
+}
+
+bool ActivityManager::diagnosticsTouch(int x, int y, int endX, int endY) {
+  return diagnosticsReady() && mappedInput.injectDiagnosticTouch(x, y, endX, endY);
+}
+
+void ActivityManager::diagnosticsCancelTouch() { mappedInput.cancelDiagnosticTouch(); }
+
+const char* ActivityManager::diagnosticsActivityName() const {
+  return currentActivity ? currentActivity->name.c_str() : "none";
+}
+#endif
+
 bool ActivityManager::isForegroundHomeShown() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
          paintedVisit.load(std::memory_order_acquire) == screenVisit;
@@ -473,7 +514,7 @@ void ActivityManager::prepareForSleep() {
 void ActivityManager::requestUpdate(bool immediate) {
   if (immediate) {
     if (renderTaskHandle) {
-      xTaskNotify(renderTaskHandle, 1, eIncrement);
+      notifyRenderTask();
     }
   } else {
     // Deferring the update until current loop is finished
@@ -507,7 +548,7 @@ void ActivityManager::requestUpdateAndWait() {
   // Cannot call while holding RenderLock or it will cause a deadlock
   assert(!holdingRenderLock && "Cannot call requestUpdateAndWait() while holding RenderLock");
 
-  xTaskNotify(renderTaskHandle, 1, eIncrement);
+  notifyRenderTask();
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 
