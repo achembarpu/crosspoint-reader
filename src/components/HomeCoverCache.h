@@ -20,6 +20,8 @@ class HomeCoverCache {
   void invalidate();
   void invalidate(size_t index);
   bool paint(freeink::ui::Rect rect, size_t index, const std::string& path);
+  void beginGrayscalePass() { grayscaleFailed = false; }
+  bool grayscalePassFailed() const { return grayscaleFailed; }
 
  private:
   struct CachedCover {
@@ -33,6 +35,7 @@ class HomeCoverCache {
   size_t coverCacheCapacity = 0;
   size_t coverCacheUsed = 0;
   int coverCacheOrientation = -1;
+  bool grayscaleFailed = false;
 
   HalFile coverFile;
   Bitmap coverBitmap{coverFile};

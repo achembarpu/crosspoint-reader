@@ -787,7 +787,7 @@ const std::string& Epub::getLanguage() const {
 
 std::string Epub::getCoverBmpPath(bool cropped, bool originalThresholds) const {
   const auto coverFileName =
-      std::string("cover") + (originalThresholds ? "_original" : "_legacy_v2") + (cropped ? "_crop" : "");
+      std::string("cover") + (originalThresholds ? "_original_v2" : "_legacy_v3") + (cropped ? "_crop" : "");
   return cachePath + "/" + coverFileName + ".bmp";
 }
 
@@ -800,6 +800,22 @@ void removeGifTemporaryFile(const std::string& path) {
     LOG_ERR("EBP", "Failed to remove GIF temporary file: %s", path.c_str());
   }
 }
+
+class CheckedThumbOutput final : public Print {
+ public:
+  explicit CheckedThumbOutput(Print& output) : output(output) {}
+  size_t write(uint8_t value) override { return write(&value, 1); }
+  size_t write(const uint8_t* data, size_t count) override {
+    const size_t written = output.write(data, count);
+    valid = valid && written == count;
+    return written;
+  }
+  bool ok() const { return valid; }
+
+ private:
+  Print& output;
+  bool valid = true;
+};
 
 bool extractGifCover(const Epub& epub, const std::string& href, const std::string& path) {
   HalFile file;
@@ -956,6 +972,67 @@ bool Epub::generateCoverBmp(bool cropped, bool originalThresholds) const {
 
 std::string Epub::getThumbBmpPath() const { return cachePath + "/thumb_[HEIGHT].bmp"; }
 std::string Epub::getThumbBmpPath(int height) const { return cachePath + "/thumb_" + std::to_string(height) + ".bmp"; }
+std::string Epub::getGrayThumbBmpPath() const { return cachePath + "/thumb_gray_[HEIGHT].bmp"; }
+std::string Epub::getGrayThumbBmpPath(int height) const {
+  return cachePath + "/thumb_gray_" + std::to_string(height) + ".bmp";
+}
+
+bool Epub::generateGrayThumbBmp(int height) const {
+  if (Storage.exists(getGrayThumbBmpPath(height).c_str())) return true;
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return false;
+  return generateGrayThumbBmpForCover(height, bookMetadataCache->coreMetadata.coverItemHref);
+}
+
+bool Epub::generateGrayThumbBmpFromSource(int height) {
+  if (Storage.exists(getGrayThumbBmpPath(height).c_str())) return true;
+  if (Txt::isTxtOrMd(filepath)) {
+    const auto cover = Txt::findCompanionCoverImage(filepath);
+    if (cover.empty()) return false;
+    setupCacheDir();
+    return generateGrayThumbBmpForCover(height, cover);
+  }
+  auto metadata = makeUniqueNoThrow<BookMetadataCache::BookMetadata>();
+  auto zip = makeUniqueNoThrow<ZipFile>(filepath);
+  if (!metadata || !zip || !zip->open()) return false;
+  if (!parseContentOpf(*metadata, false, false, zip.get())) return false;
+  zip.reset();
+  if (!decryptor && !openProtection()) return false;
+  setupCacheDir();
+  return generateGrayThumbBmpForCover(height, metadata->coverItemHref);
+}
+
+bool Epub::generateGrayThumbBmpForCover(int height, const std::string& href) const {
+  if (height <= 0 || href.empty()) return false;
+  const auto outputPath = getGrayThumbBmpPath(height);
+  if (FsHelpers::hasGifExtension(href) && !Txt::isTxtOrMd(filepath)) {
+    return generateGifBmp(*this, href, outputPath, [height](HalFile& gif, Print& bmp) {
+      return GifToBmpConverter::gifFileToBmpStreamWithSize(gif, bmp, height * 0.6, height, true);
+    });
+  }
+  const bool jpeg = FsHelpers::hasJpgExtension(href);
+  if (!jpeg && !FsHelpers::hasPngExtension(href)) return false;
+  const bool companion = Txt::isTxtOrMd(filepath);
+  const auto sourcePath = companion ? href : getCachePath() + (jpeg ? "/.gray-cover.jpg" : "/.gray-cover.png");
+  if (!companion && !extractItemToFile(href, sourcePath)) return false;
+  const ScopedCleanup cleanup{[&]() {
+    if (!companion) Storage.remove(sourcePath.c_str());
+  }};
+  HalFile source;
+  if (!Storage.openFileForRead("EBP", sourcePath, source)) return false;
+  const auto tempPath = outputPath + ".tmp";
+  HalFile output;
+  if (!Storage.openFileForWrite("EBP", tempPath, output)) return false;
+  CheckedThumbOutput checked(output);
+  const int width = height * 0.6;
+  bool success = jpeg ? JpegToBmpConverter::jpegFileToBmpStreamWithSize(source, checked, width, height, true)
+                      : PngToBmpConverter::pngFileToBmpStreamWithSize(source, checked, width, height, true);
+  const bool sourceClosed = source.close();
+  const bool outputClosed = output.close();
+  success = success && checked.ok() && sourceClosed && outputClosed;
+  if (success) success = Storage.rename(tempPath.c_str(), outputPath.c_str());
+  if (!success) Storage.remove(tempPath.c_str());
+  return success;
+}
 
 bool Epub::generateThumbBmp(int height) const {
   // Already generated, return true

@@ -126,13 +126,17 @@ bool BmpViewerActivity::renderImage() {
     return true;
   };
 
-  if (!drawImage()) return false;
-  if (!jpeg) {
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
-    return true;
-  }
-
   const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
+  const bool overlay = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).supported();
+  if (!absolute && !overlay) {
+    const bool previousDither = renderer.imagesDitheredInBw();
+    renderer.setDitherImagesInBw(true);
+    const bool drawn = drawImage();
+    renderer.setDitherImagesInBw(previousDither);
+    if (drawn) renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return drawn;
+  }
+  if (!drawImage()) return false;
   if (absolute && !renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute)) return false;
   if (!absolute) renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
   bool ready = true;

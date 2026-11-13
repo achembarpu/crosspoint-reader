@@ -68,7 +68,7 @@ bool BmpToBmpConverter::bmpFileToBmpStream(HalFile& bmpFile, Print& bmpOut, cons
   const int dstW = layout.width;
   const int dstH = layout.height;
   const bool upscale = dstW > srcW;
-  const bool oneBit = src.is1Bit();
+  const bool oneBit = src.is1Bit() && !src.hasGreyscale();
   const int bits = oneBit ? 1 : 2;
   const uint32_t outRowBytes = (static_cast<uint32_t>(dstW) * bits + 31) / 32 * 4;
 

@@ -90,7 +90,10 @@ class Bitmap {
   int getWidth() const { return width; }
   int getHeight() const { return height; }
   bool isTopDown() const { return topDown; }
-  bool hasGreyscale() const { return bpp > 1; }
+  bool hasGreyscale() const {
+    return bpp > 1 ||
+           (bpp == 1 && ((paletteLum[0] != 0 && paletteLum[0] != 255) || (paletteLum[1] != 0 && paletteLum[1] != 255)));
+  }
   int getRowBytes() const { return rowBytes; }
   bool is1Bit() const { return bpp == 1; }
   uint16_t getBpp() const { return bpp; }

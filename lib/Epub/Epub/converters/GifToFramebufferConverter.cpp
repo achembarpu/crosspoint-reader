@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "AreaResampler.h"
 #include "DirectPixelWriter.h"
 #include "DitherUtils.h"
 #include "PixelCache.h"
@@ -34,6 +35,8 @@ struct GifContext {
   const uint8_t* activePalette24{nullptr};
   uint8_t grayPalette[256] = {0};
   std::unique_ptr<uint8_t[]> grayRow;
+  AreaResampler resampler;
+  bool downsampling{false};
   PixelCache cache;
   bool caching{false};
   bool success{true};
@@ -51,7 +54,41 @@ void updateGrayPalette(const GIFDRAW* pDraw, GifContext& ctx) {
   }
 }
 
-void renderCanvasRow(const uint8_t* grayRow, int srcY, GifContext& ctx) {
+void renderFilteredGifRow(void* context, int dstY, const uint32_t* sums, int divisor) {
+  auto& ctx = *static_cast<GifContext*>(context);
+  const int outY = ctx.config->y + dstY;
+  if (outY < 0 || outY >= ctx.screenHeight) return;
+
+  DirectPixelWriter pw;
+  pw.init(*ctx.renderer);
+  pw.beginRow(outY);
+  DirectCacheWriter cw;
+  if (ctx.caching) {
+    if (!ctx.cache.advanceTo(dstY)) {
+      ctx.success = false;
+      return;
+    }
+    cw.init(ctx.cache.buffer, ctx.cache.bytesPerRow, ctx.cache.bandRows, ctx.cache.originX);
+    cw.beginRow(outY, ctx.config->y + ctx.cache.bandStart);
+  }
+  for (int x = 0; x < ctx.dstWidth; ++x) {
+    const int outX = ctx.config->x + x;
+    if (outX < 0 || outX >= ctx.screenWidth) continue;
+    const uint8_t gray = static_cast<uint8_t>((sums[x] + divisor / 2) / divisor);
+    const uint8_t level = ctx.config->useDithering ? applyBayerDither4Level(gray, outX, outY) : quantize4Level(gray);
+    pw.writePixel(outX, level);
+    if (ctx.caching) cw.writePixel(outX, level);
+  }
+}
+
+void renderCanvasRow(uint8_t* grayRow, int srcY, GifContext& ctx) {
+  if (ctx.downsampling) {
+    if (!ctx.resampler.addRow(grayRow, 0, srcY, renderFilteredGifRow, &ctx)) {
+      LOG_ERR("GIF", "Unexpected scanline order at row %d", srcY);
+      ctx.success = false;
+    }
+    return;
+  }
   // Map source rows using the exact output-height ratio. During downscaling,
   // multiple source rows may map to the same output row; during upscaling, a
   // source row must be repeated across every destination row in its range.
@@ -100,8 +137,7 @@ void renderCanvasRow(const uint8_t* grayRow, int srcY, GifContext& ctx) {
         if (useDithering) {
           ditheredGray = applyBayerDither4Level(gray, outX, outY);
         } else {
-          ditheredGray = gray / 85;
-          if (ditheredGray > 3) ditheredGray = 3;
+          ditheredGray = quantize4Level(gray);
         }
         pw.writePixel(outX, ditheredGray);
         if (caching) cw.writePixel(outX, ditheredGray);
@@ -125,6 +161,7 @@ void processGapRowsUpTo(int canvasY, GifContext& ctx) {
     memset(ctx.grayRow.get(), 255, static_cast<size_t>(ctx.srcWidth));
   }
   while (ctx.success && ctx.nextExpectedSrcY < canvasY && ctx.nextExpectedSrcY < ctx.srcHeight) {
+    ImageToFramebufferDecoder::yieldDuringDecode(ctx.lastYieldMs);
     renderCanvasRow(ctx.grayRow.get(), ctx.nextExpectedSrcY, ctx);
     ctx.nextExpectedSrcY++;
   }
@@ -315,6 +352,9 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
     return false;
   }
 
+  ctx.downsampling = ctx.dstWidth <= ctx.srcWidth && ctx.dstHeight <= ctx.srcHeight &&
+                     (ctx.dstWidth < ctx.srcWidth || ctx.dstHeight < ctx.srcHeight);
+
   gif->begin(GIF_PALETTE_RGB888);
   gif->setDrawType(GIF_DRAW_RAW);
   LOG_DBG("GIF",
@@ -341,6 +381,13 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
     }
   }
 
+  if (ctx.downsampling &&
+      (HalMemory::getInternalHeap().freeBytes < 50 * 1024 + static_cast<size_t>(ctx.dstWidth) * sizeof(uint32_t) ||
+       !ctx.resampler.begin(ctx.srcWidth, ctx.srcHeight, ctx.dstWidth, ctx.dstHeight))) {
+    LOG_DBG("GIF", "Resampling unavailable; using nearest-neighbor scaling");
+    ctx.downsampling = false;
+  }
+
   int delayMs = 0;
   ctx.lastYieldMs = millis();
   const int frameState = gif->playFrame(false, &delayMs, &ctx);
@@ -351,7 +398,7 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   }
 
   processGapRowsUpTo(ctx.srcHeight, ctx);
-  if (!ctx.success) {
+  if (!ctx.success || (ctx.downsampling && !ctx.resampler.complete())) {
     LOG_ERR("GIF", "GIF post-process failed: %s", imagePath.c_str());
     if (ctx.caching) ctx.cache.abort();
     return false;

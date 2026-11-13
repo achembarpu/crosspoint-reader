@@ -1,9 +1,10 @@
 """
 PlatformIO pre-build script: apply CrossPoint's JPEGDEC patches via `git apply`.
 
-The upstream JPEGDEC pin still has progressive grayscale bugs in
-JPEGDecodeMCU_P, including unsafe MCU_SKIP writes and attempts to consume
-chroma components that are absent from the current scan.
+The upstream JPEGDEC pin has progressive grayscale bugs in JPEGDecodeMCU_P,
+including unsafe MCU_SKIP writes and attempts to consume chroma components
+that are absent from the current scan. Its host SIMD input filter can also
+miscount escaped bytes and corrupt the decoded stream.
 The patches in `scripts/jpegdec_patches/` carry the fix; this script applies
 each one against the libdep working tree.
 

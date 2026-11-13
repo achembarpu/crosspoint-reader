@@ -259,6 +259,11 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "Lyra" - The new theme for Crosspoint featuring rounded elements and menu icons
   - "Lyra Extended" - Lyra, but displays 3 books instead of 1 on the **[Home Screen](#31-home-screen)**
   - "RoundedRaff" - A rounded theme with additional visual styling
+  - "Cover Grid" - A grid of recent book covers
+
+- **Grayscale Cover Grid** (Picco, experimental): When the Cover Grid theme is selected, show supported EPUB,
+  TXT and Markdown JPEG/PNG covers and EPUB GIF covers in four grays. This may make Home refresh more slowly.
+  Unsupported covers and night mode use the normal black-and-white thumbnails. The setting is off by default.
 
 - **Sunlight Fading Fix**: Configure whether to enable a software-fix for the issue where white X4 models may fade when used in direct sunlight:
   
