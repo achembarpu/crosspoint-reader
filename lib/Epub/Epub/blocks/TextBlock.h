@@ -12,6 +12,9 @@
 #include "BlockStyle.h"
 #include "Epub/FootnoteEntry.h"
 
+class PageLine;
+class InlineCachedPageLine;
+
 // Represents a line of text on a page.
 //
 // All per-word data lives in ONE flat heap allocation (the arena) instead of
@@ -101,8 +104,12 @@ class TextBlock final : public Block {
   std::vector<LinkSpan> linkSpans;
 
   TextBlock() = default;  // deserialize() fills the fields directly
-  static size_t arenaSize(uint16_t wordCount, bool hasFocus, uint16_t textBytes, bool hasDisplay,
-                          uint16_t displayBytes);
+  friend class PageLine;
+  friend class InlineCachedPageLine;
+  enum class DecodeResult { Success, Invalid, NoMemory, NeedsSeparate };
+  // With allowRuby=false, NoMemory or NeedsSeparate reports bytes to rewind.
+  static DecodeResult deserializeInto(HalFile& file, TextBlock& block, size_t& consumed, bool allowRuby);
+  static size_t arenaSize(uint16_t wordCount, bool hasFocus, uint16_t textBytes, bool hasDisplay, uint16_t displayBytes);
   void bindArenaPointers();
   // Valid when displayPresent: offsets precede styles, and display text follows logical text.
   const uint16_t* displayOffsets() const {
