@@ -45,6 +45,56 @@ TEST(EpdFont, AsciiKerningSearchMatchesFullSortedTable) {
   }
 }
 
+TEST(EpdFont, GlyphIntervalLookupPreservesMissesAndLastMatchingStart) {
+  const std::array<EpdGlyph, 110> glyphs{};
+  struct Provider {
+    EpdGlyph glyph{};
+    int calls = 0;
+  } provider;
+  EpdFontData data{};
+  data.glyph = glyphs.data();
+  data.glyphMissCtx = &provider;
+  data.glyphMissHandler = [](void* ctx, uint32_t cp) -> const EpdGlyph* {
+    auto& p = *static_cast<Provider*>(ctx);
+    ++p.calls;
+    return cp == 'Z' ? &p.glyph : nullptr;
+  };
+  const EpdFont font(&data);
+
+  const EpdUnicodeInterval normal[] = {{0, 0, 0}, {13, 13, 1}, {32, 126, 2}, {160, 160, 97}, {0xFFFD, 0xFFFD, 98}};
+  data.intervals = normal;
+  data.intervalCount = 5;
+  EXPECT_EQ(font.getGlyph(' '), &glyphs[2]);
+  EXPECT_EQ(font.getGlyph('A'), &glyphs[35]);
+  EXPECT_EQ(font.getGlyph('~'), &glyphs[96]);
+  EXPECT_EQ(font.getGlyph(160), &glyphs[97]);
+  EXPECT_EQ(font.getGlyph(127), &glyphs[98]);
+  EXPECT_EQ(provider.calls, 1);
+
+  // The later interval wins even when an earlier interval still covers cp.
+  const EpdUnicodeInterval overlap[] = {{0, 0, 0}, {13, 13, 1}, {32, 126, 2}, {65, 70, 97}, {0xFFFD, 0xFFFD, 103}};
+  data.intervals = overlap;
+  EXPECT_EQ(font.getGlyph('@'), &glyphs[34]);
+  EXPECT_EQ(font.getGlyph('A'), &glyphs[97]);
+  EXPECT_EQ(font.getGlyph('F'), &glyphs[102]);
+  EXPECT_EQ(font.getGlyph('Z'), &provider.glyph);
+  EXPECT_EQ(font.getGlyph('G'), &glyphs[103]);
+  EXPECT_EQ(provider.calls, 3);
+
+  const EpdUnicodeInterval sparse[] = {{'A', 'B', 0}, {'E', 'F', 2}, {'J', 'L', 4}};
+  data.intervals = sparse;
+  data.intervalCount = 3;
+  EXPECT_EQ(font.getGlyph('J'), &glyphs[4]);
+  EXPECT_EQ(font.getGlyph('L'), &glyphs[6]);
+  EXPECT_EQ(font.getGlyph('Z'), &provider.glyph);
+  EXPECT_EQ(font.getGlyph('?'), nullptr);
+  EXPECT_EQ(provider.calls, 6);
+  data.intervalCount = 2;
+  EXPECT_EQ(font.getGlyph('E'), &glyphs[2]);
+  EXPECT_EQ(font.getGlyph('Z'), &provider.glyph);
+  EXPECT_EQ(provider.calls, 7);
+}
+
 // ============================================================================
 // Synthetic test font
 //

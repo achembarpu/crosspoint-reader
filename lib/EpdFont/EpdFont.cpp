@@ -224,6 +224,14 @@ const EpdGlyph* EpdFont::getGlyph(const uint32_t cp) const {
 
   if (count > 0) {
     const EpdUnicodeInterval* intervals = data->intervals;
+    // Built-in fonts commonly put ASCII in the third interval. Check the
+    // following start too, since upper_bound selects the last matching start.
+    if (cp <= 0x7e && count >= 3) {
+      const auto& interval = intervals[2];
+      if (interval.first <= cp && cp <= interval.last && (count == 3 || intervals[3].first > cp)) {
+        return &data->glyph[interval.offset + (cp - interval.first)];
+      }
+    }
     const auto* end = intervals + count;
 
     // upper_bound: range lookup. Finds the first interval with first > cp, so the
