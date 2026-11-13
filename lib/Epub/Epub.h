@@ -88,6 +88,11 @@ class Epub {
   // Extract an item to a file on SD. On failure the partial file is removed.
   bool extractItemToFile(const std::string& itemHref, const std::string& destPath) const;
   bool getItemSize(const std::string& itemHref, size_t* size) const;
+  bool getItemContentIdentity(const std::string& itemHref, uint32_t& crc, uint32_t& size,
+                              void (*yield)(void*) = nullptr, void* yieldContext = nullptr) const;
+  bool isItemEncrypted(const std::string& itemHref) const;
+  bool getItemPlaintextIdentity(const std::string& itemHref, uint32_t& crc, uint32_t& size,
+                                void (*yield)(void*) = nullptr, void* yieldContext = nullptr) const;
   BookMetadataCache::SpineEntry getSpineItem(int spineIndex) const;
   BookMetadataCache::TocEntry getTocItem(int tocIndex) const;
   std::string getTocTitle(int tocIndex) const;

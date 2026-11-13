@@ -1,6 +1,7 @@
 #include "EpubReaderActivity.h"
 
 #include <BlePageTurner.h>
+#include <Epub/LegacyImageSource.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
 #include <FontCacheManager.h>
@@ -15,6 +16,7 @@
 #include <Memory.h>
 #include <TrustedTime.h>
 #include <WiFi.h>
+#include <esp_rom_crc.h>
 #include <esp_system.h>
 
 #include <algorithm>
@@ -61,6 +63,7 @@
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
+#include "util/TaskWatchdog.h"
 
 namespace {
 // The X4 Pro and X4 Classic carry the X4's panel but sit outside isXteinkDevice()
@@ -276,7 +279,7 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
   loadedEpub->setupCacheDir();
-  uint8_t data[10];
+  uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE];
   size_t dataSize = 0;
   const auto progressResult = ProgressFile::read(loadedEpub->getCachePath(), data, dataSize);
   if (progressResult == ProgressFile::ReadResult::IoError) {
@@ -295,6 +298,10 @@ bool EpubReaderActivity::loadBook() {
 
   bool restoredProgress = false;
   if (progressResult == ProgressFile::ReadResult::Loaded) {
+    if (dataSize <= sizeof(legacyProgress)) {
+      std::memcpy(legacyProgress, data, dataSize);
+      legacyProgressSize = dataSize;
+    }
     restoredProgress = true;
     currentSpineIndex = data[0] + (data[1] << 8);
     nextPageNumber = data[2] + (data[3] << 8);
@@ -306,10 +313,37 @@ bool EpubReaderActivity::loadBook() {
     LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
     if (dataSize == 6) {
       cachedChapterTotalPageCount = data[4] + (data[5] << 8);
-    } else if (dataSize == 10) {
+    } else if (dataSize >= 10) {
       cachedChapterTotalPageCount = data[4] + (data[5] << 8);
-      cachedVisibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
-                                (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+      if (dataSize != ProgressFile::EPUB_TEXT_PROGRESS_SIZE || data[10] != ProgressFile::EPUB_PAGE_PROGRESS_MARKER) {
+        cachedVisibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
+                                  (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+      }
+    }
+    if (dataSize == ProgressFile::EPUB_IMAGE_PROGRESS_SIZE) {
+      const auto read32 = [&data](size_t index) {
+        return static_cast<uint32_t>(data[index]) | (static_cast<uint32_t>(data[index + 1]) << 8) |
+               (static_cast<uint32_t>(data[index + 2]) << 16) | (static_cast<uint32_t>(data[index + 3]) << 24);
+      };
+      cachedImagePosition = ProgressFile::ImagePosition{read32(11), read32(15), read32(19), read32(23)};
+      uint32_t crc = 0, size = 0;
+      TaskWatchdogYield watchdog;
+      if (currentSpineIndex >= epub->getSpineItemsCount() ||
+          !epub->getItemContentIdentity(
+              epub->getSpineItem(currentSpineIndex).href, crc, size,
+              [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); }, &watchdog) ||
+          crc != cachedImagePosition->chapterCrc || size != cachedImagePosition->chapterSize) {
+        LOG_ERR("ERS", "Image progress does not match its source chapter; preserving saved progress");
+        loadProgressError = true;
+        imageProgressUnavailable = true;
+        pageReadFailed = true;
+        ImageBlock::setExtractor(nullptr, nullptr);
+        epub.reset();
+        return false;
+      }
+      imageIdentitySpineIndex = currentSpineIndex;
+      imageIdentityCrc = crc;
+      imageIdentitySize = size;
     }
   }
 
@@ -1312,18 +1346,30 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
             {
               HalStorage::ExclusiveStorage storageLock;
               const int page = section ? section->currentPage : nextPageNumber;
-              uint8_t data[10];
+              uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE];
               size_t size = 0;
-              if (!pageReadFailed && page >= 0 && currentPageVisibleOffset.has_value() &&
+              if (!pageReadFailed && !currentPageUnanchoredImage && page >= 0 && currentPageVisibleOffset.has_value() &&
                   currentSpineIndex == lastSavedSpineIndex && page == lastSavedPage &&
                   currentPageVisibleOffset == lastSavedVisibleTextOffset &&
                   ProgressFile::read(cacheRoot, data, size) == ProgressFile::ReadResult::Loaded &&
-                  size == sizeof(data)) {
+                  (size == 10 || size == ProgressFile::EPUB_TEXT_PROGRESS_SIZE || size == sizeof(data))) {
                 const auto u16 = [&data](size_t i) { return data[i] | (data[i + 1] << 8); };
                 const uint32_t offset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
                                         (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
                 saved = u16(0) == lastSavedSpineIndex && u16(2) == lastSavedPage && u16(4) == lastSavedPageCount &&
                         offset == *lastSavedVisibleTextOffset;
+                if (saved && lastSavedImagePosition) {
+                  const auto u32 = [&data](size_t i) {
+                    return static_cast<uint32_t>(data[i]) | (static_cast<uint32_t>(data[i + 1]) << 8) |
+                           (static_cast<uint32_t>(data[i + 2]) << 16) | (static_cast<uint32_t>(data[i + 3]) << 24);
+                  };
+                  saved = size == sizeof(data) && u32(11) == lastSavedImagePosition->sourceOffset &&
+                          u32(15) == lastSavedImagePosition->occurrence &&
+                          u32(19) == lastSavedImagePosition->chapterCrc &&
+                          u32(23) == lastSavedImagePosition->chapterSize;
+                } else if (saved) {
+                  saved = size == 10 || size == ProgressFile::EPUB_TEXT_PROGRESS_SIZE;
+                }
               }
               if (saved) {
                 cacheClearExitPending = true;
@@ -1520,6 +1566,7 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
 
 bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
   if (!section) return false;
+  if (!isForwardTurn && section->currentPage <= 0 && currentSpineIndex <= 0) return false;
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
   {
@@ -1566,16 +1613,20 @@ bool EpubReaderActivity::skipPages(int amount) {
   bleturner::acknowledgeLinkNote();
   if (amount > 0) {
     RenderLock lock;
+    clearDeferredReposition();
     nextPageNumber = 0;
     currentSpineIndex++;
     section.reset();
     return true;
   } else {
     if (section->currentPage > 0) {
+      RenderLock lock;
+      clearDeferredReposition();
       section->currentPage = 0;
       return true;
     } else if (currentSpineIndex > 0) {
       RenderLock lock;
+      clearDeferredReposition();
       nextPageNumber = 0;
       currentSpineIndex--;
       section.reset();
@@ -1590,7 +1641,9 @@ bool EpubReaderActivity::skipPages(int amount) {
 bool EpubReaderActivity::handleLoadFailure() {
   if (loadProgressError || loadProtectionError.empty()) {
     const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
-    const StrId message = loadProgressError ? StrId::STR_READING_PROGRESS_UNAVAILABLE : StrId::STR_FILE_OPEN_FAILED;
+    const StrId message = imageProgressUnavailable ? StrId::STR_IMAGE_PROGRESS_UNAVAILABLE
+                          : loadProgressError      ? StrId::STR_READING_PROGRESS_UNAVAILABLE
+                                                   : StrId::STR_FILE_OPEN_FAILED;
     loadFailurePopup.showMessage("", I18N.get(message), options, 1, 0, [this](int) { finish(); });
     requestUpdate();
     return true;
@@ -1759,7 +1812,67 @@ void EpubReaderActivity::renderBook() {
 
   const ReaderRenderSpec renderSpec = SETTINGS.readerRenderSpec(viewportWidth, viewportHeight);
 
+  const auto ensureImageIdentity = [this]() {
+    if (imageIdentitySpineIndex == currentSpineIndex) return true;
+    TaskWatchdogYield watchdog;
+    if (!epub->getItemContentIdentity(
+            epub->getSpineItem(currentSpineIndex).href, imageIdentityCrc, imageIdentitySize,
+            [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); }, &watchdog))
+      return false;
+    imageIdentitySpineIndex = currentSpineIndex;
+    return true;
+  };
+  const auto ensureCachedHtmlIdentity = [this, &ensureImageIdentity]() {
+    if (verifiedLegacyHtmlSpineIndex == currentSpineIndex) return true;
+    if (!ensureImageIdentity()) return false;
+    uint32_t expectedCrc = imageIdentityCrc;
+    uint32_t expectedSize = imageIdentitySize;
+    const auto href = epub->getSpineItem(currentSpineIndex).href;
+    if (epub->isItemEncrypted(href)) {
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      TaskWatchdogYield watchdog;
+      if (!epub->getItemPlaintextIdentity(
+              href, expectedCrc, expectedSize, [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); },
+              &watchdog))
+        return false;
+    }
+    const std::string html = epub->getCachePath() + "/html/" + std::to_string(currentSpineIndex) + ".html";
+    HalFile file;
+    if (!Storage.openFileForRead("ERS", html, file) || file.size() != expectedSize) return false;
+    uint8_t buffer[64];
+    uint32_t crc = 0;
+    size_t remaining = expectedSize;
+    TaskWatchdogYield watchdog;
+    while (remaining) {
+      watchdog.tick();
+      const size_t chunk = std::min(remaining, sizeof(buffer));
+      const int read = file.read(buffer, chunk);
+      if (read <= 0 || static_cast<size_t>(read) > chunk) return false;
+      crc = esp_rom_crc32_le(crc, buffer, static_cast<uint32_t>(read));
+      remaining -= static_cast<size_t>(read);
+    }
+    if (!file.close() || crc != expectedCrc) return false;
+    verifiedLegacyHtmlSpineIndex = currentSpineIndex;
+    return true;
+  };
+  const auto resolveLegacyImage = [this,
+                                   &ensureCachedHtmlIdentity](const Page& page) -> std::optional<ImageSourcePosition> {
+    for (const auto& element : page.elements) {
+      if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
+      if (element->getTag() != TAG_PageImage) return std::nullopt;
+      const auto& image = static_cast<const PageImage&>(*element).getImageBlock();
+      if (image.getSourcePosition() || !ensureCachedHtmlIdentity()) return std::nullopt;
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      TaskWatchdogYield watchdog;
+      return legacyImageSource::findUnique(
+          *epub, epub->getSpineItem(currentSpineIndex).href, image.getSourcePath(),
+          [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); }, &watchdog);
+    }
+    return std::nullopt;
+  };
+
   if (!section) {
+    validatedLegacyImagePage = -1;
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
@@ -1773,12 +1886,120 @@ void EpubReaderActivity::renderBook() {
       return;
     }
     const bool cacheLoaded = cacheResult == sectionCache::LoadResult::Loaded;
+    if ((legacyProgressSize || cachedImagePosition) && section->hasUnresolvedBuildFile()) {
+      pageReadFailed = true;
+      section.reset();
+      showBuildError(tr(STR_READING_PROGRESS_UNAVAILABLE));
+      return;
+    }
+    if (!cacheLoaded && cachedUnanchoredImage && currentSpineIndex == cachedSpineIndex) {
+      pageReadFailed = true;
+      section.reset();
+      showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+      return;
+    }
+    if (!cacheLoaded && legacyProgressSize && currentSpineIndex == cachedSpineIndex) {
+      auto oldPage = section->loadOldLayoutPage(renderSpec, nextPageNumber);
+      const bool freshChapterStart = !oldPage && nextPageNumber == 0 && section->isSectionDefinitelyAbsent();
+      if ((!oldPage && !freshChapterStart) ||
+          !ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) {
+        pageReadFailed = true;
+        section.reset();
+        showBuildError(tr(STR_READING_PROGRESS_UNAVAILABLE));
+        return;
+      }
+      legacyRebuildPending = true;
+      if (oldPage) {
+        bool startsWithImage = false;
+        for (const auto& element : oldPage->elements) {
+          if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
+          startsWithImage = element->getTag() == TAG_PageImage;
+          break;
+        }
+        if (startsWithImage) {
+          auto source = oldPage->leadingImageSourcePosition();
+          if (!source) source = resolveLegacyImage(*oldPage);
+          if (!cachedVisibleTextOffset || *cachedVisibleTextOffset != oldPage->visibleTextOffset || !source ||
+              !ensureCachedHtmlIdentity()) {
+            pageReadFailed = true;
+            section.reset();
+            showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+            return;
+          }
+          cachedImagePosition =
+              ProgressFile::ImagePosition{source->offset, source->occurrence, imageIdentityCrc, imageIdentitySize};
+          const int previousCount = legacyProgress[4] | (legacyProgress[5] << 8);
+          if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, nextPageNumber, previousCount,
+                                             cachedVisibleTextOffset, cachedImagePosition)) {
+            pageReadFailed = true;
+            section.reset();
+            showBuildError(tr(STR_READING_PROGRESS_UNAVAILABLE));
+            return;
+          }
+          legacyProgressSize = 0;
+          legacyRebuildPending = false;
+        }
+      }
+    }
     if (cacheLoaded) {
       cachedChapterTotalPageCount = 0;
       cachedVisibleTextOffset.reset();
     }
     const bool cacheComplete = cacheLoaded && !section->isPartial();
     const bool explicitOffsetJump = pendingOffsetJump.has_value();
+    const auto imageJump = !explicitOffsetJump && !pendingPageJump && !pendingPercentJump && pendingAnchor.empty() &&
+                                   currentSpineIndex == cachedSpineIndex
+                               ? cachedImagePosition
+                               : std::nullopt;
+    std::optional<uint16_t> imagePage;
+    if (imageJump) {
+      if ((cacheLoaded || section->hasHtmlCache()) && !ensureCachedHtmlIdentity()) {
+        pageReadFailed = true;
+        section.reset();
+        showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+        return;
+      }
+      const ImageSourcePosition target{imageJump->sourceOffset, imageJump->occurrence};
+      section->setImageTarget(target);
+      const auto matchesPage = [&](uint16_t i, bool& failed) {
+        auto page = section->loadPage(i);
+        if (!page) {
+          failed = true;
+          return false;
+        }
+        if (page->containsImageSourcePosition(target)) return true;
+        if (i == nextPageNumber) {
+          const auto legacy = resolveLegacyImage(*page);
+          if (legacy && *legacy == target) {
+            validatedLegacyImagePage = i;
+            return true;
+          }
+        }
+        return false;
+      };
+      bool readFailed = false;
+      if (nextPageNumber >= 0 && nextPageNumber < section->pageCount &&
+          matchesPage(static_cast<uint16_t>(nextPageNumber), readFailed))
+        imagePage = static_cast<uint16_t>(nextPageNumber);
+      TaskWatchdogYield searchWatchdog;
+      for (uint16_t i = 0; !readFailed && !imagePage && i < section->pageCount; ++i) {
+        searchWatchdog.tick();
+        if (i != nextPageNumber && matchesPage(i, readFailed)) imagePage = i;
+      }
+      if (readFailed) {
+        pageReadFailed = true;
+        section->stopBuildAfterReadFailure();
+        section.reset();
+        showBuildError(tr(STR_PAGE_LOAD_ERROR));
+        return;
+      }
+      if (cacheComplete && !imagePage) {
+        pageReadFailed = true;
+        section.reset();
+        showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+        return;
+      }
+    }
     const std::optional<uint32_t> offsetJump =
         explicitOffsetJump ? pendingOffsetJump
         : (pendingPageJump.has_value() || !pendingAnchor.empty() || currentSpineIndex != cachedSpineIndex)
@@ -1799,12 +2020,14 @@ void EpubReaderActivity::renderBook() {
           if (renderer.hasFrameBuffer()) GUI.drawPopup(renderer, tr(STR_INDEXING));
         };
         if (!makeRoomForChapterBuild()) {
+          if (imageJump) pageReadFailed = true;
           section.reset();
           showBuildError(tr(STR_BT_BUILD_REFUSED));
           return;
         }
         GfxRenderer::FrameBufferLoan loan(renderer);
         if (!section->createSectionFile(renderSpec, popupFn)) {
+          if (imageJump) pageReadFailed = true;
           LOG_ERR("ERS", "Failed to persist page data to SD");
           section.reset();
           loan.end();
@@ -1817,8 +2040,9 @@ void EpubReaderActivity::renderBook() {
         const bool anchorJump = !pendingAnchor.empty();
 
         if (section->isPartial() &&
-            (anchorJump ? section->getPageForAnchor(pendingAnchor).has_value()
-                        : target + PARTIAL_REBUILD_START_MARGIN < static_cast<int>(section->pageCount))) {
+            (imageJump    ? imagePage.has_value()
+             : anchorJump ? section->getPageForAnchor(pendingAnchor).has_value()
+                          : target + PARTIAL_REBUILD_START_MARGIN < static_cast<int>(section->pageCount))) {
           LOG_DBG("ERS", "Partial covers target %d of %d; deferring extension build", target, section->pageCount);
         } else {
           const size_t spineBytes =
@@ -1850,6 +2074,7 @@ void EpubReaderActivity::renderBook() {
             }
           }
           if (!makeRoomForChapterBuild()) {
+            if (imageJump) pageReadFailed = true;
             section.reset();
             buildPopupPending = false;
             showBuildError(tr(STR_BT_BUILD_REFUSED));
@@ -1864,6 +2089,7 @@ void EpubReaderActivity::renderBook() {
             started = section->startBuild(renderSpec, [this] { showBuildPopup(renderer, pagesUntilFullRefresh); });
           }
           if (!started) {
+            if (imageJump) pageReadFailed = true;
             LOG_ERR("ERS", "Failed to start section build");
             section.reset();
             buildPopupPending = false;
@@ -1881,7 +2107,8 @@ void EpubReaderActivity::renderBook() {
             return lastOffset && *lastOffset == *offsetJump;
           };
           while (!section->isBuildComplete() &&
-                 (anchorJump ? !section->findAnchor(pendingAnchor)
+                 (imageJump    ? !section->imageTargetPage()
+                  : anchorJump ? !section->findAnchor(pendingAnchor)
                   : offsetJump.has_value()
                       ? !section->buildReachedVisibleTextOffset(*offsetJump) || needSavedPageForOffset()
                       : static_cast<int>(section->pageCount) <= target)) {
@@ -1889,6 +2116,7 @@ void EpubReaderActivity::renderBook() {
               showBuildPopup(renderer, pagesUntilFullRefresh);
             }
             if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
+              if (imageJump) pageReadFailed = true;
               LOG_ERR("ERS", "Failed during incremental section build");
               section.reset();
               buildPopupPending = false;
@@ -1897,6 +2125,7 @@ void EpubReaderActivity::renderBook() {
             }
           }
           buildPopupPending = false;
+          if (imageJump && !imagePage) imagePage = section->imageTargetPage();
         }
       }
     } else {
@@ -1911,7 +2140,18 @@ void EpubReaderActivity::renderBook() {
       if (section->currentPage < 0) section->currentPage = 0;
     }
 
-    if (offsetJump.has_value()) {
+    if (imageJump) {
+      if (!imagePage) {
+        pageReadFailed = true;
+        section.reset();
+        showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+        return;
+      }
+      section->currentPage = *imagePage;
+      currentPageImagePosition = imageJump;
+      currentImageSpineIndex = currentSpineIndex;
+      clearDeferredReposition(true);
+    } else if (offsetJump.has_value()) {
       const auto savedPageOffset =
           !explicitOffsetJump && section->currentPage >= 0 && section->currentPage < section->pageCount
               ? section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage))
@@ -2031,6 +2271,54 @@ void EpubReaderActivity::renderBook() {
       return;
     }
     currentPageVisibleOffset = p->visibleTextOffset;
+    currentPageUnanchoredImage = false;
+    for (const auto& element : p->elements) {
+      if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
+      currentPageUnanchoredImage = element->getTag() == TAG_PageImage &&
+                                   !static_cast<const PageImage&>(*element).getImageBlock().getSourcePosition();
+      break;
+    }
+    const bool retainsImage = currentImageSpineIndex == currentSpineIndex && currentPageImagePosition &&
+                              (p->containsImageSourcePosition(
+                                   {currentPageImagePosition->sourceOffset, currentPageImagePosition->occurrence}) ||
+                               (currentPageUnanchoredImage && validatedLegacyImagePage == section->currentPage));
+    if (retainsImage) currentPageUnanchoredImage = false;
+    if (!retainsImage) {
+      currentPageImagePosition.reset();
+      currentImageSpineIndex = -1;
+      auto source = p->leadingImageSourcePosition();
+      if (!source && currentPageUnanchoredImage) {
+        if (!ensureCachedHtmlIdentity()) {
+          pageReadFailed = true;
+          section->stopBuildAfterReadFailure();
+          section.reset();
+          showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+          return;
+        }
+        source = resolveLegacyImage(*p);
+        if (source) validatedLegacyImagePage = section->currentPage;
+      }
+      if (source) {
+        if (!ensureCachedHtmlIdentity()) {
+          pageReadFailed = true;
+          section->stopBuildAfterReadFailure();
+          section.reset();
+          showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
+          return;
+        }
+        if (!ensureImageIdentity()) {
+          pageReadFailed = true;
+          section->stopBuildAfterReadFailure();
+          section.reset();
+          showBuildError(tr(STR_PAGE_LOAD_ERROR));
+          return;
+        }
+        currentPageImagePosition =
+            ProgressFile::ImagePosition{source->offset, source->occurrence, imageIdentityCrc, imageIdentitySize};
+        currentImageSpineIndex = currentSpineIndex;
+        currentPageUnanchoredImage = false;
+      }
+    }
     currentPageFootnotes = std::move(p->footnotes);
     currentPageLinks = std::move(p->links);
     currentPageLinkMarginLeft = orientedMarginLeft;
@@ -2052,12 +2340,14 @@ void EpubReaderActivity::renderBook() {
   const int estimatedPageCount = section->estimatedTotalPages();
   bool progressSaveFailed = false;
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||
-      estimatedPageCount != lastSavedPageCount || currentPageVisibleOffset != lastSavedVisibleTextOffset) {
+      estimatedPageCount != lastSavedPageCount || currentPageVisibleOffset != lastSavedVisibleTextOffset ||
+      currentPageImagePosition != lastSavedImagePosition) {
     if (saveProgress(currentSpineIndex, section->currentPage, estimatedPageCount)) {
       lastSavedSpineIndex = currentSpineIndex;
       lastSavedPage = section->currentPage;
       lastSavedPageCount = estimatedPageCount;
       lastSavedVisibleTextOffset = currentPageVisibleOffset;
+      lastSavedImagePosition = currentPageImagePosition;
     } else {
       progressSaveFailed = true;
       automaticPageTurnActive = false;
@@ -2151,9 +2441,16 @@ bool EpubReaderActivity::applyDeferredReposition() {
   return changed;
 }
 
-void EpubReaderActivity::clearDeferredReposition() {
+void EpubReaderActivity::clearDeferredReposition(bool retainImage) {
   cachedChapterTotalPageCount = 0;
   cachedVisibleTextOffset.reset();
+  cachedImagePosition.reset();
+  cachedUnanchoredImage = false;
+  if (!retainImage) {
+    currentPageImagePosition.reset();
+    currentImageSpineIndex = -1;
+    validatedLegacyImagePage = -1;
+  }
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
@@ -2164,7 +2461,38 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
                  ? currentPageVisibleOffset
                  : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
   }
-  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
+  const auto image = section && spineIndex == currentSpineIndex && currentPage == section->currentPage &&
+                             currentImageSpineIndex == spineIndex
+                         ? currentPageImagePosition
+                         : std::nullopt;
+  const bool unanchoredImage = section && spineIndex == currentSpineIndex && currentPage == section->currentPage &&
+                               currentPageUnanchoredImage;
+  // Merely opening an ambiguous old image must not alter its original record.
+  // A deliberate turn to another page still records that page in legacy form.
+  if (unanchoredImage && legacyProgressSize >= 4 &&
+      spineIndex == (legacyProgress[0] | (legacyProgress[1] << 8)) &&
+      currentPage == (legacyProgress[2] | (legacyProgress[3] << 8)))
+    return true;
+  if (legacyProgressSize && (legacyRebuildPending || !unanchoredImage)) {
+    if (!ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) return false;
+  }
+  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image,
+                                                   unanchoredImage);
+  if (saved) {
+    if (unanchoredImage) {
+      legacyProgress[0] = spineIndex & 0xff;
+      legacyProgress[1] = (spineIndex >> 8) & 0xff;
+      legacyProgress[2] = currentPage & 0xff;
+      legacyProgress[3] = (currentPage >> 8) & 0xff;
+      legacyProgress[4] = pageCount & 0xff;
+      legacyProgress[5] = (pageCount >> 8) & 0xff;
+      for (unsigned i = 0; i < 4; ++i) legacyProgress[6 + i] = (*offset >> (8 * i)) & 0xff;
+      legacyProgressSize = 10;
+    } else {
+      legacyProgressSize = 0;
+    }
+    legacyRebuildPending = false;
+  }
   // A failed replacement may have removed the old file. Retry even if the
   // reader returns to the last position that was successfully saved.
   if (!saved) lastSavedSpineIndex = -1;
@@ -2173,6 +2501,8 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
 
 void EpubReaderActivity::rememberCurrentContentOffset() {
   cachedVisibleTextOffset.reset();
+  cachedImagePosition = currentPageImagePosition;
+  cachedUnanchoredImage = currentPageUnanchoredImage;
   if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
     cachedVisibleTextOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage));
   }
@@ -3612,6 +3942,10 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPages};
   localPos.hasResolvedSpineIndex = true;
   localPos.hasMappedPage = true;
+  localPos.isImageAnchor = (currentImageSpineIndex == currentSpineIndex && currentPageImagePosition.has_value()) ||
+                           currentPageUnanchoredImage ||
+                           (!section && currentSpineIndex == cachedSpineIndex &&
+                            (cachedImagePosition.has_value() || cachedUnanchoredImage));
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))) {
       localPos.visibleTextOffset = *offset;

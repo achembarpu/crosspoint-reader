@@ -44,9 +44,13 @@ inline Kind classify(const char* name, bool isDirectory) {
   }
   if (!strncasecmp(name, "img_", 4)) {
     const char* p = name + 4;
-    if (digits(p) && *p++ == '_' && digits(p) &&
-        (!strcasecmp(p, ".jpg") || !strcasecmp(p, ".jpeg") || !strcasecmp(p, ".png") || !strcasecmp(p, ".gif") ||
-         !strcasecmp(p, ".pxc")))
+    if (!digits(p) || *p++ != '_') return Kind::Keep;
+    if (*p == 'x') {
+      ++p;
+      if (!digits(p) || *p++ != '_') return Kind::Keep;
+    }
+    if (digits(p) && (!strcasecmp(p, ".jpg") || !strcasecmp(p, ".jpeg") || !strcasecmp(p, ".png") ||
+                      !strcasecmp(p, ".gif") || !strcasecmp(p, ".pxc")))
       return Kind::File;
   }
   return Kind::Keep;

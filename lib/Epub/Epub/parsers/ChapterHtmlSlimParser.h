@@ -65,6 +65,8 @@ class ChapterHtmlSlimParser {
   std::string contentBase;
   std::string imageBasePath;
   int imageCounter = 0;
+  XML_Index lastImageSourceIndex_ = -1;
+  uint64_t imageSourceOccurrence_ = 0;
 
   // Style tracking (replaces depth-based approach)
   struct StyleStackEntry {

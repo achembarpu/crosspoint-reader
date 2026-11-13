@@ -213,6 +213,47 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
   return false;
 }
 
+bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*),
+                                 void* yieldContext) {
+  const ScopedOpenClose zip{*this};
+  if (!zip || !loadZipDetails()) return false;
+  const uint64_t end = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+  if (end > file.size()) return false;
+  uint64_t pos = zipDetails.centralDirOffset;
+  const size_t wantedLen = strlen(filename);
+  uint8_t header[CENTRAL_HEADER_BYTES];
+  char name[48];
+  bool found = false;
+  for (uint16_t i = 0; i < zipDetails.totalEntries; ++i) {
+    if (yield) yield(yieldContext);
+    if (pos + sizeof(header) > end || !file.seek(pos) ||
+        file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+        readLe32(header) != CENTRAL_HEADER_SIGNATURE)
+      return false;
+    const uint16_t nameLen = readLe16(header + 28);
+    const uint64_t next = pos + sizeof(header) + nameLen + readLe16(header + 30) + readLe16(header + 32);
+    if (next > end) return false;
+    if (nameLen == wantedLen) {
+      size_t read = 0;
+      bool matches = true;
+      while (read < nameLen) {
+        const size_t chunk = std::min(sizeof(name), static_cast<size_t>(nameLen) - read);
+        if (file.read(name, chunk) != static_cast<int>(chunk)) return false;
+        if (memcmp(name, filename + read, chunk) != 0) matches = false;
+        read += chunk;
+      }
+      if (matches) {
+        if (found) return false;
+        crc = readLe32(header + 16);
+        size = readLe32(header + 24);
+        found = true;
+      }
+    }
+    pos = next;
+  }
+  return found;
+}
+
 long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
   const ScopedOpenClose zip{*this};
   if (!zip) return -1;

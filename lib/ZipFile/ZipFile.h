@@ -68,6 +68,10 @@ class ZipFile {
   bool close();
   bool loadAllFileStatSlims();
   bool getInflatedFileSize(const char* filename, size_t* size);
+  // Checked central-directory identity for a unique entry. Used to avoid
+  // applying saved positions to a different chapter after book replacement.
+  bool getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*) = nullptr,
+                          void* yieldContext = nullptr);
   // Batch lookup: scan ZIP central dir once and fill sizes for matching targets.
   // targets must be sorted by (hash, len). sizes[target.index] receives uncompressedSize.
   // Returns matched count, or -1 on failure; sizes may be partial on failure.

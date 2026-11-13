@@ -1,4 +1,5 @@
 #include "ProgressMapper.h"
+#include "ImageXPath.h"
 
 #include <GfxRenderer.h>
 #include <Logging.h>
@@ -813,7 +814,7 @@ std::optional<CrossPointPosition> ProgressMapper::fromRichPosition(const std::sh
   if (!xpathAlreadyTried && !rich.xpath.empty()) {
     SavedProgressPosition saved{rich.xpath, static_cast<float>(rich.pctQ) / 1000000.0f};
     auto contentMapped = toCrossPoint(epub, saved, renderer);
-    if (contentMapped.hasVisibleTextOffset) {
+    if (contentMapped.hasVisibleTextOffset || contentMapped.isImageAnchor) {
       return contentMapped;
     }
   }
@@ -883,6 +884,7 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   // Use ancestry mode whenever the XPath has a structured path (always more accurate than global counting).
   const bool useAncestry = xpathStepCount > 0;
   const bool useBodyText = !useAncestry && isBodyTextXPath(koPos.xpath);
+  result.isImageAnchor = image_xpath::isImage(koPos.xpath);
 
   if (xpathSpine >= 0 && xpathSpine < spineCount) {
     result.spineIndex = xpathSpine;
@@ -982,9 +984,7 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   }
   if (result.hasVisibleTextOffset) {
     Section tempSection(epub, result.spineIndex, renderer);
-    const bool imageAnchor = useAncestry && (strcasecmp(xpathSteps[xpathStepCount - 1].tag, "img") == 0 ||
-                                             strcasecmp(xpathSteps[xpathStepCount - 1].tag, "image") == 0);
-    if (const auto offsetPage = tempSection.getPageForVisibleTextOffset(result.visibleTextOffset, imageAnchor)) {
+    if (const auto offsetPage = tempSection.getPageForVisibleTextOffset(result.visibleTextOffset, result.isImageAnchor)) {
       result.pageNumber = *offsetPage;
       result.totalPages = std::max(result.totalPages, result.pageNumber + 1);
       result.hasMappedPage = true;

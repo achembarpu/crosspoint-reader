@@ -15,6 +15,7 @@
 #include "ClipSelectionActivity.h"
 #include "EpubReaderMenuActivity.h"
 #include "LinkNoteTitle.h"
+#include "ProgressFile.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
@@ -32,6 +33,19 @@ class EpubReaderActivity final : public ReaderActivity {
   int cachedChapterTotalPageCount = 0;
   std::optional<uint32_t> cachedVisibleTextOffset;
   std::optional<uint32_t> currentPageVisibleOffset;
+  std::optional<ProgressFile::ImagePosition> cachedImagePosition;
+  std::optional<ProgressFile::ImagePosition> currentPageImagePosition;
+  int currentImageSpineIndex = -1;
+  int validatedLegacyImagePage = -1;
+  int imageIdentitySpineIndex = -1;
+  uint32_t imageIdentityCrc = 0;
+  uint32_t imageIdentitySize = 0;
+  int verifiedLegacyHtmlSpineIndex = -1;
+  bool currentPageUnanchoredImage = false;
+  bool cachedUnanchoredImage = false;
+  uint8_t legacyProgress[10] = {};
+  size_t legacyProgressSize = 0;
+  bool legacyRebuildPending = false;
   std::optional<uint32_t> pendingOffsetJump;
   unsigned long lastPageTurnTime = 0UL;
   unsigned long pageTurnDuration = 0UL;
@@ -42,6 +56,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pendingScreenshot = false;
   bool pendingSyncSaveError = false;
   bool pageReadFailed = false;
+  bool imageProgressUnavailable = false;
   bool cacheClearExitPending = false;
   // Keep reader information available after generated metadata is cleared.
   std::unique_ptr<ScreenshotInfo> cacheClearExitInfo;
@@ -132,6 +147,7 @@ class EpubReaderActivity final : public ReaderActivity {
   int lastSavedPage = -1;
   int lastSavedPageCount = -1;
   std::optional<uint32_t> lastSavedVisibleTextOffset;
+  std::optional<ProgressFile::ImagePosition> lastSavedImagePosition;
 
   static constexpr int BUILD_PAGES_PER_CHUNK = 8;
   static constexpr int BACKGROUND_BUILD_PAGES_PER_TICK = 2;
@@ -166,7 +182,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool buildPopupPending = false;
   void showBuildPopup(GfxRenderer& renderer, int& pagesUntilFullRefresh);
   bool applyDeferredReposition();
-  void clearDeferredReposition();
+  void clearDeferredReposition(bool retainImage = false);
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
