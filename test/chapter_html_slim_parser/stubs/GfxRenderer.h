@@ -25,6 +25,7 @@ class GfxRenderer {
   mutable size_t spaceAdvanceCalls = 0;
   mutable size_t kerningCalls = 0;
   bool boundarySensitive = false;
+  int spaceAdvanceOverride = -1;
   std::function<void()> onFontPrepare;
   enum class TextMeasureMode { Layout, Rendered };
   // The fixture has no framebuffer to lend; image probes run as without a loan.
@@ -130,6 +131,7 @@ class GfxRenderer {
   }
   int getSpaceAdvance(int, uint32_t left, uint32_t right, EpdFontFamily::Style style) const {
     ++spaceAdvanceCalls;
+    if (spaceAdvanceOverride >= 0) return spaceAdvanceOverride;
     return boundarySensitive ? 2 + (left + right + static_cast<int>(style)) % 5 : 4;
   }
   bool isSdCardFont(int) const { return sdFont; }
