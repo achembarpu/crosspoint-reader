@@ -120,7 +120,8 @@ void HomeActivity::resolveGridCoverPaths() {
   }
 }
 
-void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
+void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect,
+                                 bool& grayAttempted) {
   if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
     return;
   // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
@@ -137,7 +138,8 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
       popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
       GUI.fillPopupProgress(renderer, popupRect, 0);
     }
-    if (epub->generateThumbBmpFromSource(height)) {
+    grayAttempted = grayscaleCoverGridEnabled();
+    if (epub->generateThumbBmpFromSource(height, grayAttempted)) {
       return;
     }
   } else if (FsHelpers::hasXtcExtension(book.path)) {
@@ -160,10 +162,45 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
   book.coverBmpPath.clear();
 }
 
+bool HomeActivity::grayscaleCoverGridEnabled() const {
+#if FREEINK_DEVICE_PICCO
+  return coverGridUi && SETTINGS.homeCoverGrayscale && !display.isInverted() &&
+         renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
+#else
+  return false;
+#endif
+}
+
+void HomeActivity::prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect,
+                                         const std::array<bool, CoverGridHomeUi::MAX_BOOKS>& grayAttempted) {
+  for (auto& path : grayCoverPaths) path.clear();
+  if (!grayscaleCoverGridEnabled()) return;
+  for (size_t i = 0; i < recentBooks.size() && i < grayCoverPaths.size(); ++i) {
+    const auto& book = recentBooks[i];
+    if (book.coverBmpPath.empty() || !FsHelpers::hasReflowableBookExtension(book.path)) continue;
+    auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+    if (!epub) continue;
+    if (Storage.exists(epub->getGrayThumbBmpPath(height).c_str())) {
+      grayCoverPaths[i] = epub->getGrayThumbBmpPath();
+      continue;
+    }
+    if (grayAttempted[i]) continue;
+    if (!showingLoading) {
+      showingLoading = true;
+      popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+    }
+    const bool cacheLoaded = epub->load(false, true);
+    if (cacheLoaded ? epub->generateGrayThumbBmp(height) : epub->generateGrayThumbBmpFromSource(height)) {
+      grayCoverPaths[i] = epub->getGrayThumbBmpPath();
+    }
+  }
+}
+
 void HomeActivity::loadRecentCovers(int coverHeight) {
   recentsLoading = true;
   bool showingLoading = false;
   Rect popupRect;
+  std::array<bool, CoverGridHomeUi::MAX_BOOKS> grayAttempted{};
 
   int progress = 0;
   for (RecentBook& book : recentBooks) {
@@ -171,7 +208,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     // would rescale the dithered thumb at draw time and alias badly.
     const int thumbHeight = coverGridUi ? coverGridUi->thumbHeightFor() : coverHeight;
     if (coverGridUi) {
-      loadGridCover(book, thumbHeight, showingLoading, popupRect);
+      loadGridCover(book, thumbHeight, showingLoading, popupRect, grayAttempted[progress]);
       ++progress;
       if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
       continue;
@@ -225,6 +262,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     progress++;
   }
 
+  if (coverGridUi) prepareGrayGridCovers(coverGridUi->thumbHeightFor(), showingLoading, popupRect, grayAttempted);
   recentsLoaded = true;
   recentsLoading = false;
 }
@@ -507,8 +545,47 @@ void HomeActivity::render(RenderLock&&) {
         requestUpdate();
       }
     }
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    const auto refresh = cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
+    bool displayedGray = false;
+    const bool hasGrayCover = std::any_of(grayCoverPaths.begin(), grayCoverPaths.end(),
+                                          [](const std::string& path) { return !path.empty(); });
+    if (recentsLoaded && hasGrayCover && grayscaleCoverGridEnabled() &&
+        renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, refresh)) {
+      const auto grayStart = millis();
+      const auto swapGrayPaths = [&]() {
+        for (size_t i = 0; i < recentBooks.size() && i < grayCoverPaths.size(); ++i) {
+          if (!grayCoverPaths[i].empty()) recentBooks[i].coverBmpPath.swap(grayCoverPaths[i]);
+        }
+        coverGridUi->refreshCoverPaths();
+      };
+      swapGrayPaths();
+      bool ready = true;
+      for (const auto plane : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        renderer.setRenderMode(plane);
+        coverGridUi->beginGrayscalePass();
+        drawGrid();
+        if (coverGridUi->grayscalePassFailed()) {
+          ready = false;
+          break;
+        }
+        if (plane == GfxRenderer::GRAYSCALE_LSB)
+          renderer.copyGrayscaleLsbBuffers();
+        else
+          renderer.copyGrayscaleMsbBuffers();
+      }
+      if (ready) {
+        renderer.displayGrayBuffer();
+        displayedGray = true;
+        LOG_DBG("HOME", "Grayscale cover grid: %lu ms", static_cast<unsigned long>(millis() - grayStart));
+      } else {
+        LOG_ERR("HOME", "Grayscale cover grid incomplete; using black and white");
+      }
+      renderer.setRenderMode(GfxRenderer::BW);
+      swapGrayPaths();
+      // Restore the framebuffer for the next normal Home update.
+      drawGrid();
+    }
+    if (!displayedGray) renderer.displayBuffer(refresh);
     firstRenderDone = true;
     return;
   }

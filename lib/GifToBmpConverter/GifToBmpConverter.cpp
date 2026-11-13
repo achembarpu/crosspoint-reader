@@ -58,6 +58,7 @@ bool writeBmpHeader(Print& bmpOut, const int width, const int height, const bool
 
 struct GifBmpContext {
   Print* bmpOut{nullptr};
+  Print* grayOut{nullptr};
   int srcWidth{0};
   int srcHeight{0};
   GifCommon::ImageLayout layout;
@@ -68,6 +69,7 @@ struct GifBmpContext {
   uint32_t scaleX_fp{1u << 16};
   uint32_t scaleY_fp{1u << 16};
   int bytesPerRow{0};
+  int grayBytesPerRow{0};
   int currentOutY{0};
   uint32_t nextOutYSrcStart{0};
   int nextExpectedSrcY{0};
@@ -125,33 +127,49 @@ void updateGrayPalette(const GIFDRAW* pDraw, GifBmpContext& ctx) {
 }
 
 void emitOutputRow(const uint8_t* row, GifBmpContext& ctx) {
-  memset(ctx.rowBuffer.get(), 0, static_cast<size_t>(ctx.bytesPerRow));
-
-  if (ctx.oneBit) {
-    for (int x = 0; x < ctx.dstWidth; ++x) {
-      const uint8_t bit = ctx.atkinson1BitDitherer->processPixel(row[x], x);
-      const int byteIndex = x / 8;
-      const int bitOffset = 7 - (x % 8);
-      ctx.rowBuffer[byteIndex] |= (bit << bitOffset);
+  if (ctx.bmpOut) {
+    memset(ctx.rowBuffer.get(), 0, static_cast<size_t>(ctx.bytesPerRow));
+    if (ctx.oneBit) {
+      for (int x = 0; x < ctx.dstWidth; ++x) {
+        const uint8_t bit = ctx.atkinson1BitDitherer->processPixel(row[x], x);
+        ctx.rowBuffer[x / 8] |= bit << (7 - x % 8);
+      }
+      ctx.atkinson1BitDitherer->nextRow();
+    } else {
+      for (int x = 0; x < ctx.dstWidth; ++x) {
+        const uint8_t gray = adjustPixel(row[x]);
+        const uint8_t twoBit = ctx.atkinsonDitherer->processPixel(gray, x);
+        ctx.rowBuffer[x / 4] |= twoBit << (6 - 2 * (x % 4));
+      }
+      ctx.atkinsonDitherer->nextRow();
     }
-    ctx.atkinson1BitDitherer->nextRow();
-  } else {
-    for (int x = 0; x < ctx.dstWidth; ++x) {
-      const uint8_t gray = adjustPixel(row[x]);
-      const uint8_t twoBit = ctx.atkinsonDitherer->processPixel(gray, x);
-      const int byteIndex = (x * 2) / 8;
-      const int bitOffset = 6 - ((x * 2) % 8);
-      ctx.rowBuffer[byteIndex] |= (twoBit << bitOffset);
+    const size_t bytesPerRow = static_cast<size_t>(ctx.bytesPerRow);
+    const size_t written = ctx.bmpOut->write(ctx.rowBuffer.get(), bytesPerRow);
+    if (written != bytesPerRow) {
+      LOG_ERR("GIF", "Short BMP row write (%u of %u bytes)", static_cast<unsigned>(written),
+              static_cast<unsigned>(bytesPerRow));
+      ctx.bmpOut = nullptr;
+      if (!ctx.grayOut) {
+        ctx.success = false;
+        return;
+      }
     }
-    ctx.atkinsonDitherer->nextRow();
   }
 
-  const size_t bytesPerRow = static_cast<size_t>(ctx.bytesPerRow);
-  const size_t written = ctx.bmpOut->write(ctx.rowBuffer.get(), bytesPerRow);
-  if (written != bytesPerRow) {
-    LOG_ERR("GIF", "Short BMP row write (%u of %u bytes)", static_cast<unsigned>(written),
-            static_cast<unsigned>(bytesPerRow));
-    ctx.success = false;
+  if (ctx.grayOut) {
+    memset(ctx.rowBuffer.get(), 0, static_cast<size_t>(ctx.grayBytesPerRow));
+    for (int x = 0; x < ctx.dstWidth; ++x) {
+      const uint8_t gray = adjustPixel(row[x]);
+      const uint8_t level = ctx.atkinsonDitherer->processPixel(gray, x);
+      ctx.rowBuffer[x / 4] |= level << (6 - 2 * (x % 4));
+    }
+    ctx.atkinsonDitherer->nextRow();
+    const size_t grayBytes = static_cast<size_t>(ctx.grayBytesPerRow);
+    if (ctx.grayOut->write(ctx.rowBuffer.get(), grayBytes) != grayBytes) {
+      LOG_ERR("GIF", "Short grayscale BMP row write");
+      ctx.grayOut = nullptr;
+      if (!ctx.bmpOut) ctx.success = false;
+    }
   }
 }
 
@@ -252,8 +270,12 @@ constexpr size_t MIN_FREE_HEAP = GIF_DECODER_APPROX_SIZE + 32 * 1024;
 }  // namespace
 
 bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                                   bool oneBit, bool crop, bool originalThresholds) {
-  LOG_DBG("GIF", "Converting GIF to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
+                                                   bool oneBit, bool crop, bool originalThresholds, Print* grayOut) {
+  LOG_DBG("GIF", "Converting GIF to %s BMP (target: %dx%d)",
+          grayOut  ? "1-bit and 2-bit"
+          : oneBit ? "1-bit"
+                   : "2-bit",
+          targetWidth, targetHeight);
 
   if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
     LOG_ERR("GIF", "Not enough heap for GIF decoder (%u free, need %u)", ESP.getFreeHeap(), MIN_FREE_HEAP);
@@ -288,6 +310,7 @@ bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpO
   }
   GifBmpContext& ctx = *ctxPtr;
   ctx.bmpOut = &bmpOut;
+  ctx.grayOut = grayOut;
   ctx.srcWidth = info.canvasWidth;
   ctx.srcHeight = info.canvasHeight;
   ctx.oneBit = oneBit;
@@ -311,14 +334,26 @@ bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpO
   }
 
   ctx.bytesPerRow = rowBytes;
-  if (!writeBmpHeader(bmpOut, ctx.dstWidth, ctx.dstHeight, oneBit)) {
-    LOG_ERR("GIF", "Failed to write BMP header");
+  ctx.grayBytesPerRow = (ctx.dstWidth * 2 + 31) / 32 * 4;
+  if (ctx.grayOut && static_cast<uint64_t>(ctx.grayBytesPerRow) * ctx.dstHeight + 70 > GifCommon::MAX_BMP_BYTES) {
+    LOG_ERR("GIF", "Grayscale GIF BMP exceeds output byte limit");
     return false;
   }
+  if (!writeBmpHeader(bmpOut, ctx.dstWidth, ctx.dstHeight, oneBit)) {
+    LOG_ERR("GIF", "Failed to write BMP header");
+    ctx.bmpOut = nullptr;
+  }
+  if (ctx.grayOut && !writeBmpHeader(*ctx.grayOut, ctx.dstWidth, ctx.dstHeight, false)) {
+    LOG_ERR("GIF", "Failed to write grayscale BMP header");
+    ctx.grayOut = nullptr;
+  }
+  if (!ctx.bmpOut && !ctx.grayOut) return false;
 
   ctx.grayRow = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
   ctx.whiteRow = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
-  ctx.rowBuffer = makeUniqueNoThrow<uint8_t[]>(ctx.bytesPerRow);
+  const int rowBufferBytes =
+      ctx.grayOut && ctx.grayBytesPerRow > ctx.bytesPerRow ? ctx.grayBytesPerRow : ctx.bytesPerRow;
+  ctx.rowBuffer = makeUniqueNoThrow<uint8_t[]>(rowBufferBytes);
   if (!ctx.grayRow || !ctx.whiteRow || !ctx.rowBuffer) {
     LOG_ERR("GIF", "OOM: GIF BMP row buffers");
     return false;
@@ -337,13 +372,14 @@ bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpO
     memset(ctx.rowCount.get(), 0, static_cast<size_t>(ctx.dstWidth) * sizeof(uint32_t));
   }
 
-  if (oneBit) {
+  if (oneBit && ctx.bmpOut) {
     ctx.atkinson1BitDitherer = makeUniqueNoThrow<Atkinson1BitDitherer>(ctx.dstWidth);
     if (!ctx.atkinson1BitDitherer || !ctx.atkinson1BitDitherer->isValid()) {
       LOG_ERR("GIF", "OOM: Atkinson1BitDitherer");
       return false;
     }
-  } else {
+  }
+  if (!oneBit || ctx.grayOut) {
     ctx.atkinsonDitherer = makeUniqueNoThrow<AtkinsonDitherer>(ctx.dstWidth, originalThresholds);
     if (!ctx.atkinsonDitherer || !ctx.atkinsonDitherer->isValid()) {
       LOG_ERR("GIF", "OOM: AtkinsonDitherer");
@@ -390,7 +426,17 @@ bool GifToBmpConverter::gifFileToBmpStream(HalFile& gifFile, Print& bmpOut, bool
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetWidth, targetHeight, false, crop, originalThresholds);
 }
 
+bool GifToBmpConverter::gifFileToBmpStreamWithSize(HalFile& gifFile, Print& bmpOut, int targetMaxWidth,
+                                                   int targetMaxHeight, bool originalThresholds) {
+  return gifFileToBmpStreamInternal(gifFile, bmpOut, targetMaxWidth, targetMaxHeight, false, false, originalThresholds);
+}
+
 bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(HalFile& gifFile, Print& bmpOut, int targetMaxWidth,
                                                        int targetMaxHeight) {
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetMaxWidth, targetMaxHeight, true, false);
+}
+
+bool GifToBmpConverter::gifFileToDualBmpStreamsWithSize(HalFile& gifFile, Print& monoOut, Print& grayOut,
+                                                        int targetMaxWidth, int targetMaxHeight) {
+  return gifFileToBmpStreamInternal(gifFile, monoOut, targetMaxWidth, targetMaxHeight, true, false, true, &grayOut);
 }

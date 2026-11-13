@@ -215,6 +215,7 @@ int32_t bmpJpegSeek(JPEGFILE* pFile, int32_t pos) {
 // Context passed to the JPEGDEC draw callback via setUserPointer()
 struct BmpConvertCtx {
   Print* bmpOut;
+  Print* grayBmpOut;
   int srcWidth;
   int srcHeight;
   int outWidth;
@@ -246,6 +247,8 @@ struct BmpConvertCtx {
   uint8_t* smoothOutRow;
 
   std::unique_ptr<uint8_t[]> bmpRow;
+  std::unique_ptr<uint8_t[]> grayBmpRow;
+  int grayBytesPerRow;
 
   std::unique_ptr<AtkinsonDitherer> atkinsonDitherer;
   std::unique_ptr<FloydSteinbergDitherer> fsDitherer;
@@ -268,6 +271,33 @@ static void yieldDuringDecodeBlock(BmpConvertCtx* ctx) {
   yieldToIdle();
 }
 
+static void beginGrayCompanionRow(BmpConvertCtx* ctx) {
+  if (ctx->grayBmpOut) memset(ctx->grayBmpRow.get(), 0, ctx->grayBytesPerRow);
+}
+
+static void writeGrayCompanionPixel(BmpConvertCtx* ctx, uint8_t gray, int x, int y) {
+  if (!ctx->grayBmpOut) return;
+  gray = adjustPixel(gray);
+  uint8_t level;
+  if (ctx->atkinsonDitherer)
+    level = ctx->atkinsonDitherer->processPixel(gray, x);
+  else if (ctx->fsDitherer)
+    level = ctx->fsDitherer->processPixel(gray, x);
+  else
+    level = quantize(gray, x, y);
+  ctx->grayBmpRow[x / 4] |= level << (6 - (x % 4) * 2);
+}
+
+static void finishGrayCompanionRow(BmpConvertCtx* ctx) {
+  if (!ctx->grayBmpOut) return;
+  if (ctx->atkinsonDitherer)
+    ctx->atkinsonDitherer->nextRow();
+  else if (ctx->fsDitherer)
+    ctx->fsDitherer->nextRow();
+  const size_t count = static_cast<size_t>(ctx->grayBytesPerRow);
+  if (ctx->grayBmpOut->write(ctx->grayBmpRow.get(), count) != count) ctx->grayBmpOut = nullptr;
+}
+
 // Write a fully-assembled output row (grayscale bytes, length outWidth) to BMP
 static void writeOutputRow(BmpConvertCtx* ctx, const uint8_t* srcRow, int outY) {
   memset(ctx->bmpRow.get(), 0, ctx->bytesPerRow);
@@ -277,12 +307,15 @@ static void writeOutputRow(BmpConvertCtx* ctx, const uint8_t* srcRow, int outY) 
       ctx->bmpRow[x] = adjustPixel(srcRow[x]);
     }
   } else if (ctx->oneBit) {
+    beginGrayCompanionRow(ctx);
     for (int x = 0; x < ctx->outWidth; x++) {
       const uint8_t bit = ctx->atkinson1BitDitherer ? ctx->atkinson1BitDitherer->processPixel(srcRow[x], x)
                                                     : quantize1bit(srcRow[x], x, outY);
       ctx->bmpRow[x / 8] |= (bit << (7 - (x % 8)));
+      writeGrayCompanionPixel(ctx, srcRow[x], x, outY);
     }
     if (ctx->atkinson1BitDitherer) ctx->atkinson1BitDitherer->nextRow();
+    finishGrayCompanionRow(ctx);
   } else {
     for (int x = 0; x < ctx->outWidth; x++) {
       const uint8_t gray = adjustPixel(srcRow[x]);
@@ -398,13 +431,16 @@ static void flushScaledRow(BmpConvertCtx* ctx) {
       ctx->bmpRow[x] = adjustPixel(gray);
     }
   } else if (ctx->oneBit) {
+    beginGrayCompanionRow(ctx);
     for (int x = 0; x < ctx->outWidth; x++) {
       const uint8_t gray = (ctx->rowCount[x] > 0) ? (ctx->rowAccum[x] / ctx->rowCount[x]) : 0;
       const uint8_t bit = ctx->atkinson1BitDitherer ? ctx->atkinson1BitDitherer->processPixel(gray, x)
                                                     : quantize1bit(gray, x, ctx->currentOutY);
       ctx->bmpRow[x / 8] |= (bit << (7 - (x % 8)));
+      writeGrayCompanionPixel(ctx, gray, x, ctx->currentOutY);
     }
     if (ctx->atkinson1BitDitherer) ctx->atkinson1BitDitherer->nextRow();
+    finishGrayCompanionRow(ctx);
   } else {
     for (int x = 0; x < ctx->outWidth; x++) {
       const uint8_t gray = adjustPixel((ctx->rowCount[x] > 0) ? (ctx->rowAccum[x] / ctx->rowCount[x]) : 0);
@@ -512,9 +548,13 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& bmpOut, int targetWidth,
-                                                     int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds) {
-  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
+                                                     int targetHeight, bool oneBit, bool crop, bool originalThresholds,
+                                                     Print* grayOut) {
+  LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)",
+          grayOut  ? "1-bit and 2-bit"
+          : oneBit ? "1-bit"
+                   : "2-bit",
+          targetWidth, targetHeight);
 
   if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
     LOG_ERR("JPG", "Not enough heap for JPEG decoder (%u free, need %u)", ESP.getFreeHeap(), MIN_FREE_HEAP);
@@ -540,15 +580,7 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   const int srcWidth = jpeg->getWidth();
   const int srcHeight = jpeg->getHeight();
   const bool progressiveDecode = (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE);
-  // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
-  // so callback coordinates and MCU buffering must use the reduced decode grid.
-  const int decodedSrcWidth = progressiveDecode ? ((srcWidth + 7) >> 3) : srcWidth;
-  const int decodedSrcHeight = progressiveDecode ? ((srcHeight + 7) >> 3) : srcHeight;
-
   LOG_DBG("JPG", "JPEG dimensions: %dx%d", srcWidth, srcHeight);
-  if (progressiveDecode) {
-    LOG_DBG("JPG", "Progressive JPEG decode uses 1/8 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
-  }
 
   constexpr int MAX_IMAGE_WIDTH = 2048;
   constexpr int MAX_IMAGE_HEIGHT = 3072;
@@ -564,16 +596,9 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   int outHeight = srcHeight;
   if (targetWidth <= 0 || targetHeight <= 0) {
     // Without an explicit target, keep decoder-native dimensions.
-    outWidth = decodedSrcWidth;
-    outHeight = decodedSrcHeight;
+    outWidth = progressiveDecode ? (srcWidth + 7) / 8 : srcWidth;
+    outHeight = progressiveDecode ? (srcHeight + 7) / 8 : srcHeight;
   }
-
-  const int scaleSrcWidth = decodedSrcWidth;
-  const int scaleSrcHeight = decodedSrcHeight;
-
-  uint32_t scaleX_fp = 65536;  // 1.0 in 16.16 fixed point
-  uint32_t scaleY_fp = 65536;
-  bool needsScaling = false;
 
   if (targetWidth > 0 && targetHeight > 0 && (srcWidth != targetWidth || srcHeight != targetHeight)) {
     const float scaleToFitWidth = static_cast<float>(targetWidth) / srcWidth;
@@ -589,11 +614,32 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     outHeight = static_cast<int>(srcHeight * scale);
     if (outWidth < 1) outWidth = 1;
     if (outHeight < 1) outHeight = 1;
-
-    LOG_DBG("JPG", "Scaling source %dx%d (decode grid %dx%d) -> %dx%d (target %dx%d)", srcWidth, srcHeight,
-            scaleSrcWidth, scaleSrcHeight, outWidth, outHeight, targetWidth, targetHeight);
   }
 
+  // Baseline JPEGs keep at least two decoded pixels per output pixel on each
+  // axis. JPEGDEC always decodes progressive JPEGs at one eighth size.
+  int jpegScaleDenom = progressiveDecode ? 8 : 1;
+  int jpegScaleOption = progressiveDecode ? JPEG_SCALE_EIGHTH : 0;
+  if (!progressiveDecode && targetWidth > 0 && targetHeight > 0) {
+    if ((srcWidth + 7) / 8 >= outWidth * 2 && (srcHeight + 7) / 8 >= outHeight * 2) {
+      jpegScaleDenom = 8;
+      jpegScaleOption = JPEG_SCALE_EIGHTH;
+    } else if ((srcWidth + 3) / 4 >= outWidth * 2 && (srcHeight + 3) / 4 >= outHeight * 2) {
+      jpegScaleDenom = 4;
+      jpegScaleOption = JPEG_SCALE_QUARTER;
+    } else if ((srcWidth + 1) / 2 >= outWidth * 2 && (srcHeight + 1) / 2 >= outHeight * 2) {
+      jpegScaleDenom = 2;
+      jpegScaleOption = JPEG_SCALE_HALF;
+    }
+  }
+  const int scaleSrcWidth = (srcWidth + jpegScaleDenom - 1) / jpegScaleDenom;
+  const int scaleSrcHeight = (srcHeight + jpegScaleDenom - 1) / jpegScaleDenom;
+  LOG_DBG("JPG", "Scaling source %dx%d (decode 1/%d: %dx%d) -> %dx%d (target %dx%d)", srcWidth, srcHeight,
+          jpegScaleDenom, scaleSrcWidth, scaleSrcHeight, outWidth, outHeight, targetWidth, targetHeight);
+
+  uint32_t scaleX_fp = 65536;  // 1.0 in 16.16 fixed point
+  uint32_t scaleY_fp = 65536;
+  bool needsScaling = false;
   if (scaleSrcWidth != outWidth || scaleSrcHeight != outHeight) {
     scaleX_fp = (static_cast<uint32_t>(scaleSrcWidth) << 16) / outWidth;
     scaleY_fp = (static_cast<uint32_t>(scaleSrcHeight) << 16) / outHeight;
@@ -615,9 +661,11 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     writeBmpHeader2bit(bmpOut, outWidth, outHeight);
     bytesPerRow = (outWidth * 2 + 31) / 32 * 4;
   }
+  if (grayOut) writeBmpHeader2bit(*grayOut, outWidth, outHeight);
 
   BmpConvertCtx ctx = {};
   ctx.bmpOut = &bmpOut;
+  ctx.grayBmpOut = grayOut;
   ctx.srcWidth = scaleSrcWidth;
   ctx.srcHeight = scaleSrcHeight;
   ctx.outWidth = outWidth;
@@ -650,6 +698,15 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
+  if (grayOut) {
+    ctx.grayBytesPerRow = (outWidth * 2 + 31) / 32 * 4;
+    ctx.grayBmpRow = makeUniqueNoThrow<uint8_t[]>(ctx.grayBytesPerRow);
+    if (!ctx.grayBmpRow) {
+      LOG_ERR("JPG", "OOM: gray BMP row buffer");
+      return false;
+    }
+  }
+
   if (smoothUpscale) {
     // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
     const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
@@ -679,7 +736,8 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
       LOG_ERR("JPG", "OOM: Atkinson1BitDitherer");
       return false;
     }
-  } else if (!USE_8BIT_OUTPUT) {
+  }
+  if ((!oneBit && !USE_8BIT_OUTPUT) || grayOut) {
     if (USE_ATKINSON) {
       ctx.atkinsonDitherer = makeUniqueNoThrow<AtkinsonDitherer>(outWidth, originalThresholds);
       if (!ctx.atkinsonDitherer || !ctx.atkinsonDitherer->isValid()) {
@@ -698,7 +756,7 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
   jpeg->setUserPointer(&ctx);
 
-  rc = jpeg->decode(0, 0, 0);
+  rc = jpeg->decode(0, 0, jpegScaleOption);
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);
@@ -723,12 +781,18 @@ bool JpegToBmpConverter::jpegFileToBmpStream(HalFile& jpegFile, Print& bmpOut, b
 
 // Convert with custom target size (for thumbnails, 2-bit)
 bool JpegToBmpConverter::jpegFileToBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
-                                                     int targetMaxHeight) {
-  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, false);
+                                                     int targetMaxHeight, bool originalThresholds) {
+  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, false, true,
+                                     originalThresholds);
 }
 
 // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering
 bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
                                                          int targetMaxHeight) {
   return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, true);
+}
+
+bool JpegToBmpConverter::jpegFileToDualBmpStreamsWithSize(HalFile& jpegFile, Print& monoOut, Print& grayOut,
+                                                          int targetMaxWidth, int targetMaxHeight) {
+  return jpegFileToBmpStreamInternal(jpegFile, monoOut, targetMaxWidth, targetMaxHeight, true, true, true, &grayOut);
 }

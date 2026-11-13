@@ -401,8 +401,12 @@ static void convertScanlineToGray(const PngDecodeContext& ctx, uint8_t* grayRow)
 }
 
 bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                                   bool oneBit, bool crop, bool originalThresholds) {
-  LOG_DBG("PNG", "Converting PNG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
+                                                   bool oneBit, bool crop, bool originalThresholds, Print* grayOut) {
+  LOG_DBG("PNG", "Converting PNG to %s BMP (target: %dx%d)",
+          grayOut  ? "1-bit and 2-bit"
+          : oneBit ? "1-bit"
+                   : "2-bit",
+          targetWidth, targetHeight);
 
   // Verify PNG signature
   uint8_t sig[8];
@@ -612,7 +616,19 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     bytesPerRow = (outWidth * 2 + 31) / 32 * 4;
   }
 
-  const size_t rowScratchBytes = static_cast<size_t>(bytesPerRow) + static_cast<size_t>(width);
+  int grayBytesPerRow = 0;
+  if (grayOut) {
+    if (USE_8BIT_OUTPUT) {
+      writeBmpHeader8bit(*grayOut, outWidth, outHeight);
+      grayBytesPerRow = (outWidth + 3) / 4 * 4;
+    } else {
+      writeBmpHeader2bit(*grayOut, outWidth, outHeight);
+      grayBytesPerRow = (outWidth * 2 + 31) / 32 * 4;
+    }
+  }
+
+  const size_t rowScratchBytes =
+      static_cast<size_t>(bytesPerRow) + static_cast<size_t>(width) + static_cast<size_t>(grayBytesPerRow);
   auto rowScratch = makeUniqueNoThrow<uint8_t[]>(rowScratchBytes);
   if (!rowScratch) {
     LOG_ERR("PNG", "OOM: row scratch buffer (%u bytes)", static_cast<unsigned>(rowScratchBytes));
@@ -620,6 +636,7 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   }
   uint8_t* rowBuffer = rowScratch.get();
   uint8_t* grayRow = rowBuffer + bytesPerRow;
+  uint8_t* grayOutputRow = grayRow + width;
 
   // Create ditherers (same as JpegToBmpConverter)
   std::unique_ptr<AtkinsonDitherer> atkinsonDitherer;
@@ -633,7 +650,8 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
 
       return false;
     }
-  } else if (!USE_8BIT_OUTPUT) {
+  }
+  if ((!oneBit || grayOut) && !USE_8BIT_OUTPUT) {
     if (USE_ATKINSON) {
       atkinsonDitherer = makeUniqueNoThrow<AtkinsonDitherer>(outWidth, originalThresholds);
       if (!atkinsonDitherer || !atkinsonDitherer->isValid()) {
@@ -668,7 +686,33 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   }
 
   bool success = true;
+  bool grayWritable = grayOut != nullptr;
   uint8_t rowsSinceYield = 0;
+
+  const auto addMonoPixel = [&](int x, uint8_t input, int y) {
+    const uint8_t bit = atkinson1BitDitherer ? atkinson1BitDitherer->processPixel(input, x) : quantize1bit(input, x, y);
+    rowBuffer[x / 8] |= bit << (7 - x % 8);
+  };
+  const auto addGrayPixel = [&](int x, uint8_t input, int y) {
+    const uint8_t gray = adjustPixel(input);
+    if (USE_8BIT_OUTPUT) {
+      grayOutputRow[x] = gray;
+      return;
+    }
+    const uint8_t value = atkinsonDitherer ? atkinsonDitherer->processPixel(gray, x)
+                          : fsDitherer     ? fsDitherer->processPixel(gray, x)
+                                           : quantize(gray, x, y);
+    grayOutputRow[x / 4] |= value << (6 - (x % 4) * 2);
+  };
+  const auto finishGrayRow = [&]() {
+    if (!grayWritable) return;
+    if (atkinsonDitherer)
+      atkinsonDitherer->nextRow();
+    else if (fsDitherer)
+      fsDitherer->nextRow();
+    if (grayOut->write(grayOutputRow, static_cast<size_t>(grayBytesPerRow)) != static_cast<size_t>(grayBytesPerRow))
+      grayWritable = false;
+  };
 
   // Process each scanline
   for (uint32_t y = 0; y < height; y++) {
@@ -685,20 +729,23 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     if (!needsScaling) {
       // Direct output (no scaling)
       memset(rowBuffer, 0, bytesPerRow);
+      if (grayWritable) memset(grayOutputRow, 0, grayBytesPerRow);
 
       if (USE_8BIT_OUTPUT && !oneBit) {
         for (int x = 0; x < outWidth; x++) {
           rowBuffer[x] = adjustPixel(grayRow[x]);
         }
       } else if (oneBit) {
-        for (int x = 0; x < outWidth; x++) {
-          const uint8_t bit =
-              atkinson1BitDitherer ? atkinson1BitDitherer->processPixel(grayRow[x], x) : quantize1bit(grayRow[x], x, y);
-          const int byteIndex = x / 8;
-          const int bitOffset = 7 - (x % 8);
-          rowBuffer[byteIndex] |= (bit << bitOffset);
+        if (grayWritable) {
+          for (int x = 0; x < outWidth; x++) {
+            addMonoPixel(x, grayRow[x], y);
+            addGrayPixel(x, grayRow[x], y);
+          }
+        } else {
+          for (int x = 0; x < outWidth; x++) addMonoPixel(x, grayRow[x], y);
         }
         if (atkinson1BitDitherer) atkinson1BitDitherer->nextRow();
+        finishGrayRow();
       } else {
         for (int x = 0; x < outWidth; x++) {
           const uint8_t gray = adjustPixel(grayRow[x]);
@@ -750,6 +797,7 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
       // For upscaling, one source row may produce multiple output rows
       while (srcY_fp >= nextOutY_srcStart && currentOutY < outHeight) {
         memset(rowBuffer, 0, bytesPerRow);
+        if (grayWritable) memset(grayOutputRow, 0, grayBytesPerRow);
 
         if (USE_8BIT_OUTPUT && !oneBit) {
           for (int x = 0; x < outWidth; x++) {
@@ -757,15 +805,20 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
             rowBuffer[x] = adjustPixel(gray);
           }
         } else if (oneBit) {
-          for (int x = 0; x < outWidth; x++) {
-            const uint8_t gray = (rowCount[x] > 0) ? (rowAccum[x] / rowCount[x]) : 0;
-            const uint8_t bit =
-                atkinson1BitDitherer ? atkinson1BitDitherer->processPixel(gray, x) : quantize1bit(gray, x, currentOutY);
-            const int byteIndex = x / 8;
-            const int bitOffset = 7 - (x % 8);
-            rowBuffer[byteIndex] |= (bit << bitOffset);
+          if (grayWritable) {
+            for (int x = 0; x < outWidth; x++) {
+              const uint8_t gray = rowCount[x] > 0 ? rowAccum[x] / rowCount[x] : 0;
+              addMonoPixel(x, gray, currentOutY);
+              addGrayPixel(x, gray, currentOutY);
+            }
+          } else {
+            for (int x = 0; x < outWidth; x++) {
+              const uint8_t gray = rowCount[x] > 0 ? rowAccum[x] / rowCount[x] : 0;
+              addMonoPixel(x, gray, currentOutY);
+            }
           }
           if (atkinson1BitDitherer) atkinson1BitDitherer->nextRow();
+          finishGrayRow();
         } else {
           for (int x = 0; x < outWidth; x++) {
             const uint8_t gray = adjustPixel((rowCount[x] > 0) ? (rowAccum[x] / rowCount[x]) : 0);
@@ -825,11 +878,16 @@ bool PngToBmpConverter::pngFileToBmpStream(HalFile& pngFile, Print& bmpOut, bool
 }
 
 bool PngToBmpConverter::pngFileToBmpStreamWithSize(HalFile& pngFile, Print& bmpOut, int targetMaxWidth,
-                                                   int targetMaxHeight) {
-  return pngFileToBmpStreamInternal(pngFile, bmpOut, targetMaxWidth, targetMaxHeight, false);
+                                                   int targetMaxHeight, bool originalThresholds) {
+  return pngFileToBmpStreamInternal(pngFile, bmpOut, targetMaxWidth, targetMaxHeight, false, true, originalThresholds);
 }
 
 bool PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(HalFile& pngFile, Print& bmpOut, int targetMaxWidth,
                                                        int targetMaxHeight) {
   return pngFileToBmpStreamInternal(pngFile, bmpOut, targetMaxWidth, targetMaxHeight, true, true);
+}
+
+bool PngToBmpConverter::pngFileToDualBmpStreamsWithSize(HalFile& pngFile, Print& monoOut, Print& grayOut,
+                                                        int targetMaxWidth, int targetMaxHeight) {
+  return pngFileToBmpStreamInternal(pngFile, monoOut, targetMaxWidth, targetMaxHeight, true, true, true, &grayOut);
 }

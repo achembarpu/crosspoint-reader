@@ -2,6 +2,7 @@
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <JPEGDEC.h>
 #include <Logging.h>
@@ -12,11 +13,19 @@
 #include <memory>
 #include <new>
 
+#include "AreaResampler.h"
 #include "DirectPixelWriter.h"
 #include "DitherUtils.h"
+#include "JpegBandBuffer.h"
 #include "PixelCache.h"
 
 namespace {
+
+struct JpegFilter {
+  std::unique_ptr<uint8_t[]> pixels;
+  JpegBandBuffer band;
+  AreaResampler resampler;
+};
 
 // Context struct passed through JPEGDEC callbacks to avoid global mutable state.
 // The draw callback receives this via pDraw->pUser (set by setUserPointer()).
@@ -49,6 +58,8 @@ struct JpegContext {
 
   PixelCache cache;
   bool caching{false};
+  std::unique_ptr<JpegFilter> filter;
+  bool filterSuccess{true};
 
   uint32_t lastYieldMs{0};  // throttle state for yieldDuringDecode()
 };
@@ -128,6 +139,40 @@ constexpr int FP_SHIFT = 16;
 constexpr int32_t FP_ONE = 1 << FP_SHIFT;
 constexpr int32_t FP_MASK = FP_ONE - 1;
 
+void renderFilteredJpegRow(void* context, int dstY, const uint32_t* sums, int divisor) {
+  auto& ctx = *static_cast<JpegContext*>(context);
+  const int outY = ctx.config->y + dstY;
+  if (outY < 0 || outY >= ctx.screenHeight) return;
+
+  DirectPixelWriter pw;
+  pw.init(*ctx.renderer);
+  pw.beginRow(outY);
+  bool caching = ctx.caching;
+  DirectCacheWriter cw;
+  if (caching) {
+    if (!ctx.cache.advanceTo(dstY)) {
+      caching = false;
+      ctx.caching = false;
+    } else {
+      cw.init(ctx.cache.buffer, ctx.cache.bytesPerRow, ctx.cache.bandRows, ctx.cache.originX);
+      cw.beginRow(outY, ctx.config->y + ctx.cache.bandStart);
+    }
+  }
+  for (int x = 0; x < ctx.dstWidth; ++x) {
+    const int outX = ctx.config->x + x;
+    if (outX < 0 || outX >= ctx.screenWidth) continue;
+    const uint8_t gray = static_cast<uint8_t>((sums[x] + divisor / 2) / divisor);
+    const uint8_t level = ctx.config->useDithering ? applyBayerDither4Level(gray, outX, outY) : quantize4Level(gray);
+    pw.writePixel(outX, level);
+    if (caching) cw.writePixel(outX, level);
+  }
+}
+
+bool filterJpegSourceRow(void* context, uint8_t* row, int srcY) {
+  auto& ctx = *static_cast<JpegContext*>(context);
+  return ctx.filter->resampler.addRow(row, 0, srcY, renderFilteredJpegRow, &ctx);
+}
+
 int jpegDrawCallback(JPEGDRAW* pDraw) {
   JpegContext* ctx = reinterpret_cast<JpegContext*>(pDraw->pUser);
   if (!ctx || !ctx->config || !ctx->renderer) return 0;
@@ -140,6 +185,15 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   const int stride = pDraw->iWidth;
   const int validW = pDraw->iWidthUsed;
   const int blockH = pDraw->iHeight;
+
+  if (ctx->filter) {
+    if (!ctx->filter->band.addBlock(pixels, stride, pDraw->x, pDraw->y, validW, blockH)) {
+      LOG_ERR("JPG", "Unexpected JPEG block at %d,%d (%dx%d)", pDraw->x, pDraw->y, validW, blockH);
+      ctx->filterSuccess = false;
+      return 0;
+    }
+    return 1;
+  }
 
   if (stride <= 0 || blockH <= 0 || validW <= 0) return 1;
 
@@ -212,8 +266,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         if (useDithering) {
           dithered = applyBayerDither4Level(gray, outX, outY);
         } else {
-          dithered = gray / 85;
-          if (dithered > 3) dithered = 3;
+          dithered = quantize4Level(gray);
         }
         pw.writePixel(outX, dithered);
         if (caching) cw.writePixel(outX, dithered);
@@ -271,8 +324,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         if (useDithering) {
           dithered = applyBayerDither4Level(gray, outX, outY);
         } else {
-          dithered = gray / 85;
-          if (dithered > 3) dithered = 3;
+          dithered = quantize4Level(gray);
         }
         pw.writePixel(outX, dithered);
         if (caching) cw.writePixel(outX, dithered);
@@ -294,8 +346,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         if (useDithering) {
           dithered = applyBayerDither4Level(gray, outX, outY);
         } else {
-          dithered = gray / 85;
-          if (dithered > 3) dithered = 3;
+          dithered = quantize4Level(gray);
         }
         pw.writePixel(outX, dithered);
         if (caching) cw.writePixel(outX, dithered);
@@ -320,8 +371,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
         if (useDithering) {
           dithered = applyBayerDither4Level(gray, outX, outY);
         } else {
-          dithered = gray / 85;
-          if (dithered > 3) dithered = 3;
+          dithered = quantize4Level(gray);
         }
         pw.writePixel(outX, dithered);
         if (caching) cw.writePixel(outX, dithered);
@@ -353,8 +403,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
       if (useDithering) {
         dithered = applyBayerDither4Level(gray, outX, outY);
       } else {
-        dithered = gray / 85;
-        if (dithered > 3) dithered = 3;
+        dithered = quantize4Level(gray);
       }
       pw.writePixel(outX, dithered);
       if (caching) cw.writePixel(outX, dithered);
@@ -516,12 +565,50 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
     }
   }
 
+  // Keep the cache allocation first: losing the cache makes repeated display
+  // passes re-decode the image. Fall back to the existing scaler on low memory.
+  if (destWidth <= ctx.scaledSrcWidth && destHeight <= ctx.scaledSrcHeight &&
+      (destWidth < ctx.scaledSrcWidth || destHeight < ctx.scaledSrcHeight)) {
+    constexpr size_t MAX_JPEG_FILTER_BAND_BYTES = 24 * 1024;
+    constexpr size_t JPEG_FILTER_FREE_HEAP_RESERVE = 50 * 1024;
+    const int bandRows = JpegBandBuffer::MAX_ROWS / jpegScaleDenom;
+    const size_t bandBytes = static_cast<size_t>(ctx.scaledSrcWidth) * bandRows;
+    const size_t sumBytes = static_cast<size_t>(destWidth) * sizeof(uint32_t);
+    const auto internalHeap = HalMemory::getInternalHeap();
+    const auto defaultHeap = HalMemory::getDefaultHeap();
+    if (bandBytes <= MAX_JPEG_FILTER_BAND_BYTES &&
+        internalHeap.freeBytes >= bandBytes + sumBytes + sizeof(JpegFilter) + JPEG_FILTER_FREE_HEAP_RESERVE &&
+        defaultHeap.largestBlockBytes >= std::max(bandBytes, sumBytes)) {
+      auto filter = makeUniqueNoThrow<JpegFilter>();
+      if (filter) filter->pixels = makeUniqueNoThrow<uint8_t[]>(bandBytes);
+      if (filter && filter->pixels &&
+          filter->resampler.begin(ctx.scaledSrcWidth, ctx.scaledSrcHeight, destWidth, destHeight)) {
+        filter->band.begin(filter->pixels.get(), bandRows, ctx.scaledSrcWidth + 2 * ctx.cropLeft,
+                           ctx.scaledSrcHeight + 2 * ctx.cropTop, ctx.cropLeft, ctx.cropTop, ctx.scaledSrcWidth,
+                           ctx.scaledSrcHeight, filterJpegSourceRow, &ctx);
+        ctx.filter = std::move(filter);
+        LOG_DBG("JPG", "Area filter enabled (%u band bytes, %u sum bytes)", static_cast<unsigned>(bandBytes),
+                static_cast<unsigned>(sumBytes));
+      } else {
+        LOG_ERR("JPG", "OOM: JPEG resampling buffers (%u band bytes, %u sum bytes)", static_cast<unsigned>(bandBytes),
+                static_cast<unsigned>(sumBytes));
+      }
+    } else {
+      LOG_DBG("JPG", "Area filter skipped (band %u, sums %u, internal free %u, largest default block %u)",
+              static_cast<unsigned>(bandBytes), static_cast<unsigned>(sumBytes),
+              static_cast<unsigned>(internalHeap.freeBytes), static_cast<unsigned>(defaultHeap.largestBlockBytes));
+    }
+  }
+
   unsigned long decodeStart = millis();
   ctx.lastYieldMs = decodeStart;
   rc = jpeg->decode(0, 0, jpegScaleOption);
   unsigned long decodeTime = millis() - decodeStart;
 
-  if (rc != 1) {
+  if (rc == 1 && ctx.filter && ctx.filterSuccess) {
+    ctx.filterSuccess = ctx.filter->band.finish() && ctx.filter->resampler.complete();
+  }
+  if (rc != 1 || !ctx.filterSuccess) {
     LOG_ERR("JPG", "Decode failed (rc=%d, lastError=%d)", rc, jpeg->getLastError());
     if (ctx.caching) ctx.cache.abort();
     return false;
