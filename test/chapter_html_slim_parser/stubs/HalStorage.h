@@ -17,6 +17,7 @@ inline bool failNextOpen = false;
 inline int opensBeforeFailure = -1;
 inline bool failAbsenceChecks = false;
 inline bool failNextReplaceAfterRemove = false;
+inline void (*onReplaceFile)() = nullptr;
 inline size_t readCalls = 0;
 inline size_t readBytes = 0;
 inline size_t writeCalls = 0;
@@ -174,6 +175,7 @@ class HalStorage {
   }
   bool rename(const char* from, const char* to) { return std::rename(from, to) == 0; }
   bool replaceFile(const char* from, const char* to) {
+    if (HalFileTest::onReplaceFile) HalFileTest::onReplaceFile();
     if (HalFileTest::failNextReplaceAfterRemove) {
       HalFileTest::failNextReplaceAfterRemove = false;
       std::remove(to);

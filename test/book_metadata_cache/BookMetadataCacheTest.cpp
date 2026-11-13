@@ -17,9 +17,13 @@
 // Counting allocator: heap bytes allocated while `counting` is set and not yet freed.
 namespace heap {
 bool counting = false;
+int failNothrowArrayAfter = -1;
+bool failNextNothrowObject = false;
+int failIndexIo = 0;
 size_t live = 0;
 size_t allocations = 0;
 size_t peak = 0;
+size_t liveAtReplace = 0;
 
 struct alignas(std::max_align_t) Header {
   size_t size;
@@ -53,8 +57,26 @@ void* operator new(const size_t size) {
   return p;
 }
 void* operator new[](const size_t size) { return operator new(size); }
-void* operator new(const size_t size, const std::nothrow_t&) noexcept { return heap::allocate(size); }
-void* operator new[](const size_t size, const std::nothrow_t&) noexcept { return heap::allocate(size); }
+void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+  if (heap::failNextNothrowObject) {
+    heap::failNextNothrowObject = false;
+    return nullptr;
+  }
+  if (heap::failIndexIo) {
+    HalFileTest::failNextRead = heap::failIndexIo == 1;
+    HalFileTest::failNextSeek = heap::failIndexIo == 2;
+    heap::failIndexIo = 0;
+  }
+  return heap::allocate(size);
+}
+void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
+  if (heap::failNothrowArrayAfter == 0) {
+    heap::failNothrowArrayAfter = -1;
+    return nullptr;
+  }
+  if (heap::failNothrowArrayAfter > 0) --heap::failNothrowArrayAfter;
+  return heap::allocate(size);
+}
 void operator delete(void* p) noexcept { heap::release(p); }
 void operator delete[](void* p) noexcept { heap::release(p); }
 void operator delete(void* p, size_t) noexcept { heap::release(p); }
@@ -88,6 +110,122 @@ std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
 }
 
 }  // namespace
+
+TEST(BookMetadataCacheIndex, MatchesLinearFallbackAndPreservesFirstDuplicate) {
+  std::string baseline;
+  for (const bool failAllocation : {false, true}) {
+    const auto dir = cacheDir() + (failAllocation ? "_fallback" : "_indexed");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    zipEntrySizes.clear();
+    const std::string unicodeHref = std::string(63, 'x') + "\xe2\x82\xac.xhtml";
+    BookMetadataCache writer(dir);
+    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+    for (int i = 0; i < 40; ++i) {
+      const auto href = (i == 5 || i == 30) ? unicodeHref : chapterHref(i);
+      zipEntrySizes[href] = 1000 + i;
+      writer.createSpineEntry(href);
+    }
+    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+    // Parsing must not allocate the optional index while decompression is live.
+    heap::failNextNothrowObject = true;
+    writer.createTocEntry("duplicate", unicodeHref, "", 1);
+    writer.createTocEntry("last", chapterHref(39), "", 1);
+    writer.createTocEntry("missing", "missing.xhtml", "", 1);
+    for (int i = 0; i < 5; ++i) writer.createTocEntry("chapter", chapterHref(i), "", 1);
+    ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+    EXPECT_TRUE(heap::failNextNothrowObject);
+    heap::failNextNothrowObject = failAllocation;
+    ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+    EXPECT_FALSE(heap::failNextNothrowObject);
+    BookMetadataCache reader(dir);
+    ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
+    EXPECT_EQ(reader.getTocEntry(0).spineIndex, 5);
+    EXPECT_EQ(reader.getTocEntry(1).spineIndex, 39);
+    EXPECT_EQ(reader.getTocEntry(2).spineIndex, -1);
+    std::ifstream in(dir + "/book.bin", std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (!failAllocation)
+      baseline = bytes;
+    else
+      EXPECT_EQ(bytes, baseline);
+  }
+}
+
+TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan) {
+  for (const int count : {255, 256, 257, 5000}) {
+    std::string expected;
+    for (const int failure : (count == 257 ? std::vector<int>{-1, 0, 1, 2, 3, 4, 5, 6} : std::vector<int>{-1, 0})) {
+      const auto dir = cacheDir() + "_" + std::to_string(count) + "_" + std::to_string(failure);
+      std::filesystem::remove_all(dir);
+      std::filesystem::create_directories(dir);
+      zipEntrySizes.clear();
+      BookMetadataCache writer(dir);
+      ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+      for (int i = 0; i < count; ++i) {
+        const auto href = chapterHref(i == count - 1 ? 5 : i);
+        zipEntrySizes[href] = 1000 + i;
+        writer.createSpineEntry(href);
+      }
+      ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+      for (int i : {0, 5, 254, 255, count - 1, 1, 2, 3})
+        writer.createTocEntry("chapter", chapterHref(i == count - 1 ? 5 : i), "", 1);
+      if (count == 257) {
+        for (int i = count - 1; i >= 0; --i)
+          writer.createTocEntry("reverse", chapterHref(i == count - 1 ? 5 : i), "", 1);
+      }
+      ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+      // Three buffered build streams allocate before the index's slab table.
+      heap::failNothrowArrayAfter = failure >= 0 ? 3 + failure : -1;
+      const bool checkRelease = count == 5000 && failure == -1;
+      if (checkRelease) {
+        heap::live = heap::liveAtReplace = 0;
+        heap::counting = true;
+        HalFileTest::onReplaceFile = [] { heap::liveAtReplace = heap::live; };
+      }
+      const bool built = writer.buildBookBin("book.epub", {});
+      if (checkRelease) {
+        HalFileTest::onReplaceFile = nullptr;
+        heap::counting = false;
+        EXPECT_GT(heap::liveAtReplace, 0u);
+        EXPECT_LT(heap::liveAtReplace, 20000u);  // only the buffered streams remain
+      }
+      ASSERT_TRUE(built);
+      EXPECT_EQ(heap::failNothrowArrayAfter, -1);
+      std::ifstream in(dir + "/book.bin", std::ios::binary);
+      const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+      ASSERT_FALSE(bytes.empty());
+      if (failure == -1)
+        expected = bytes;
+      else
+        EXPECT_EQ(bytes, expected);
+      std::filesystem::remove_all(dir);
+    }
+  }
+}
+
+TEST(BookMetadataCacheIndex, LookupReadOrSeekFailurePreservesExistingBookAndProgress) {
+  for (const bool failSeek : {false, true}) {
+    const auto dir = cacheDir() + (failSeek ? "_seek" : "_read");
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    BookMetadataCache writer(dir);
+    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+    for (int i = 0; i < 400; ++i) writer.createSpineEntry(chapterHref(i));
+    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+    for (int i = 0; i < 8; ++i) writer.createTocEntry("chapter", chapterHref(i), "", 1);
+    ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+    std::ofstream(dir + "/book.bin", std::ios::binary) << "old book";
+    std::ofstream(dir + "/progress.bin", std::ios::binary) << "saved position";
+    heap::failIndexIo = failSeek ? 2 : 1;
+    EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+    EXPECT_EQ(heap::failIndexIo, 0);
+    std::ifstream book(dir + "/book.bin", std::ios::binary);
+    std::ifstream progress(dir + "/progress.bin", std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(book), {}), "old book");
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(progress), {}), "saved position");
+  }
+}
 
 // A loaded book must not hold heap per chapter: 5,000 chapters may hold at most 1 KB more than 30.
 TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
@@ -235,6 +373,22 @@ TEST(BookMetadataCacheWriter, FailedAndInterruptedReplacementPreservesProgressAn
   for (int i = 0; i < 3; ++i) writer.createTocEntry("Chapter " + std::to_string(i), chapterHref(i), "", 1);
   ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
 
+  // A corrupt TOC length must not replace valid metadata or reading progress.
+  const std::string tocPath = dir + "/toc.bin.tmp";
+  const std::string tocOriginal = readFile(tocPath);
+  {
+    std::fstream toc(tocPath, std::ios::in | std::ios::out | std::ios::binary);
+    const uint32_t invalidLength = UINT32_MAX;
+    toc.write(reinterpret_cast<const char*>(&invalidLength), sizeof(invalidLength));
+  }
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+  EXPECT_EQ(readFile(dir + "/book.bin"), original);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  {
+    std::ofstream toc(tocPath, std::ios::binary | std::ios::trunc);
+    toc.write(tocOriginal.data(), static_cast<std::streamsize>(tocOriginal.size()));
+  }
+
   HalFileTest::failNextWrite = true;
   EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
   EXPECT_EQ(readFile(dir + "/book.bin"), original);
@@ -289,50 +443,53 @@ TEST(BookMetadataCacheReader, LoadingChapterSizesDoesNotAllocateEachHref) {
 TEST(BookMetadataCacheWriter, TocIndexReadFailuresPreserveOldMetadataAndProgress) {
   const std::string dir = cacheDir();
   buildBook(dir, 3);
-  {
-    std::ofstream(dir + "/progress.bin") << "saved position";
-  }
+  std::ofstream(dir + "/progress.bin") << "saved position";
   const auto readFile = [](const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   };
   const std::string original = readFile(dir + "/book.bin");
   const std::string progress = readFile(dir + "/progress.bin");
-  BookMetadataCache writer(dir);
-  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
-  for (int i = 0; i < 400; ++i) writer.createSpineEntry(chapterHref(i));
-  ASSERT_TRUE(writer.endContentOpfPass());
-  HalFileTest::failNextSeek = true;
-  EXPECT_FALSE(writer.beginTocPass());
-  HalFileTest::failNextRead = true;
-  EXPECT_FALSE(writer.beginTocPass());
-  EXPECT_EQ(readFile(dir + "/book.bin"), original);
-  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
-  ASSERT_TRUE(writer.beginTocPass());
-  writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
-  HalFileTest::failNextClose = true;
-  EXPECT_FALSE(writer.endTocPass());
-  EXPECT_EQ(readFile(dir + "/book.bin"), original);
-  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
-  ASSERT_TRUE(writer.beginTocPass());
-  writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
-  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
-  zipBatchFails = true;
-  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
-  EXPECT_EQ(readFile(dir + "/book.bin"), original);
-  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  {
+    BookMetadataCache writer(dir);
+    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+    for (int i = 0; i < 400; ++i) writer.createSpineEntry(chapterHref(i));
+    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+    writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
+    HalFileTest::failNextClose = true;
+    EXPECT_FALSE(writer.endTocPass());
+    EXPECT_EQ(readFile(dir + "/book.bin"), original);
+    EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  }
+  {
+    BookMetadataCache writer(dir);
+    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+    for (int i = 0; i < 400; ++i) writer.createSpineEntry(chapterHref(i));
+    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+    for (int i = 0; i < 8; ++i) writer.createTocEntry("chapter", chapterHref(i), "", 1);
+    ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+    HalFileTest::failNextSeek = true;
+    EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+    HalFileTest::failNextRead = true;
+    EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+    zipBatchFails = true;
+    EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+    EXPECT_EQ(readFile(dir + "/book.bin"), original);
+    EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  }
 }
 
-TEST(BookMetadataCacheWriter, SmallTocScanReadFailureAbortsPass) {
+TEST(BookMetadataCacheWriter, SmallTocReadFailurePreventsPublication) {
   const std::string dir = cacheDir();
   buildBook(dir, 3);
   BookMetadataCache writer(dir);
   ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
   writer.createSpineEntry(chapterHref(0));
   ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
-  HalFileTest::failNextRead = true;
   writer.createTocEntry("Chapter 0", chapterHref(0), "", 1);
-  EXPECT_FALSE(writer.endTocPass());
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+  HalFileTest::failNextRead = true;
+  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
   BookMetadataCache cache(dir);
   EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
 }
