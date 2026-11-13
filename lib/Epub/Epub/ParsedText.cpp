@@ -1184,10 +1184,10 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
   // Adjacent candidate lines repeatedly measure the same boundary. Retain
   // only the nearest boundaries so a long line cannot evict the next row's
   // useful entries. Indices beyond the compact tag range use the normal path.
-  constexpr size_t GAP_CACHE_SIZE = 4;
+  constexpr size_t GAP_CACHE_SIZE = 8;
   constexpr uint16_t NO_GAP = UINT16_MAX;
   std::array<uint16_t, GAP_CACHE_SIZE> gapIndex;
-  std::array<int, GAP_CACHE_SIZE> gapValue;
+  std::array<int16_t, GAP_CACHE_SIZE> gapValue;
   gapIndex.fill(NO_GAP);
   // Dynamic fonts may retry a failed glyph or kerning lookup during layout.
   const bool cacheStableGaps = !renderer.isSdCardFont(fontId) && !renderer.getTtfFonts().count(fontId);
@@ -1225,9 +1225,9 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
                                                         getWordStyleAt(j - 1)),
                                wordSpacingPercent);
             }
-            if (cacheable) {
+            if (cacheable && gap >= std::numeric_limits<int16_t>::min() && gap <= std::numeric_limits<int16_t>::max()) {
               gapIndex[slot] = static_cast<uint16_t>(j);
-              gapValue[slot] = gap;
+              gapValue[slot] = static_cast<int16_t>(gap);
             }
           }
         }
