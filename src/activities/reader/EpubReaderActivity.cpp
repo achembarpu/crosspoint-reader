@@ -760,9 +760,15 @@ void EpubReaderActivity::loop() {
   constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
   {
     RenderLock lock(RenderLock::Mode::Try);
-    if (lock.ownsLock() && section && !section->isBuilding() && renderer.hasFrameBuffer() &&
-        lastRenderCompleteMs != 0 && millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS &&
-        ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP && ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
+    // Built-in glyph buffers are freed at the end of the prewarm scope, so
+    // loading the next page here only repeats work. SD/TTF fonts may retain
+    // useful data across scopes and keep their existing prewarm behavior.
+    if (lock.ownsLock() &&
+        (SETTINGS.sdFontFamilyName[0] != '\0' || !renderer.getSdCardFonts().empty() ||
+         !renderer.getTtfFonts().empty()) &&
+        section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
+        millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
+        ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
         (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage)) {
       idlePrewarmSpine = currentSpineIndex;
       idlePrewarmPage = section->currentPage;
@@ -2465,19 +2471,18 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
                              currentImageSpineIndex == spineIndex
                          ? currentPageImagePosition
                          : std::nullopt;
-  const bool unanchoredImage = section && spineIndex == currentSpineIndex && currentPage == section->currentPage &&
-                               currentPageUnanchoredImage;
+  const bool unanchoredImage =
+      section && spineIndex == currentSpineIndex && currentPage == section->currentPage && currentPageUnanchoredImage;
   // Merely opening an ambiguous old image must not alter its original record.
   // A deliberate turn to another page still records that page in legacy form.
-  if (unanchoredImage && legacyProgressSize >= 4 &&
-      spineIndex == (legacyProgress[0] | (legacyProgress[1] << 8)) &&
+  if (unanchoredImage && legacyProgressSize >= 4 && spineIndex == (legacyProgress[0] | (legacyProgress[1] << 8)) &&
       currentPage == (legacyProgress[2] | (legacyProgress[3] << 8)))
     return true;
   if (legacyProgressSize && (legacyRebuildPending || !unanchoredImage)) {
     if (!ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) return false;
   }
-  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image,
-                                                   unanchoredImage);
+  const bool saved =
+      EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image, unanchoredImage);
   if (saved) {
     if (unanchoredImage) {
       legacyProgress[0] = spineIndex & 0xff;
@@ -3942,10 +3947,10 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPages};
   localPos.hasResolvedSpineIndex = true;
   localPos.hasMappedPage = true;
-  localPos.isImageAnchor = (currentImageSpineIndex == currentSpineIndex && currentPageImagePosition.has_value()) ||
-                           currentPageUnanchoredImage ||
-                           (!section && currentSpineIndex == cachedSpineIndex &&
-                            (cachedImagePosition.has_value() || cachedUnanchoredImage));
+  localPos.isImageAnchor =
+      (currentImageSpineIndex == currentSpineIndex && currentPageImagePosition.has_value()) ||
+      currentPageUnanchoredImage ||
+      (!section && currentSpineIndex == cachedSpineIndex && (cachedImagePosition.has_value() || cachedUnanchoredImage));
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))) {
       localPos.visibleTextOffset = *offset;
