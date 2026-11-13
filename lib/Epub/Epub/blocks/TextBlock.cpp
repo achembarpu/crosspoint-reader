@@ -582,13 +582,15 @@ bool TextBlock::serialize(HalFile& file) const {
   return true;
 }
 
-std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
+TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& output, size_t& consumed, bool allowRuby) {
+  consumed = 0;
   std::array<uint8_t, CACHED_HEADER_BYTES> header{};
   const int headerBytesRead = file.read(header.data(), header.size());
   if (headerBytesRead != static_cast<int>(header.size())) {
     LOG_ERR("TXB", "Deserialization failed: line header");
-    return nullptr;
+    return DecodeResult::Invalid;
   }
+  consumed += header.size();
   uint16_t wc = 0;
   const uint8_t hasFocus = header[HEADER_FOCUS_OFFSET];
   uint16_t textBytes = 0;
@@ -601,18 +603,14 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   // (every word carries at least its NUL terminator).
   if (wc > 10000 || (paragraphStartWord != UINT16_MAX && paragraphStartWord >= wc)) {
     LOG_ERR("TXB", "Deserialization failed: word count %u exceeds maximum", wc);
-    return nullptr;
+    return DecodeResult::Invalid;
   }
   if ((wc == 0 && textBytes != 0) || (wc > 0 && textBytes < wc)) {
     LOG_ERR("TXB", "Deserialization failed: bad text size %u for %u words", textBytes, wc);
-    return nullptr;
+    return DecodeResult::Invalid;
   }
 
-  std::unique_ptr<TextBlock> block(new (std::nothrow) TextBlock());
-  if (!block) {
-    LOG_ERR("TXB", "OOM: TextBlock");
-    return nullptr;
-  }
+  TextBlock* block = &output;
   block->numWords = wc;
   block->textBytes = textBytes;
   block->paragraphStartWord = paragraphStartWord;
@@ -623,12 +621,13 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
     block->arena = makeUniqueNoThrow<uint8_t[]>(size);
     if (!block->arena) {
       LOG_ERR("TXB", "OOM: arena %u bytes", static_cast<uint32_t>(size));
-      return nullptr;
+      return DecodeResult::NoMemory;
     }
     if (file.read(block->arena.get(), size) != size) {
       LOG_ERR("TXB", "Deserialization failed: arena read (%u bytes)", static_cast<uint32_t>(size));
-      return nullptr;
+      return DecodeResult::Invalid;
     }
+    consumed += size;
     block->bindArenaPointers();
 
     // Validate offsets before anything dereferences wordText(): offset 0 first,
@@ -638,12 +637,12 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
     const char* text = block->textArr;
     if (textOff[0] != 0 || text[textBytes - 1] != '\0') {
       LOG_ERR("TXB", "Deserialization failed: corrupt text layout");
-      return nullptr;
+      return DecodeResult::Invalid;
     }
     for (uint16_t i = 1; i < wc; i++) {
       if (textOff[i] <= textOff[i - 1] || textOff[i] >= textBytes || text[textOff[i] - 1] != '\0') {
         LOG_ERR("TXB", "Deserialization failed: corrupt word offset %u", i);
-        return nullptr;
+        return DecodeResult::Invalid;
       }
     }
   }
@@ -666,22 +665,27 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
     const int bytesRead = file.read(lengths.data(), bytes);
     if (bytesRead != static_cast<int>(bytes)) {
       LOG_ERR("TXB", "Deserialization failed: ruby lengths");
-      return nullptr;
+      return DecodeResult::Invalid;
     }
     if (std::all_of(lengths.begin(), lengths.begin() + count, [](uint32_t length) { return length == 0; })) {
+      consumed += bytes;
       rubyIndex += static_cast<uint16_t>(count);
       continue;
+    }
+    if (!allowRuby) {
+      consumed += bytes;
+      return DecodeResult::NeedsSeparate;
     }
     const size_t afterBatch = file.position();
     if (afterBatch < bytes || !file.seek(afterBatch - bytes)) {
       LOG_ERR("TXB", "Deserialization failed: ruby rewind");
-      return nullptr;
+      return DecodeResult::Invalid;
     }
     std::string scratch;
     for (; rubyIndex < wc; rubyIndex++) {
       if (!serialization::tryReadString(file, scratch, scratch.max_size())) {
         LOG_ERR("TXB", "Deserialization failed: ruby text");
-        return nullptr;
+        return DecodeResult::Invalid;
       }
       if (scratch.empty()) continue;
       if (block->rubyTexts.empty()) {
@@ -697,8 +701,9 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   const int styleBytesRead = file.read(serializedStyle.data(), serializedStyle.size());
   if (styleBytesRead != static_cast<int>(serializedStyle.size())) {
     LOG_ERR("TXB", "Deserialization failed: line style");
-    return nullptr;
+    return DecodeResult::Invalid;
   }
+  consumed += serializedStyle.size();
   size_t styleOffset = 0;
   bool validStyleSize = true;
   const auto read = [&](auto& value) {
@@ -714,18 +719,22 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   read(hasWordFonts);
   if (!validStyleSize || styleOffset != serializedStyle.size()) {
     LOG_ERR("TXB", "Deserialization failed: line style size");
-    return nullptr;
+    return DecodeResult::Invalid;
   }
   if (hasWordFonts > 1) {
     LOG_ERR("TXB", "Deserialization failed: bad word font flag %u", hasWordFonts);
-    return nullptr;
+    return DecodeResult::Invalid;
   }
   if (hasWordFonts) {
     const size_t size = sizeof(int32_t) * MAX_WORD_FONTS + wc;
     block->wordFontData = makeUniqueNoThrow<uint8_t[]>(size);
-    if (!block->wordFontData || file.read(block->wordFontData.get(), size) != size) {
+    if (!block->wordFontData) {
+      LOG_ERR("TXB", "OOM: word fonts %u bytes", static_cast<uint32_t>(size));
+      return DecodeResult::NoMemory;
+    }
+    if (file.read(block->wordFontData.get(), size) != size) {
       LOG_ERR("TXB", "Deserialization failed: word fonts");
-      return nullptr;
+      return DecodeResult::Invalid;
     }
     const uint8_t* slots = block->wordFontData.get() + sizeof(int32_t) * MAX_WORD_FONTS;
     for (uint16_t i = 0; i < wc; ++i) {
@@ -736,10 +745,21 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
       }
       if (slot > MAX_WORD_FONTS || font == 0) {
         LOG_ERR("TXB", "Deserialization failed: bad word font slot %u", slots[i]);
-        return nullptr;
+        return DecodeResult::Invalid;
       }
     }
   }
 
+  return DecodeResult::Success;
+}
+
+std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
+  std::unique_ptr<TextBlock> block(new (std::nothrow) TextBlock());
+  if (!block) {
+    LOG_ERR("TXB", "OOM: TextBlock");
+    return nullptr;
+  }
+  size_t consumed = 0;
+  if (deserializeInto(file, *block, consumed, true) != DecodeResult::Success) return nullptr;
   return block;
 }
