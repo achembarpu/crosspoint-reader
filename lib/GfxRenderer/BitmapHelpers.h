@@ -196,7 +196,7 @@ class AtkinsonDitherer {
     if (!isValid()) return quantized;
 
     // Calculate error (only distribute 6/8 = 75%)
-    int error = (adjusted - quantizedValue) >> 3;  // error/8
+    int error = (adjusted - quantizedValue) / 8;
 
     // Distribute 1/8 to each of 6 neighbors
     errorRow0[x + 3] += error;  // Right
