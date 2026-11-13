@@ -752,6 +752,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     return;
   }
   const auto& font = fontIt->second;
+  const EpdFont* const styleFont = font.getFont(style);
 
   const char* textCursor = renderedText;
   uint32_t cp;
@@ -765,7 +766,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     // font-native position. Fonts without their glyphs — the built-ins — miss
     // the getGlyph lookup and skip them, as before.
     if (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp)) {
-      const EpdGlyph* combiningGlyph = font.getGlyph(cp, style);
+      const EpdGlyph* combiningGlyph = styleFont->getGlyph(cp);
       if (!combiningGlyph) continue;
       const auto anchor = combiningMark::anchorFor(cp);
       const int raiseBy =
@@ -782,19 +783,19 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     if (style & EpdFontFamily::SMALL_CAPS) {
       cp = smallCapCp;  // no ligatures: small caps set each letter separately
     } else {
-      cp = font.applyLigatures(cp, textCursor, style);
+      cp = styleFont->applyLigatures(cp, textCursor);
     }
 
     // Differential rounding: snap (previous advance + current kern) as one unit so
     // identical character pairs always produce the same pixel step regardless of
     // where they fall on the line.
     if (prevCp != 0) {
-      const auto kernFP = font.getKerning(prevCp, cp, style);  // 4.4 fixed-point kern
+      const auto kernFP = styleFont->getKerning(prevCp, cp);  // 4.4 fixed-point kern
       lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP) + trackingBetween(prevCp, cp, tracking);
     }
 
     EpdGlyph solidFallback;
-    const EpdGlyph* glyph = font.getGlyphMetrics(cp, solidFallback, style);
+    const EpdGlyph* glyph = styleFont->getGlyphMetrics(cp, solidFallback);
 
     lastBaseLeft = glyph ? glyph->left : 0;
     lastBaseWidth = glyph ? glyph->width : 0;

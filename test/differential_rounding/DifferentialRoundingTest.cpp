@@ -10,6 +10,23 @@
 #include "lib/EpdFont/EpdFont.h"
 #include "lib/EpdFont/EpdFontData.h"
 
+TEST(EpdFont, ResolvedStyleHonorsFallbacksAndOverlayBits) {
+  EpdFontData data{};
+  EpdFont regular(&data), bold(&data), italic(&data), boldItalic(&data);
+  const EpdFontFamily full(12, &regular, &bold, &italic, &boldItalic);
+  const EpdFontFamily noBoldItalic(12, &regular, &bold, &italic);
+  const EpdFontFamily italicOnly(12, &regular, nullptr, &italic);
+  const EpdFontFamily regularOnly(12, &regular);
+  EXPECT_EQ(full.getFont(EpdFontFamily::REGULAR), &regular);
+  EXPECT_EQ(full.getFont(EpdFontFamily::BOLD), &bold);
+  EXPECT_EQ(full.getFont(EpdFontFamily::ITALIC), &italic);
+  EXPECT_EQ(full.getFont(EpdFontFamily::BOLD_ITALIC), &boldItalic);
+  EXPECT_EQ(full.getFont(static_cast<EpdFontFamily::Style>(EpdFontFamily::BOLD | EpdFontFamily::UNDERLINE)), &bold);
+  EXPECT_EQ(noBoldItalic.getFont(EpdFontFamily::BOLD_ITALIC), &bold);
+  EXPECT_EQ(italicOnly.getFont(EpdFontFamily::BOLD_ITALIC), &italic);
+  EXPECT_EQ(regularOnly.getFont(EpdFontFamily::BOLD_ITALIC), &regular);
+}
+
 TEST(EpdFont, AsciiKerningSearchMatchesFullSortedTable) {
   std::array<uint16_t, 256> left{}, right{};
   std::array<uint8_t, 256> leftClasses{}, rightClasses{};
