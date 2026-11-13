@@ -2,6 +2,7 @@ add_executable(ChapterHtmlSlimParserTest
   ChapterHtmlSlimParserTest.cpp
   LegacyImageSourceTest.cpp
   TextBlockRubyRenderTest.cpp
+  PageLineAllocationTest.cpp
   ParserLinkStubs.cpp
   DictionaryHtmlPagesTest.cpp
   ${REPO_ROOT}/src/util/DictHtmlPages.cpp
