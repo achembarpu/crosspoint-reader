@@ -3,6 +3,7 @@
 #include <BoardConfig.h>
 #include <esp_rom_sys.h>
 
+#include <atomic>
 #include <string>
 
 #define MAX_ENTRY_LEN 256
@@ -18,6 +19,24 @@ RTC_NOINIT_ATTR size_t logHead = 0;
 // never properly initialized.
 RTC_NOINIT_ATTR uint32_t rtcLogMagic;
 static constexpr uint32_t LOG_RTC_MAGIC = 0xDEADBEEF;
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+static std::atomic<bool> serialDiagnosticsEnabled{false};
+static std::atomic_flag serialDiagnosticsOutputLock = ATOMIC_FLAG_INIT;
+static std::atomic<bool> serialDiagnosticsLineDirty{false};
+void setSerialDiagnosticsEnabled(bool enabled) { serialDiagnosticsEnabled.store(enabled, std::memory_order_relaxed); }
+bool tryLockSerialDiagnosticsOutput() { return !serialDiagnosticsOutputLock.test_and_set(std::memory_order_acquire); }
+void unlockSerialDiagnosticsOutput() { serialDiagnosticsOutputLock.clear(std::memory_order_release); }
+void markSerialDiagnosticsLineDirty() { serialDiagnosticsLineDirty.store(true, std::memory_order_relaxed); }
+bool recoverSerialDiagnosticsOutput() {
+  if (!serialDiagnosticsLineDirty.load(std::memory_order_relaxed)) return true;
+  const uint8_t newline = '\n';
+  if (logSerial.write(&newline, 1) != 1) return false;
+  serialDiagnosticsLineDirty.store(false, std::memory_order_relaxed);
+  return true;
+}
+#else
+void setSerialDiagnosticsEnabled(bool) {}
+#endif
 
 void addToLogRingBuffer(const char* message) {
   // Add the message to the ring buffer, overwriting old messages if necessary.
@@ -37,6 +56,11 @@ void addToLogRingBuffer(const char* message) {
 // This logPrintf prepend the timestamp, level and origin to the user-provided message, so that the user only needs to
 // provide the format string for the message itself.
 void logPrintf(const char* level, const char* origin, const char* format, ...) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  const bool serialEnabled = serialDiagnosticsEnabled.load(std::memory_order_relaxed);
+  // Keep error evidence for crash reports even when serial diagnostics are off.
+  if (!serialEnabled && level[0] != 'E') return;
+#endif
   va_list args;
   va_start(args, format);
   char buf[MAX_ENTRY_LEN];
@@ -62,7 +86,16 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
     }
   }
   va_end(args);
-#if FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (serialEnabled && tryLockSerialDiagnosticsOutput()) {
+    if (recoverSerialDiagnosticsOutput()) {
+      const size_t length = strnlen(buf, sizeof(buf));
+      const size_t written = logSerial.write(reinterpret_cast<const uint8_t*>(buf), length);
+      if (written > 0 && written < length) markSerialDiagnosticsLineDirty();
+    }
+    unlockSerialDiagnosticsOutput();
+  }
+#elif FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF
   // Sticky's USB serial bridge uses UART0; ROM output also works before Serial0.begin().
   esp_rom_printf("%s", buf);
 #else

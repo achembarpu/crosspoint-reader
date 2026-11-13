@@ -16,6 +16,12 @@ namespace fui = freeink::ui;
 
 void MappedInputManager::update(const bool deferHomeButtonAction) const {
   remoteInput.reset();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Pressed)
+    diagnosticTouchPhase = DiagnosticTouchPhase::Released;
+  else
+    diagnosticTouchPhase = DiagnosticTouchPhase::None;
+#endif
   gpio.update();
   const bool powerHeld = gpio.isPressed(HalGPIO::BTN_POWER);
   const bool powerReleased = gpio.wasReleased(HalGPIO::BTN_POWER);
@@ -26,6 +32,12 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
   powerButtonInput.update(isPowerHeld(), powerReleased || sharedConfirmRelease,
                           (powerHeld || powerReleased) ? gpio.getPowerButtonHeldTime() : 0,
                           SETTINGS.getPowerButtonDuration());
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase != DiagnosticTouchPhase::None &&
+      (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity())) {
+    cancelDiagnosticTouch();
+  }
+#endif
   const bool pagePressed =
       SETTINGS.vibration == CrossPointSettings::VIBRATION_TOUCH_PAGE && gpio.wasCapacitivePagePressed();
   HalHaptics::feedback(SETTINGS.vibration != CrossPointSettings::VIBRATION_OFF, pagePressed, SETTINGS.hapticIntensity);
@@ -258,11 +270,27 @@ bool MappedInputManager::hasTouch() const { return gpio.hasTouch(); }
 
 void MappedInputManager::rememberTouchHeldTime() const {
   touchHeldOverrideValid = true;
-  touchHeldOverrideMs = gpio.lastTouchHeldMs();
+  touchHeldOverrideMs = lastTouchHeldMs();
   touchHeldOverrideAt = millis();
 }
 
+unsigned long MappedInputManager::lastTouchHeldMs() const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Released) return 0;
+#endif
+  return gpio.lastTouchHeldMs();
+}
+
 bool MappedInputManager::wasScreenTapped(int& x, int& y) const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Released && diagnosticTouchX == diagnosticTouchEndX &&
+      diagnosticTouchY == diagnosticTouchEndY) {
+    x = diagnosticTouchX;
+    y = diagnosticTouchY;
+    rememberTouchHeldTime();
+    return !HeaderBackTapTarget::contains(x, y);
+  }
+#endif
   float nx = 0.0f;
   float ny = 0.0f;
   if (!gpio.wasTouchTap(nx, ny)) return false;
@@ -280,6 +308,13 @@ bool MappedInputManager::wasScreenTapped(int& x, int& y) const {
 }
 
 bool MappedInputManager::wasScreenTouchPressed(int& x, int& y) const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Pressed) {
+    x = diagnosticTouchX;
+    y = diagnosticTouchY;
+    return true;
+  }
+#endif
   float nx = 0.0f;
   float ny = 0.0f;
   if (!gpio.wasTouchDown(nx, ny)) return false;
@@ -288,6 +323,14 @@ bool MappedInputManager::wasScreenTouchPressed(int& x, int& y) const {
 }
 
 bool MappedInputManager::wasScreenTouchDown(int& x, int& y) const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Pressed) {
+    if (diagnosticTouchX != diagnosticTouchEndX || diagnosticTouchY != diagnosticTouchEndY) return false;
+    x = diagnosticTouchX;
+    y = diagnosticTouchY;
+    return true;
+  }
+#endif
   float nx = 0.0f;
   float ny = 0.0f;
   unsigned long heldMs = 0;
@@ -309,6 +352,13 @@ bool MappedInputManager::wasScreenLongPress(int& x, int& y) const {
 }
 
 bool MappedInputManager::isScreenTouchHeld(int& x, int& y) const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Pressed) {
+    x = diagnosticTouchX;
+    y = diagnosticTouchY;
+    return true;
+  }
+#endif
   // Live contact position while the finger is down (no tap-slop gate) — drag tracking.
   float nx = 0.0f;
   float ny = 0.0f;
@@ -317,7 +367,13 @@ bool MappedInputManager::isScreenTouchHeld(int& x, int& y) const {
   return true;
 }
 
-bool MappedInputManager::wasScreenTouchReleased() const { return gpio.wasTouchReleased(); }
+bool MappedInputManager::wasScreenTouchReleased() const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Released || diagnosticTouchPhase == DiagnosticTouchPhase::Canceled)
+    return true;
+#endif
+  return gpio.wasTouchReleased();
+}
 
 MappedInputManager::RowTouch MappedInputManager::rowTouch(int& row, const int top, const int rowStep,
                                                           const int rowCount, const int xStart, const int xEnd,
@@ -358,6 +414,16 @@ MappedInputManager::RowTouch MappedInputManager::colTouch(int& col, const int le
 }
 
 bool MappedInputManager::decodeSwipe(int& sx, int& sy, int& ex, int& ey) const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Released &&
+      (diagnosticTouchX != diagnosticTouchEndX || diagnosticTouchY != diagnosticTouchEndY)) {
+    sx = diagnosticTouchX;
+    sy = diagnosticTouchY;
+    ex = diagnosticTouchEndX;
+    ey = diagnosticTouchEndY;
+    return true;
+  }
+#endif
   float nxs = 0.0f;
   float nys = 0.0f;
   float nxe = 0.0f;
@@ -405,6 +471,11 @@ bool MappedInputManager::wasEdgeSwipe(const freeink::ui::ScreenEdge edge) const 
 }
 
 bool MappedInputManager::wasBackGesture() const {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Released && diagnosticTouchX == diagnosticTouchEndX &&
+      diagnosticTouchY == diagnosticTouchEndY && HeaderBackTapTarget::contains(diagnosticTouchX, diagnosticTouchY))
+    return true;
+#endif
   // Tap on the header back button (rect recorded by BaseTheme::drawHeader;
   // empty on screens without one). Folded into Button::Back alongside the
   // swipe so every activity's existing Back handling picks it up.
@@ -451,10 +522,49 @@ bool MappedInputManager::wasPowerConfirmClick() const {
 #endif
 
 bool MappedInputManager::injectRemoteClick(const RemoteButton button) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (diagnosticTouchPhase != DiagnosticTouchPhase::None) return false;
+#endif
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || isPressed(Button::Confirm) || isPressed(Button::Back))
     return false;
   return remoteInput.click(button);
 }
+
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+bool MappedInputManager::canInjectDiagnosticInput() const {
+  float physicalX = 0;
+  float physicalY = 0;
+  if (hasRemoteClick() || diagnosticTouchPhase != DiagnosticTouchPhase::None || gpio.wasAnyPressed() ||
+      gpio.wasAnyReleased() || gpio.wasTouchActivity() || gpio.isTouchHeldAt(physicalX, physicalY) ||
+      homeAction != HomeButtonAction::Ignore)
+    return false;
+  for (uint8_t button = HalGPIO::BTN_BACK; button <= HalGPIO::BTN_POWER; ++button) {
+    if (gpio.isPressed(button) || gpio.isCapacitivePagePressed(button)) return false;
+  }
+  return true;
+}
+
+void MappedInputManager::cancelDiagnosticTouch() const {
+  if (diagnosticTouchPhase == DiagnosticTouchPhase::Pressed || diagnosticTouchPhase == DiagnosticTouchPhase::Released)
+    diagnosticTouchPhase = DiagnosticTouchPhase::Canceled;
+}
+
+bool MappedInputManager::injectDiagnosticTouch(int x, int y, int endX, int endY) {
+  if (!gpio.hasTouch() || !canInjectDiagnosticInput() || x < 0 || y < 0 || endX < 0 || endY < 0 ||
+      x >= renderer.getScreenWidth() || endX >= renderer.getScreenWidth() || y >= renderer.getScreenHeight() ||
+      endY >= renderer.getScreenHeight())
+    return false;
+  // The SDK classifies a release as a swipe only after 60 native pixels.
+  // Logical rotations preserve distance on the Picco's unscaled display.
+  if ((x != endX || y != endY) && std::abs(endX - x) < 60 && std::abs(endY - y) < 60) return false;
+  diagnosticTouchX = x;
+  diagnosticTouchY = y;
+  diagnosticTouchEndX = endX;
+  diagnosticTouchEndY = endY;
+  diagnosticTouchPhase = DiagnosticTouchPhase::Pressed;
+  return true;
+}
+#endif
 
 bool MappedInputManager::wasPressed(const Button button) const {
   if (button == Button::Confirm && remoteInput.button == RemoteButton::Confirm) return true;
