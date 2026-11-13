@@ -13,6 +13,7 @@
 #include <Txt.h>
 #include <Utf8.h>
 #include <ZipFile.h>
+#include <esp_rom_crc.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -21,6 +22,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Epub/StreamContentIdentity.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
@@ -1270,6 +1272,24 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
   }
   const std::string path = FsHelpers::normalisePath(itemHref);
   return ZipFile(filepath).getInflatedFileSize(path.c_str(), size);
+}
+
+bool Epub::getItemContentIdentity(const std::string& itemHref, uint32_t& crc, uint32_t& size, void (*yield)(void*),
+                                  void* yieldContext) const {
+  if (Txt::isTxtOrMd(filepath)) return false;
+  const std::string path = FsHelpers::normalisePath(itemHref);
+  return ZipFile(filepath).getContentIdentity(path.c_str(), crc, size, yield, yieldContext);
+}
+
+bool Epub::isItemEncrypted(const std::string& itemHref) const {
+  return decryptor && decryptor->isEncrypted(FsHelpers::normalisePath(itemHref));
+}
+
+bool Epub::getItemPlaintextIdentity(const std::string& itemHref, uint32_t& crc, uint32_t& size, void (*yield)(void*),
+                                    void* yieldContext) const {
+  const std::string path = FsHelpers::normalisePath(itemHref);
+  if (!decryptor || !decryptor->isEncrypted(path)) return false;
+  return stream_content_identity::read(*decryptor, path, crc, size, esp_rom_crc32_le, yield, yieldContext);
 }
 
 int Epub::getSpineItemsCount() const {

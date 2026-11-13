@@ -17,6 +17,8 @@ inline bool failOpen = false;
 inline bool canProveAbsent = true;
 inline bool canProveTempAbsent = true;
 inline std::vector<uint8_t> tempBytes;
+inline bool backupExists = false;
+inline std::vector<uint8_t> backupBytes;
 inline int readLimit = -1;
 inline int writeLimit = -1;
 inline bool failClose = false;
@@ -26,25 +28,29 @@ inline bool failRemove = false;
 
 class HalFile {
  public:
-  explicit HalFile(bool opened = false) : opened(opened) {}
+  explicit HalFile(bool opened = false, bool backup = false) : opened(opened), backup(backup) {}
   explicit operator bool() const { return opened; }
-  size_t size() { return progressTest::bytes.size(); }
+  size_t size() { return backup ? progressTest::backupBytes.size() : progressTest::bytes.size(); }
   int read(void* output, size_t count) {
     if (progressTest::readLimit == -2) return -1;
     if (progressTest::readLimit >= 0) count = std::min(count, static_cast<size_t>(progressTest::readLimit));
-    std::memcpy(output, progressTest::bytes.data(), count);
+    const auto& bytes = backup ? progressTest::backupBytes : progressTest::bytes;
+    count = std::min(count, bytes.size());
+    std::memcpy(output, bytes.data(), count);
     return static_cast<int>(count);
   }
   bool close() { return !progressTest::failClose; }
   size_t write(const uint8_t* data, size_t count) {
     if (progressTest::writeLimit >= 0) count = std::min(count, static_cast<size_t>(progressTest::writeLimit));
-    progressTest::tempBytes.assign(data, data + count);
+    auto& bytes = backup ? progressTest::backupBytes : progressTest::tempBytes;
+    bytes.assign(data, data + count);
     return count;
   }
   void flush() {}
 
  private:
   bool opened;
+  bool backup;
 };
 
 class HalStorage {
@@ -57,23 +63,37 @@ class HalStorage {
     static HalStorage instance;
     return instance;
   }
-  bool openFileForRead(const char*, const std::string&, HalFile& file) {
-    const bool opened = progressTest::exists && !progressTest::failOpen;
-    file = HalFile(opened);
+  bool openFileForRead(const char*, const std::string& path, HalFile& file) {
+    const bool backup = path.find("/progress.legacy.") != std::string::npos;
+    const bool opened = (backup ? progressTest::backupExists : progressTest::exists) && !progressTest::failOpen;
+    file = HalFile(opened, backup);
     return opened;
   }
   bool isPathDefinitelyAbsent(const std::string& path) {
+    if (path.find("/progress.legacy.") != std::string::npos) return !progressTest::backupExists;
     if (path.ends_with(".tmp")) return !progressTest::tempExists && progressTest::canProveTempAbsent;
     return !progressTest::exists && progressTest::canProveAbsent;
   }
-  HalFile open(const char*, int flags) {
+  HalFile open(const char* path, int flags) {
+    if (std::strstr(path, "/progress.legacy.")) {
+      if (flags != (O_WRONLY | O_CREAT | O_EXCL) || progressTest::backupExists) return HalFile(false);
+      progressTest::backupExists = true;
+      progressTest::backupBytes.clear();
+      return HalFile(true, true);
+    }
     if (flags != (O_WRONLY | O_CREAT | O_EXCL) || progressTest::tempExists) return HalFile(false);
     progressTest::tempExists = true;
     progressTest::tempBytes.clear();
     return HalFile(true);
   }
-  bool remove(const char*) {
+  bool remove(const char* path) {
     if (progressTest::failRemove) return false;
+    if (std::strstr(path, "/progress.legacy.")) {
+      if (!progressTest::backupExists) return false;
+      progressTest::backupExists = false;
+      progressTest::backupBytes.clear();
+      return true;
+    }
     if (!progressTest::exists) return false;
     progressTest::exists = false;
     progressTest::bytes.clear();

@@ -60,13 +60,19 @@ def main() -> None:
         raise RuntimeError(f"expected one EPUB cache directory, got {cache_dirs}")
     progress = cache_dirs[0] / "progress.bin"
     for size in (4, 6, 10):
+        backups_before = set(cache_dirs[0].glob("progress.legacy.*"))
         progress.write_bytes(bytes(size))
         check(f"spine-zero-{size}-bytes", [r"Loaded cache: 0, 0", r"SCREEN:.*PREFACE.*TOKEN"])
+        backups_after = set(cache_dirs[0].glob("progress.legacy.*"))
+        if backups_after == backups_before and not any(p.read_bytes() == bytes(size) for p in backups_after):
+            raise RuntimeError("legacy text progress was not backed up during the format upgrade")
     progress.write_bytes(b"\1\0\0\0")
     check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
     progress.write_bytes(b"\0\0\0")
-    check("invalid-progress", [r"Opened for first time, navigating to text reference at index 1",
-                               r"SCREEN:.*BODY.*TOKEN"])
+    error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]
+    run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
+    if progress.read_bytes() != b"\0\0\0":
+        raise RuntimeError("invalid progress was overwritten")
 
 
 if __name__ == "__main__":

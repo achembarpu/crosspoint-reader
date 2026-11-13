@@ -70,11 +70,26 @@ void KOReaderSyncActivity::saveProgressAndReturn(int spineIndex, int page) {
   // epub is guaranteed non-null here: ensureEpubLoaded() was called in performSync() before
   // SHOWING_RESULT state is entered, and this method is only called from that state.
   assert(epub);
+  if (remotePosition.isImageAnchor) {
+    {
+      RenderLock lock(*this);
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_SYNC_IMAGE_POSITION_UNAVAILABLE);
+    }
+    requestUpdate(true);
+    return;
+  }
   std::optional<uint32_t> offset;
   if (remotePosition.hasVisibleTextOffset && remotePosition.spineIndex == spineIndex) {
     offset = remotePosition.visibleTextOffset;
   }
-  if (!EpubReaderUtils::saveProgress(*epub, spineIndex, page, 0, offset)) {
+  uint8_t previous[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE];
+  size_t previousSize = 0;
+  const auto previousResult = ProgressFile::read(epub->getCachePath(), previous, previousSize);
+  const bool preserved = previousResult == ProgressFile::ReadResult::Missing ||
+                         (previousResult == ProgressFile::ReadResult::Loaded &&
+                          ProgressFile::preserve(epub->getCachePath(), previous, previousSize));
+  if (!preserved || !EpubReaderUtils::saveProgress(*epub, spineIndex, page, 0, offset)) {
     {
       RenderLock lock(*this);
       state = SYNC_FAILED;
@@ -234,7 +249,9 @@ void KOReaderSyncActivity::performSync() {
         // tell fromRichPosition to skip re-resolving it and use its page hints directly.
         const bool sameXPath = progress.position->xpath == progress.progress;
         if (const auto richMapped = ProgressMapper::fromRichPosition(epub, *progress.position, renderer, sameXPath)) {
+          const bool imageAnchor = mapped.isImageAnchor;
           mapped = *richMapped;
+          mapped.isImageAnchor = mapped.isImageAnchor || imageAnchor;
         }
       }
       return mapped;

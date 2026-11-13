@@ -18,7 +18,7 @@ dispatch = method(dav, "bool WebDAVHandler::handle(WebServer& server, HTTPMethod
 raw = method(dav, "void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw)")
 put = method(dav, "void WebDAVHandler::handlePut(WebServer& s)")
 event_path = method(events, "bool safeEventDownloadPath(const std::string& path, const std::string& pluginDir)")
-event_download = method(events, "int downloadEventAsset(const std::string& dest, const std::string& url, const std::string& method,\n                       const std::string& body, const pluginhttp::Headers& headers, const bool requireAbsent)")
+event_download = method(events, "int downloadEventAsset(const std::string& dest, const std::string& url, const std::string& method,\n                       const std::string& body, const pluginhttp::Headers& headers, const bool requireAbsent,\n                       const std::function<bool()>& shouldAbort)")
 wsabort = method(web, "void CrossPointWebServer::abortWsUpload(const char* tag)")
 wsevent = method(web, "void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length)")
 block = web.split("// Diagnostic counters for upload performance analysis", 1)[1].split(
@@ -343,7 +343,7 @@ int main() {
     if (mode == 1) pluginhttp::fakeStatus = 401;
     if (mode == 2) pluginhttp::truncated = true;
     if (mode == 3) pluginhttp::failWrite = true;
-    const int result = downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, false);
+    const int result = downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, false, {});
     assert(result == (mode == 0 ? 200 : mode == 1 ? 401 : -1));
     assert(fake::files.at("/sleep.bmp")->bytes == (mode == 0 ? "new asset" : "old asset"));
     assert(fake::files.at("/sleep.bmp.part")->bytes == "user part");
@@ -351,7 +351,7 @@ int main() {
     assert(!transferadmission::isBusy()); checkOld();
   }
   reset(); fake::add("/sleep.bmp", "user image");
-  assert(downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, true) == -1);
+  assert(downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, true, {}) == -1);
   assert(fake::files.at("/sleep.bmp")->bytes == "user image");
   failedNewPublicationDoesNotBlockFurtherTransfers();
   davFailedClose(); multipartWrongLength(); abortCloseFailure(); abortEraseFailure();
