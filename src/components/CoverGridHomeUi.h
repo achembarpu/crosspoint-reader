@@ -31,6 +31,8 @@ class CoverGridHomeUi final : public UiAppHost {
   // image aliases badly.
   int thumbHeightFor() const;
   bool takeThumbHeightChanged();
+  void beginGrayscalePass() { coverCache.beginGrayscalePass(); }
+  bool grayscalePassFailed() const { return coverCache.grayscalePassFailed(); }
 
  private:
   static void screenFn(UiScreen& screen, void* user);

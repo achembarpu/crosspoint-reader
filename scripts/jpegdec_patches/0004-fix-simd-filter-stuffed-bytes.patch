@@ -1,0 +1,34 @@
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -1469,13 +1469,14 @@
+ 		else
+ 		{
+                         int i = 16; // do these 16 bytes the slow way
+-                        while (i) {
++                        while (i > 0) {
+                                 c = *d++ = *s++;
+                                 if (c == 0xff) { // marker or stuffed zeros?
+                                         if (s[0] != 0) { // it's a marker, skip both
+                                                 d--;
+                                         }
+                                 s++; // for stuffed 0's, store the FF, skip the 00
++                                i--; // count the second source byte
+                                 } // found FF
+                                 i--;
+                         } // while processing the 16 "slow" bytes
+@@ -1502,13 +1503,14 @@
+ 			else
+ 			{
+ 			int i = 16; // do these 16 bytes the slow way
+-			while (i) {
++			while (i > 0) {
+ 				c = *d++ = *s++;
+ 				if (c == 0xff) { // marker or stuffed zeros?
+ 					if (s[0] != 0) { // it's a marker, skip both
+ 						d--;
+ 					}
+ 				s++; // for stuffed 0's, store the FF, skip the 00
++				i--; // count the second source byte
+ 				} // found FF
+ 				i--;
+ 			} // while processing the 16 "slow" bytes

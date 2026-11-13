@@ -229,6 +229,11 @@ bool GifToBmpConverter::gifFileToBmpStream(HalFile& gifFile, Print& bmpOut, bool
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetWidth, targetHeight, false, crop, originalThresholds);
 }
 
+bool GifToBmpConverter::gifFileToBmpStreamWithSize(HalFile& gifFile, Print& bmpOut, int targetMaxWidth,
+                                                   int targetMaxHeight, bool originalThresholds) {
+  return gifFileToBmpStreamInternal(gifFile, bmpOut, targetMaxWidth, targetMaxHeight, false, false, originalThresholds);
+}
+
 bool GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(HalFile& gifFile, Print& bmpOut, int targetMaxWidth,
                                                        int targetMaxHeight) {
   return gifFileToBmpStreamInternal(gifFile, bmpOut, targetMaxWidth, targetMaxHeight, true, false);
