@@ -63,6 +63,22 @@ std::vector<uint8_t> splitBmp(int width, int height, bool topDown, bool oneBit, 
   return b;
 }
 
+std::vector<uint8_t> paletteBmp(uint8_t bits, const std::vector<uint8_t>& luminances, uint8_t pixels) {
+  const uint32_t offset = 54 + luminances.size() * 4;
+  std::vector<uint8_t> b = {'B', 'M'};
+  put32(b, offset + 4);
+  put32(b, 0);
+  put32(b, offset);
+  put32(b, 40);
+  put32(b, 4);
+  put32(b, 1);
+  b.insert(b.end(), {1, 0, bits, 0});
+  for (int i = 0; i < 6; ++i) put32(b, i == 4 ? luminances.size() : 0);
+  for (const auto lum : luminances) b.insert(b.end(), {lum, lum, lum, 0});
+  b.insert(b.end(), {pixels, 0, 0, 0});
+  return b;
+}
+
 class BmpToBmpTest : public ::testing::Test {
  protected:
   ScopedTempDir tempDir;
@@ -249,6 +265,74 @@ TEST_F(BmpToBmpTest, ScaledNativeFourBitStillScalesToTargetSize) {
   EXPECT_EQ(le32(out.bytes, 22), 64u);
   EXPECT_EQ(level(out, 2, 32), 0);
   EXPECT_EQ(level(out, 37, 32), 3);
+}
+
+
+TEST_F(BmpToBmpTest, OneBitGrayPaletteConvertsToGrayscale) {
+  const Output out = convert(paletteBmp(1, {60, 255}, 0x30), false);
+  ASSERT_EQ(out.bytes[28], 2);
+  const auto width = le32(out.bytes, 18);
+  const auto height = le32(out.bytes, 22);
+  bool foundGray = false;
+  bool foundWhite = false;
+  for (uint32_t y = 0; y < height; ++y) {
+    for (uint32_t x = 0; x < width; ++x) {
+      const int pixel = level(out, x, y);
+      foundGray |= pixel == 1 || pixel == 2;
+      foundWhite |= pixel == 3;
+    }
+  }
+  EXPECT_TRUE(foundGray);
+  EXPECT_TRUE(foundWhite);
+}
+
+TEST_F(BmpToBmpTest, LowBitPalettesAreClassifiedByLuminance) {
+  for (const uint8_t bits : {1, 2}) {
+    // The first entry is too far from a native level, so it must use the
+    // requested ditherer rather than the direct lum >> 6 mapping.
+    const auto bmp = bits == 1 ? paletteBmp(bits, {60, 255}, 0) : paletteBmp(bits, {60, 85, 170, 255}, 0);
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+    out.close();
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    Bitmap bitmap(file, true, true);
+    ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
+    EXPECT_TRUE(bitmap.hasGreyscale());
+    uint8_t packed = 0;
+    uint8_t row[4] = {};
+    ASSERT_EQ(bitmap.readNextRow(&packed, row), BmpReaderError::Ok);
+    EXPECT_EQ(packed >> 6, 1);
+    file.close();
+  }
+}
+
+TEST_F(BmpToBmpTest, OneBitBlackAndWhitePaletteDoesNotRequireGrayscale) {
+  const auto bmp = paletteBmp(1, {255, 0}, 0x50);
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  Bitmap bitmap(file, true, true);
+  ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
+  EXPECT_FALSE(bitmap.hasGreyscale());
+  uint8_t packed = 0;
+  uint8_t row[4] = {};
+  ASSERT_EQ(bitmap.readNextRow(&packed, row), BmpReaderError::Ok);
+  EXPECT_EQ(packed, 0xcc);
+}
+
+TEST_F(BmpToBmpTest, NativePaletteEntriesKeepTheirMappedLevels) {
+  const auto bmp = paletteBmp(2, {255, 170, 85, 0}, 0x1b);
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(bmp.data()), bmp.size());
+  out.close();
+  ASSERT_TRUE(file.open(path.c_str(), "rb"));
+  Bitmap bitmap(file, true, true);
+  ASSERT_EQ(bitmap.parseHeaders(), BmpReaderError::Ok);
+  uint8_t packed = 0;
+  uint8_t row[4] = {};
+  ASSERT_EQ(bitmap.readNextRow(&packed, row), BmpReaderError::Ok);
+  EXPECT_EQ(packed, 0xe4);
 }
 
 TEST_F(BmpToBmpTest, MinimumSignedHeightIsRejectedBeforeNegation) {

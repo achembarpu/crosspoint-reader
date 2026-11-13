@@ -1,3 +1,4 @@
+#include <AreaResampler.h>
 #include <GfxRenderer.h>
 #include <GifToFramebufferConverter.h>
 #include <gtest/gtest.h>
@@ -104,5 +105,53 @@ TEST_F(GifFramebufferTest, DrawsPartialFrameAtTopWithNonwhiteTransparentColor) {
   transparentIndex = 0;
   writeFixture();
   check(12, 4, true);
+}
+
+TEST_F(GifFramebufferTest, DownsamplesCanvasAndWritesFilteredCache) {
+  GfxRenderer renderer;
+  GifToFramebufferConverter decoder;
+  RenderConfig config{};
+  config.x = 2;
+  config.y = 3;
+  config.maxWidth = 3;
+  config.maxHeight = 2;
+  config.useExactDimensions = true;
+  config.useDithering = false;
+  config.cachePath = cachePath.string();
+  ASSERT_TRUE(decoder.decodeToFramebuffer(imagePath.string(), renderer, config));
+  std::ifstream file(cachePath, std::ios::binary);
+  const std::vector<uint8_t> cache{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  ASSERT_EQ(cache.size(), 6u);
+  for (int y = 0; y < 2; ++y) {
+    for (int x = 0; x < 3; ++x) {
+      int sum = 0;
+      for (int sy = y * 4; sy < (y + 1) * 4; ++sy) {
+        for (int sx = x * 4; sx < (x + 1) * 4; ++sx) sum += expectedLevel(sx, sy) * 85;
+      }
+      const int expected = ((sum + 8) / 16 + 42) / 85;
+      EXPECT_EQ((cache[4 + y] >> (6 - x * 2)) & 3, expected) << x << "," << y;
+      const auto index = (config.y + y) * GfxRenderer::width / 8 + (config.x + x) / 8;
+      const auto bit = uint8_t{0x80} >> ((config.x + x) % 8);
+      EXPECT_EQ((renderer.framebuffer[index] & bit) == 0, expected < 2) << x << "," << y;
+    }
+  }
+}
+
+TEST(AreaResamplerTest, FiltersFractionalCoverageAndCrop) {
+  AreaResampler filter;
+  ASSERT_TRUE(filter.begin(3, 3, 2, 2));
+  std::vector<uint8_t> output;
+  const auto emit = [](void* context, int, const uint32_t* sums, int divisor) {
+    auto& pixels = *static_cast<std::vector<uint8_t>*>(context);
+    for (int x = 0; x < 2; ++x) pixels.push_back(static_cast<uint8_t>((sums[x] + divisor / 2) / divisor));
+  };
+  uint8_t first[] = {99, 0, 0, 255, 99};
+  uint8_t second[] = {99, 0, 0, 255, 99};
+  uint8_t third[] = {99, 255, 255, 0, 99};
+  ASSERT_TRUE(filter.addRow(first, 1, 0, emit, &output));
+  ASSERT_TRUE(filter.addRow(second, 1, 1, emit, &output));
+  ASSERT_TRUE(filter.addRow(third, 1, 2, emit, &output));
+  EXPECT_EQ(output, (std::vector<uint8_t>{0, 170, 170, 113}));
+  EXPECT_TRUE(filter.complete());
 }
 }  // namespace

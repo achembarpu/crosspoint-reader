@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -42,6 +43,7 @@ class HomeActivity final : public Activity {
   int coverRectW = 0;
   int coverRectH = 0;
   std::vector<RecentBook> recentBooks;
+  std::array<std::string, CoverGridHomeUi::MAX_BOOKS> grayCoverPaths;
   const HomeMenuItem initialMenuItem;
   const bool cleanInitialRefresh;
 
@@ -90,6 +92,8 @@ class HomeActivity final : public Activity {
   void fillCoverGridFromLibrary();
   void resolveGridCoverPaths();
   void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect);
+  bool grayscaleCoverGridEnabled() const;
+  void prepareGrayGridCovers(int height, bool& showingLoading, Rect& popupRect);
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

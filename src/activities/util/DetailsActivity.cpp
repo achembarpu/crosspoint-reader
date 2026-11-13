@@ -225,7 +225,10 @@ void DetailsActivity::render(RenderLock&&) {
   if (coverRect.width > 0 && coverRect.height > 0) {
     if (ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(spec.coverPath)) {
       RenderConfig cfg{coverRect.x, coverRect.y, coverRect.width, coverRect.height};
+      const bool previousDither = renderer.imagesDitheredInBw();
+      renderer.setDitherImagesInBw(true);
       decoder->decodeToFramebuffer(spec.coverPath, renderer, cfg);
+      renderer.setDitherImagesInBw(previousDither);
     }
   }
 
