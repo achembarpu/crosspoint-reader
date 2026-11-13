@@ -6,6 +6,7 @@ import os
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -127,6 +128,15 @@ def main() -> None:
         raise RuntimeError("successful cache clear did not preserve progress and remove the generated section")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"],
                        [r"SCREEN:.*2/5"], [])
+
+    # A page-only KOReader sync can target a chapter without an existing cache.
+    # Rebuilding must honor the page number rather than misread offset zero.
+    page_only = "page-only"
+    smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*1/5", "400:QUIT"], [], [])
+    page_cache, = (root / page_only / "sd/.crosspoint").glob("epub_*")
+    (page_cache / "progress.bin").write_bytes(bytes([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]))
+    shutil.rmtree(page_cache / "sections")
+    smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"], [], [])
 
     # The list menu can return from chapter selection with no live section.
     sd = root / name / "sd"

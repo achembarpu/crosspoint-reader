@@ -1556,6 +1556,22 @@ void ChapterHtmlSlimParser::finishTableRow() {
 void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
   if (self->stopRequested) return;
+  // Count even hidden and unsupported images. Entity expansion can report
+  // the same source byte for several image callbacks.
+  std::optional<ImageSourcePosition> imageSource;
+  const bool isImageTag = name[0] == 'i' && matches(name, IMAGE_TAGS, std::size(IMAGE_TAGS));
+  if (self->xmlParser_ && isImageTag) {
+    const XML_Index index = XML_GetCurrentByteIndex(self->xmlParser_);
+    if (index != self->lastImageSourceIndex_) {
+      self->lastImageSourceIndex_ = index;
+      self->imageSourceOccurrence_ = 0;
+    }
+    if (index >= 0 && static_cast<uint64_t>(index) <= UINT32_MAX && self->imageSourceOccurrence_ <= UINT32_MAX) {
+      imageSource =
+          ImageSourcePosition{static_cast<uint32_t>(index), static_cast<uint32_t>(self->imageSourceOccurrence_)};
+    }
+    if (self->imageSourceOccurrence_ != UINT64_MAX) ++self->imageSourceOccurrence_;
+  }
   if (strcasecmp(name, "body") == 0) {
     // Case-insensitive to match ParagraphStreamer's tag matching (ProgressMapper). A case
     // mismatch here would leave visibleTextOffset at 0 for the whole section, so every page
@@ -1847,13 +1863,13 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   }
 
   if (self->tableDepth >= 1 && self->insideTableCell &&
-      (isHeaderOrBlock(name) || strcmp(name, "hr") == 0 || matches(name, IMAGE_TAGS, std::size(IMAGE_TAGS)))) {
+      (isHeaderOrBlock(name) || strcmp(name, "hr") == 0 || isImageTag)) {
     // ponytail: rich cells use full-width flow; keep a grid only for plain inline content.
     if (self->partWordBufferIndex > 0) self->flushPartWordBuffer();
     self->fallbackTableRowToStacked();
   }
 
-  if (matches(name, IMAGE_TAGS, std::size(IMAGE_TAGS))) {
+  if (isImageTag) {
     std::string src;
     std::string alt;
     if (atts != nullptr) {
@@ -1893,7 +1909,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
             if (extPos != std::string::npos) {
               ext = resolvedPath.substr(extPos);
             }
-            std::string cachedImagePath = self->imageBasePath + std::to_string(self->imageCounter++) + ext;
+            const int imageOrdinal = self->imageCounter++;
+            std::string cachedImagePath =
+                self->imageBasePath +
+                (imageSource ? "x" + std::to_string(imageSource->offset) + "_" + std::to_string(imageSource->occurrence)
+                             : std::to_string(imageOrdinal)) +
+                ext;
 
             {
               // Probe the dimensions from the entry's first bytes (early-aborted
@@ -3114,6 +3135,8 @@ bool ChapterHtmlSlimParser::detectBodyFont() {
 
 bool ChapterHtmlSlimParser::beginParse() {
   stopRequested = false;
+  lastImageSourceIndex_ = -1;
+  imageSourceOccurrence_ = 0;
   htmlEnded_ = false;
   bodyFontFamily = 0;
   bodyFontDetected = false;

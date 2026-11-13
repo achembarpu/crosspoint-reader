@@ -52,6 +52,11 @@ description = "Check EPUB first-open and saved progress in the Picco simulator"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_spine_resume.py"
 
+[tasks.test-image-reflow]
+description = "Check image positions across EPUB repagination and recovery"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_image_reflow.py"
+
 [tasks.test-cache-read-failure]
 description = "Check cache and progress open failures preserve reading state"
 depends = ["build-sim"]

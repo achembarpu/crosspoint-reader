@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "ProgressComparison.h"
+#include "ImageXPath.h"
 
 namespace {
 CrossPointPosition mappedPage(const int spine, const int page) {
@@ -42,6 +43,20 @@ TEST(ProgressComparison, Issue2982LocalLaterPageWinsDespiteLowerPercentage) {
 TEST(ProgressComparison, MatchingMappedPageIsSynchronizedBeforeOffsetComparison) {
   EXPECT_EQ(compareProgress(resolvedOffset(2, 7, 900), 0.4f, resolvedOffset(2, 7, 1200), 0.5f),
             ProgressComparison::Synchronized);
+}
+
+TEST(ProgressComparison, ImagePositionsAreNotComparedAsTextOffsets) {
+  auto image = resolvedOffset(2, 8, 900);
+  image.isImageAnchor = true;
+  EXPECT_EQ(compareProgress(resolvedOffset(2, 7, 900), 0.4f, image, 0.4f), ProgressComparison::Unknown);
+  EXPECT_EQ(compareProgress(image, 0.4f, image, 0.4f), ProgressComparison::Unknown);
+}
+
+TEST(ProgressComparison, RecognizesImageXPathWithOrWithoutOffset) {
+  EXPECT_TRUE(image_xpath::isImage("/body/DocFragment[1]/body/div[1]/img[2]"));
+  EXPECT_TRUE(image_xpath::isImage("/body/DocFragment[1]/body/div[1]/image[2].0"));
+  EXPECT_TRUE(image_xpath::isImage("/body/DocFragment[1]/body/IMG[2]/text()[1].0"));
+  EXPECT_FALSE(image_xpath::isImage("/body/DocFragment[1]/body/div[1]/p[2]/text()[1].0"));
 }
 
 TEST(ProgressComparison, VisibleOffsetsOrderDifferentMappedPages) {

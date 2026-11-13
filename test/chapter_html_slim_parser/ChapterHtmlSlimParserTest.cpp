@@ -193,6 +193,63 @@ TEST_F(ChapterHtmlSlimParserTest, StreamsGifDimensionsWithoutExtractingPayload) 
   EXPECT_FALSE(std::filesystem::exists(imagePath));
 }
 
+TEST(ImageSourcePosition, ReadsTaggedNamesAndFindsImagesAfterText) {
+  const auto image = [](const char* path) {
+    return std::make_unique<PageImage>(std::make_unique<ImageBlock>(path, "book.gif", 1, 1), 0, 0);
+  };
+  ImageBlock maximum("/cache/img_7_x4294967295_4294967295.gif", "book.gif", 1, 1);
+  ASSERT_TRUE(maximum.getSourcePosition());
+  EXPECT_EQ(maximum.getSourcePosition()->offset, UINT32_MAX);
+  EXPECT_EQ(maximum.getSourcePosition()->occurrence, UINT32_MAX);
+  for (const char* name : {"/cache/img_7_12.gif", "/cache/img_7_x4294967296_0.gif", "/cache/img_7_x0_4294967296.gif",
+                           "/cache/img_7_x1_.gif", "/cache/img_7_x1_2"}) {
+    EXPECT_FALSE(ImageBlock(name, "book.gif", 1, 1).getSourcePosition()) << name;
+  }
+  Page page;
+  page.elements.push_back(image("/cache/img_7_x123_0.gif"));
+  ASSERT_TRUE(page.leadingImageSourcePosition());
+  EXPECT_TRUE(page.containsImageSourcePosition({123, 0}));
+  EXPECT_FALSE(page.containsImageSourcePosition({123, 1}));
+  page.elements.insert(page.elements.begin(), std::make_unique<PageHorizontalRule>(10, 1, 0, 0));
+  EXPECT_TRUE(page.leadingImageSourcePosition());
+  page.elements.insert(page.elements.begin(), std::make_unique<PageLine>(nullptr, 0, 0));
+  EXPECT_FALSE(page.leadingImageSourcePosition());
+  EXPECT_TRUE(page.containsImageSourcePosition({123, 0}));
+}
+
+TEST_F(ChapterHtmlSlimParserTest, DistinguishesEntityExpandedImagesAtTheSameSourceOffset) {
+  const std::string html =
+      "<!DOCTYPE html [<!ENTITY pics '<img src=\"hidden.gif\" hidden=\"hidden\"/>"
+      "<img src=\"unsupported.jpg\"/><img src=\"one.gif\"/><img src=\"two.gif\"/>'>]>"
+      "<html><body>&pics;</body></html>";
+  filepath = (std::filesystem::temp_directory_path() / "crosspoint-image-source-entity.xhtml").string();
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(filepath.c_str(), "wb"));
+    ASSERT_EQ(file.write(html.data(), html.size()), html.size());
+  }
+  parser.epub = std::make_shared<Epub>();
+  parser.epub->imageBytes = {'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0};
+  parser.imageBasePath = "/cache/img_0_";
+  Epub::enableGifProbeForTest = true;
+  std::vector<ImageSourcePosition> positions;
+  parser.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+    for (const auto& element : page->elements) {
+      if (element->getTag() != TAG_PageImage) continue;
+      const auto position = static_cast<const PageImage&>(*element).getImageBlock().getSourcePosition();
+      ASSERT_TRUE(position);
+      positions.push_back(*position);
+    }
+  };
+  ASSERT_TRUE(parser.parseAndBuildPages());
+  std::filesystem::remove(filepath);
+  ASSERT_EQ(positions.size(), 2u);
+  EXPECT_EQ(positions[0].offset, html.find("&pics;"));
+  EXPECT_EQ(positions[0].offset, positions[1].offset);
+  EXPECT_EQ(positions[0].occurrence, 2u);
+  EXPECT_EQ(positions[1].occurrence, 3u);
+}
+
 TEST_F(ChapterHtmlSlimParserTest, AbandonedLayoutStopsExtractingLines) {
   ParsedText text;
   for (int i = 0; i < 100; ++i) text.addWord("word", EpdFontFamily::REGULAR);
