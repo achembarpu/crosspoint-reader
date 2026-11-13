@@ -276,7 +276,7 @@ TEST_F(ChapterHtmlSlimParserTest, LineBreakGapMeasurementsAreBounded) {
   auto breaks = text.computeLineBreaks(renderer, 0, 480, widths, text.wordContinues, text.wordNoSpaceBefore);
   const std::vector<size_t> expected = {13, 26, 39, 52, 65, 78, 91, 104, 117, 130, 143, 156, 169, 180};
   EXPECT_EQ(breaks, expected);
-  EXPECT_LE(renderer.spaceAdvanceCalls, 1718u);
+  EXPECT_LE(renderer.spaceAdvanceCalls, 1500u);
 }
 
 TEST_F(ChapterHtmlSlimParserTest, LineBreakGapCachePreservesMixedBoundaries) {
@@ -296,6 +296,21 @@ TEST_F(ChapterHtmlSlimParserTest, LineBreakGapCachePreservesMixedBoundaries) {
   const std::vector<size_t> expected = {4,  9,  13, 19, 22, 27, 32, 36, 40,  43,  50,  53,  61,
                                         64, 70, 73, 81, 84, 89, 94, 98, 102, 105, 113, 117, 124};
   EXPECT_EQ(breaks, expected);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, LargeLineGapsKeepFullPrecision) {
+  renderer.spaceAdvanceOverride = 40000;
+  ParsedText text;
+  for (int i = 0; i < 24; ++i) text.addWord("word", EpdFontFamily::REGULAR);
+  auto widths = text.calculateWordWidths(renderer, 0);
+  renderer.spaceAdvanceCalls = 0;
+  const auto actual = text.computeLineBreaks(renderer, 0, 100000, widths, text.wordContinues, text.wordNoSpaceBefore);
+  const auto calls = renderer.spaceAdvanceCalls;
+  renderer.sdFont = true;
+  renderer.spaceAdvanceCalls = 0;
+  const auto uncached = text.computeLineBreaks(renderer, 0, 100000, widths, text.wordContinues, text.wordNoSpaceBefore);
+  EXPECT_EQ(actual, uncached);
+  EXPECT_EQ(calls, renderer.spaceAdvanceCalls);
 }
 
 TEST_F(ChapterHtmlSlimParserTest, DynamicFontsKeepRetryingGapMeasurements) {
