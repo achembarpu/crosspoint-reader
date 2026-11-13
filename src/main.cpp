@@ -66,6 +66,7 @@
 #include "sync/SyncEngine.h"
 #include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
+#include "util/PiccoDiagnostics.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -818,6 +819,9 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  picco_diagnostics::syncEnabled();
+#endif
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
@@ -1094,7 +1098,11 @@ void loop() {
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
-  if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
+  if (
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+      SETTINGS.diagnosticsEnabled &&
+#endif
+      (Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
     const auto heap = HalMemory::getInternalHeap();
     LOG_INF("MEM", "Free: %zu bytes, Total: %zu bytes, Min Free: %zu bytes, MaxAlloc: %zu bytes", heap.freeBytes,
             heap.totalBytes, heap.minFreeBytes, heap.largestBlockBytes);
@@ -1106,6 +1114,7 @@ void loop() {
     lastMemPrint = millis();
   }
 
+#if !FREEINK_DEVICE_PICCO || defined(SIMULATOR)
   // Handle incoming serial commands,
   // nb: we use logSerial from logging to avoid deprecation warnings
   if (logSerial.available() > 0) {
@@ -1200,6 +1209,7 @@ void loop() {
       }
     }
   }
+#endif
 
   // Debug hook: poll WiFi connection state and start the web server once
   // joined, then pump handleClient() every loop tick.
@@ -1358,6 +1368,12 @@ void loop() {
     activityManager.requestUpdate();
   }
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (picco_diagnostics::poll(activityManager, renderer, display, maxLoopDuration)) {
+    lastActivityTime = millis();
+    powerManager.setPowerSaving(false);
+  }
+#endif
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;

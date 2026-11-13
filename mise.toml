@@ -77,6 +77,10 @@ run = [
   "python3 freeink-sdk/libs/display/FreeInkDisplay/test/host/run_picco.py",
 ]
 
+[tasks.test-picco-diagnostics]
+description = "Test Picco diagnostic transport, control, and host analysis"
+run = "python3 -m unittest discover -s test/picco_diagnostics -v"
+
 [tasks.test-host]
 description = "Build and run the upstream host tests"
 run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
