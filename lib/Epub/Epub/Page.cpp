@@ -65,8 +65,16 @@ void drawBorderEdge(const GfxRenderer& renderer, const int x, const int y, const
 
 }  // namespace
 
+// Cached ruby-free lines can share one allocation for the element and block.
+class InlineCachedPageLine final : public PageLine {
+ public:
+  TextBlock content;
+  InlineCachedPageLine(int16_t x, int16_t y) : PageLine(nullptr, x, y) {}
+  const TextBlock* getBlock() const override { return &content; }
+};
+
 void PageLine::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
-  block->render(renderer, fontId, xPos + xOffset, yPos + yOffset);
+  getBlock()->render(renderer, fontId, xPos + xOffset, yPos + yOffset);
 }
 
 bool PageLine::serialize(HalFile& file) {
@@ -74,18 +82,42 @@ bool PageLine::serialize(HalFile& file) {
   serialization::writePod(file, yPos);
 
   // serialize TextBlock pointed to by PageLine
-  return block->serialize(file);
+  return getBlock()->serialize(file);
 }
 
-std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file) {
+std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file, bool* pageHasRuby) {
   int16_t positions[2];
   if (file.read(positions, sizeof(positions)) != sizeof(positions)) return nullptr;
+
+  auto inlineLine =
+      (!pageHasRuby || !*pageHasRuby) ? makeUniqueNoThrow<InlineCachedPageLine>(positions[0], positions[1]) : nullptr;
+  if (inlineLine) {
+    size_t consumed = 0;
+    const auto result = TextBlock::deserializeInto(file, inlineLine->content, consumed, false);
+    switch (result) {
+      case TextBlock::DecodeResult::Success:
+        return inlineLine;
+      case TextBlock::DecodeResult::Invalid:
+        return nullptr;
+      case TextBlock::DecodeResult::NeedsSeparate:
+        if (pageHasRuby) *pageHasRuby = true;
+        break;
+      case TextBlock::DecodeResult::NoMemory:
+        break;
+    }
+    // The larger combined allocation can leave too little room for the arena.
+    // Ruby also uses the old order, before its unchecked vector allocation.
+    inlineLine.reset();
+    const size_t end = file.position();
+    if (end < consumed || !file.seek(end - consumed)) return nullptr;
+  }
 
   auto tb = TextBlock::deserialize(file);
   if (!tb) {
     LOG_ERR("PGE", "Deserialization failed: null TextBlock");
     return nullptr;
   }
+  if (pageHasRuby && tb->hasRuby()) *pageHasRuby = true;
 
   auto line = makeUniqueNoThrow<PageLine>(std::move(tb), positions[0], positions[1]);
   if (!line) {
@@ -368,12 +400,13 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
   static constexpr uint16_t RESERVE_CAP = 256;
   page->elements.reserve(std::min(count, RESERVE_CAP));
 
+  bool pageHasRuby = false;
   for (uint16_t i = 0; i < count; i++) {
     uint8_t tag = 0;
     if (!serialization::tryReadPod(file, tag)) return nullptr;
 
     if (tag == TAG_PageLine) {
-      auto pl = PageLine::deserialize(file);
+      auto pl = PageLine::deserialize(file, &pageHasRuby);
       if (!pl) {
         return nullptr;
       }
