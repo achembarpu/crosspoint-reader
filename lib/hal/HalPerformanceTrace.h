@@ -7,7 +7,7 @@
 #include <cstdint>
 
 namespace HalPerformanceTrace {
-enum class Io : uint8_t { Read, Seek, Write, Display };
+enum class Io : uint8_t { Read, Seek, Write, Display, PageLoad, PageDraw, FontPrewarm };
 
 struct Sample {
   uint64_t inputTimeUs = 0;
@@ -19,6 +19,9 @@ struct Sample {
   uint32_t seekUs = 0, seeks = 0;
   uint32_t writeUs = 0, writeBytes = 0, writes = 0;
   uint32_t displayUs = 0, displayCalls = 0;
+  uint32_t pageLoadUs = 0, pageLoads = 0;
+  uint32_t pageDrawUs = 0, pageDraws = 0;
+  uint32_t fontPrewarmUs = 0, fontPrewarms = 0;
   uint32_t replacedInputs = 0;
   bool forward = false;
   bool rendered = false;
@@ -38,6 +41,16 @@ uint64_t ioStartActive();
 }  // namespace detail
 inline uint64_t ioStart() { return detail::measuringIo.load(std::memory_order_relaxed) ? detail::ioStartActive() : 0; }
 void ioEnd(Io operation, uint64_t started, int64_t bytes = 0);
+struct BackgroundStats {
+  uint32_t pageLoadUs = 0, pageLoads = 0;
+  uint32_t pageDrawUs = 0, pageDraws = 0;
+  uint32_t fontPrewarmUs = 0, fontPrewarms = 0;
+};
+BackgroundStats backgroundStats();
+namespace detail {
+uint64_t backgroundStart(Io operation, uint32_t& generation);
+void backgroundEnd(Io operation, uint64_t started, uint32_t generation);
+}  // namespace detail
 
 class IoScope {
  public:
@@ -51,6 +64,25 @@ class IoScope {
  private:
   Io operation;
   uint64_t started;
+};
+
+class StageScope {
+ public:
+  explicit StageScope(Io operation) : operation(operation), started(ioStart()) {
+    if (!started) backgroundStarted = detail::backgroundStart(operation, backgroundGeneration);
+  }
+  ~StageScope() {
+    if (started) ioEnd(operation, started);
+    if (backgroundStarted) detail::backgroundEnd(operation, backgroundStarted, backgroundGeneration);
+  }
+  StageScope(const StageScope&) = delete;
+  StageScope& operator=(const StageScope&) = delete;
+
+ private:
+  Io operation;
+  uint64_t started;
+  uint64_t backgroundStarted = 0;
+  uint32_t backgroundGeneration = 0;
 };
 
 class RenderScope {

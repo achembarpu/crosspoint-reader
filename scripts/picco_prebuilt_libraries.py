@@ -73,7 +73,7 @@ env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check_prebuilt_libraries)
 
 def write_install_manifest(target, source, env):
     check_prebuilt_libraries(target, source, env)
-    allowed_environments = {"picco", "picco-gh_release", "picco-gh_release_rc"}
+    allowed_environments = {"picco", "picco-gh_release", "picco-gh_release_rc", "picco_heap_diag"}
     required_defines = {
         "FREEINK_DEVICE_PICCO": "1",
         "FREEINK_CAP_USB_MSC": "1",
@@ -91,12 +91,20 @@ def write_install_manifest(target, source, env):
         if (isinstance(name, str) and name.startswith("FREEINK_DEVICE_")
                 and name != "FREEINK_DEVICE_PICCO" and str(value) != "0"):
             raise RuntimeError("Picco build enables another device profile")
-        if name in required_defines:
+        if name in required_defines or name in {"PICCO_HEAP_TRACE", "CONFIG_HEAP_TRACING",
+                                                "CONFIG_HEAP_TRACING_STANDALONE", "CONFIG_HEAP_TRACING_STACK_DEPTH"}:
             defines.setdefault(name, set()).add(str(value))
     if env.subst("$PIOENV") not in allowed_environments or any(
         defines.get(name) != {value} for name, value in required_defines.items()
     ):
         raise RuntimeError("Picco build has missing or conflicting device, memory, USB, storage, or XML flags")
+    trace_defines = {"PICCO_HEAP_TRACE": "1", "CONFIG_HEAP_TRACING": "1",
+                     "CONFIG_HEAP_TRACING_STANDALONE": "1", "CONFIG_HEAP_TRACING_STACK_DEPTH": "4"}
+    if env.subst("$PIOENV") == "picco_heap_diag":
+        if any(defines.get(name) != {value} for name, value in trace_defines.items()):
+            raise RuntimeError("Picco diagnostic build has missing or conflicting heap-trace flags")
+    elif any(name in defines for name in trace_defines):
+        raise RuntimeError("Heap tracing is only permitted in the Picco diagnostic profile")
     board = env.BoardConfig()
     if board.get("build.mcu") != "esp32s3" or board.get("build.arduino.memory_type") != "dio_opi":
         raise RuntimeError("Picco build has the wrong MCU or flash/PSRAM memory type")

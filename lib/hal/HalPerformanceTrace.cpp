@@ -14,6 +14,8 @@ std::atomic<bool> measuringIo{false};
 namespace {
 std::atomic<bool> enabled{false};
 std::atomic<uint32_t> generation{0};
+uint32_t backgroundUs[3]{};
+uint32_t backgroundCount[3]{};
 portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<TaskHandle_t> owner{nullptr};
 uint32_t nextSequence = 0;
@@ -30,6 +32,10 @@ uint64_t now() { return static_cast<uint64_t>(esp_timer_get_time()); }
 void clearLocked() {
   detail::measuringIo.store(false, std::memory_order_release);
   generation.fetch_add(1, std::memory_order_relaxed);
+  for (size_t i = 0; i < 3; ++i) {
+    backgroundUs[i] = 0;
+    backgroundCount[i] = 0;
+  }
   pending = armed = false;
   replaced = 0;
   for (auto& sample : history) sample = {};
@@ -151,6 +157,45 @@ bool get(uint32_t sequence, Sample& sample) {
   return sequence && sample.sequence == sequence;
 }
 
+BackgroundStats backgroundStats() {
+  portENTER_CRITICAL(&guard);
+  const BackgroundStats result{backgroundUs[0],    backgroundCount[0], backgroundUs[1],
+                               backgroundCount[1], backgroundUs[2],    backgroundCount[2]};
+  portEXIT_CRITICAL(&guard);
+  return result;
+}
+
+uint64_t detail::backgroundStart(Io operation, uint32_t& scopeGeneration) {
+  if (operation != Io::PageLoad && operation != Io::PageDraw && operation != Io::FontPrewarm) return 0;
+  if (!enabled.load(std::memory_order_relaxed)) return 0;
+  scopeGeneration = generation.load(std::memory_order_relaxed);
+  return now() + 1;
+}
+
+void detail::backgroundEnd(Io operation, uint64_t started, uint32_t scopeGeneration) {
+  size_t index = 0;
+  switch (operation) {
+    case Io::PageLoad:
+      index = 0;
+      break;
+    case Io::PageDraw:
+      index = 1;
+      break;
+    case Io::FontPrewarm:
+      index = 2;
+      break;
+    default:
+      return;
+  }
+  const auto elapsed = static_cast<uint32_t>(now() + 1 - started);
+  portENTER_CRITICAL(&guard);
+  if (enabled.load(std::memory_order_relaxed) && scopeGeneration == generation.load(std::memory_order_relaxed)) {
+    backgroundUs[index] += elapsed;
+    ++backgroundCount[index];
+  }
+  portEXIT_CRITICAL(&guard);
+}
+
 uint64_t detail::ioStartActive() {
   if (xTaskGetCurrentTaskHandle() != owner.load(std::memory_order_relaxed)) return 0;
   return static_cast<uint64_t>(esp_timer_get_time()) + 1;
@@ -177,6 +222,18 @@ void ioEnd(Io operation, uint64_t started, int64_t bytes) {
     case Io::Display:
       current.displayUs += elapsed;
       ++current.displayCalls;
+      break;
+    case Io::PageLoad:
+      current.pageLoadUs += elapsed;
+      ++current.pageLoads;
+      break;
+    case Io::PageDraw:
+      current.pageDrawUs += elapsed;
+      ++current.pageDraws;
+      break;
+    case Io::FontPrewarm:
+      current.fontPrewarmUs += elapsed;
+      ++current.fontPrewarms;
       break;
   }
 }

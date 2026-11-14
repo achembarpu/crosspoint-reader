@@ -14,6 +14,10 @@ run = "python3 tools/picco/setup.py"
 description = "Build the Picco firmware"
 run = "pio run -e picco"
 
+[tasks.build-picco-diagnostics]
+description = "Build opt-in Picco heap and CPU diagnostic firmware"
+run = "pio run -e picco_heap_diag"
+
 [tasks.build-sim]
 description = "Build the Picco desktop simulator"
 run = "pio run -e simulator_picco"

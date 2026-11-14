@@ -1,5 +1,9 @@
 #include "Page.h"
 
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPerformanceTrace.h>
+#endif
+
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -300,6 +304,9 @@ std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile& file) {
 
 // Backgrounds precede every border, including borders inside shaded containers.
 void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::StageScope performanceStage(HalPerformanceTrace::Io::PageDraw);
+#endif
   renderBoxBackgrounds(elements, renderer, xOffset, yOffset);
   renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, isBorderBox);
   renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset,

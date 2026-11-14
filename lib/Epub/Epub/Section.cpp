@@ -1,5 +1,9 @@
 #include "Section.h"
 
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPerformanceTrace.h>
+#endif
+
 #include <BufferedFile.h>
 #include <ComplexShaper.h>
 #include <FontCacheManager.h>
@@ -1022,6 +1026,9 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
 }
 
 std::unique_ptr<Page> Section::loadPage(const int page) {
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::StageScope performanceStage(HalPerformanceTrace::Io::PageLoad);
+#endif
   if (page < 0) {
     return nullptr;
   }
