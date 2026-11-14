@@ -166,8 +166,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   }
   // The reader-menu gesture choice only makes sense where the menu stays
   // reachable without the tap and the bottom edge is free (the capacitive
-  // Home key); everywhere else the bottom-edge up-swipe is Home and the
-  // center tap is the primary path, so the setting stays at its Tap default.
+  // Home key); elsewhere the center tap is the primary path, and Picco also
+  // reserves a bottom-edge up-swipe for the reader menu.
   // Persisted under the legacy "tapForReaderMenu" key: old saves map
   // 0 = Off, 1 = Tap.
   if (BoardConfig::hasHomeKey())
