@@ -39,7 +39,7 @@ enum class SettingAction {
   ControlsSide,
   ControlsTouch,
   Restart,
-  PrepareUsbBackup,
+  Developer,
   About,
 };
 

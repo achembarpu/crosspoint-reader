@@ -1492,6 +1492,10 @@ void CrossPointWebServer::handlePostSettings() {
   std::vector<DictionaryEntry> dictionaries;
   DictionaryRegistry::discover(dictionaries);
   const auto& settings = getSettingsList(&sdFontSystem.registry(), &dictionaries);
+#if FREEINK_DEVICE_PICCO
+  const uint8_t previousDiagnostics = SETTINGS.diagnosticsEnabled;
+  bool diagnosticsApplied = false;
+#endif
 
   // Checked before any setting changes: the copy into a fixed buffer would silently cut a
   // long value, or one with an embedded NUL.
@@ -1516,6 +1520,9 @@ void CrossPointWebServer::handlePostSettings() {
         const int val = doc[s.key].as<int>() ? 1 : 0;
         if (s.valuePtr) {
           SETTINGS.*(s.valuePtr) = val;
+#if FREEINK_DEVICE_PICCO
+          if (s.valuePtr == &CrossPointSettings::diagnosticsEnabled) diagnosticsApplied = true;
+#endif
         }
         applied++;
         break;
@@ -1561,7 +1568,16 @@ void CrossPointWebServer::handlePostSettings() {
     }
   }
 
+#if FREEINK_DEVICE_PICCO
+  const bool saved = SETTINGS.saveToFile();
+  if (!saved && diagnosticsApplied) {
+    SETTINGS.diagnosticsEnabled = previousDiagnostics;
+    server->send(500, "text/plain", "Diagnostics was not saved; other changes may have been applied");
+    return;
+  }
+#else
   SETTINGS.saveToFile();
+#endif
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");
