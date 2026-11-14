@@ -37,6 +37,41 @@ __attribute__((always_inline)) inline bool seekToPage(File& file, uint32_t page,
   return file.seek(pagePos);
 }
 
+// The newly opened file is positioned at the start of its section header.
+struct VisibleTextHeader {
+  uint16_t pageCount;
+  uint32_t tableOffset;
+  bool partial;
+};
+
+template <typename File>
+__attribute__((always_inline)) inline bool readVisibleTextHeader(File& file, uint8_t version, uint8_t partialVersion,
+                                                                 VisibleTextHeader& out) {
+  const size_t fileSize = file.size();
+  uint8_t header[HEADER_SIZE];
+  if (fileSize < HEADER_SIZE || file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+      (header[0] != version && header[0] != partialVersion))
+    return false;
+  std::memcpy(&out.pageCount, header + HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t), sizeof(out.pageCount));
+  std::memcpy(&out.tableOffset, header + HEADER_SIZE - sizeof(uint32_t), sizeof(out.tableOffset));
+  out.partial = header[0] == partialVersion;
+  const uint64_t tableEnd =
+      static_cast<uint64_t>(out.tableOffset) + static_cast<uint64_t>(out.pageCount) * sizeof(uint32_t);
+  return out.tableOffset >= HEADER_SIZE && tableEnd <= fileSize;
+}
+
+template <typename File>
+__attribute__((always_inline)) inline bool readVisibleTextOffset(File& file, uint16_t page, uint8_t version,
+                                                                 uint8_t partialVersion, uint32_t& result) {
+  VisibleTextHeader header;
+  if (!readVisibleTextHeader(file, version, partialVersion, header) || page >= header.pageCount) return false;
+  const uint64_t entry = static_cast<uint64_t>(header.tableOffset) + static_cast<uint64_t>(page) * sizeof(uint32_t);
+  uint32_t value;
+  if (!file.seek(entry) || file.read(&value, sizeof(value)) != static_cast<int>(sizeof(value))) return false;
+  result = value;
+  return true;
+}
+
 enum class LoadResult { Loaded, Rebuild, Unavailable };
 struct Header {
   uint16_t pageCount = 0;
