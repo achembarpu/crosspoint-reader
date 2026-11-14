@@ -53,6 +53,8 @@ struct RenderLock { enum class Mode { Try }; explicit RenderLock(Mode=Mode::Try)
     "activities/ActivityManager.h": """#pragma once
 enum class RemoteButton { None, Confirm, Back, Next, Previous };
 struct ActivityManager { int clicks=0, cancels=0; bool home=true; bool diagnosticsReady() const { return true; }
+  unsigned diagnosticsCompletedRenders() const { return 7; }
+  unsigned diagnosticsRenderStackLowWater() const { return 4096; }
   bool diagnosticsCanRestart() const { return home; }
   bool isForegroundHomeShown() const { return true; } const char* diagnosticsActivityName() const { return "Home"; }
   void diagnosticsCancelTouch() { ++cancels; } bool diagnosticsClick(RemoteButton) { ++clicks; return true; }
@@ -107,6 +109,11 @@ int main() {
   for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
     assert(!picco_diagnostics::poll(activity, renderer, display, 0));
   assert(logSerial.output=="@diag key accepted\n" && !outputLocked && activity.clicks==1);
+  logSerial.output.clear();
+  logSerial.input="D RENDER\n";
+  for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag render 7 1 4096\n");
   logSerial.output.clear();
   logSerial.maxWrite=3;
   logSerial.input="D STATUS\n";
