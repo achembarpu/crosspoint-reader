@@ -514,8 +514,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     std::string{}.swap(tocHref);
 
     const bool isZip = !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
+    ZipFile::SizeIndex sizeIndex;
     ZipFile zip(epubPath);
-    std::optional<std::deque<uint32_t>> spineSizes;
     size_t rawSize = 0;
     if (isZip) {
       // Pre-open zip file to speed up size calculations
@@ -523,45 +523,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
         LOG_ERR("BMC", "Could not open EPUB zip for size calculations");
         return failBuild();
       }
-      // NOTE: We intentionally skip calling loadAllFileStatSlims() here.
-      // For large EPUBs (2000+ chapters), pre-loading all ZIP central directory entries
-      // into memory causes OOM crashes on ESP32-C3's limited ~380KB RAM.
-      // Instead, for large books we use a batch lookup that scans the ZIP central
-      // directory once per chunk and matches against spine targets using hash comparison.
-      // This is O(n*log(m)) instead of O(n*m) while avoiding memory exhaustion.
-      // See: https://github.com/crosspoint-reader/crosspoint-reader/issues/134
-
-      if (spineCount >= LARGE_SPINE_THRESHOLD) {
-        LOG_DBG("BMC", "Using batch size lookup for %d spine items", spineCount);
-
-        std::deque<ZipFile::SizeTarget> targets;
-        spineSizes.emplace(spineCount, 0);
-        int matched = 0;
-
-        if (!spineIn.seek(0)) return failBuild();
-        for (int i = 0; i < spineCount; i++) {
-          SpineEntry entry;
-          if (!readBufferedSpine(spineIn, spineFileSize, entry)) return failBuild();
-          std::string path = FsHelpers::normalisePath(entry.href);
-
-          ZipFile::SizeTarget t;
-          t.hash = ZipFile::fnvHash64(path.c_str(), path.size());
-          t.len = static_cast<uint16_t>(path.size());
-          t.index = static_cast<uint16_t>(i);
-          targets.push_back(t);
-          // Targets take 16 B per spine item, so look sizes up 2,048 items at a time.
-          if (targets.size() < 2048 && i + 1 < spineCount) continue;
-
-          std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
-            return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-          });
-          const int count = zip.fillUncompressedSizes(targets, *spineSizes);
-          if (count < 0) return failBuild();
-          matched += count;
-          targets.clear();
-        }
-        LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
-      }
+      if (spineCount >= 8) zip.enableSizeIndex(sizeIndex, cachePath);
     } else {
       HalFile rawFile;
       if (!Storage.openFileForRead("BMC", epubPath, rawFile)) return failBuild();
@@ -594,13 +556,10 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
 
       size_t itemSize = rawSize;
       if (isZip) {
-        itemSize = spineSizes ? (*spineSizes)[i] : 0;
-        if (itemSize == 0) {
-          const std::string path = FsHelpers::normalisePath(spineEntry.href);
-          if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
-            LOG_ERR("BMC", "Could not get size for spine item: %s", path.c_str());
-            return failBuild();
-          }
+        const std::string path = FsHelpers::normalisePath(spineEntry.href);
+        if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
+          LOG_ERR("BMC", "Could not get size for spine item: %s", path.c_str());
+          return failBuild();
         }
       }
 
@@ -608,7 +567,6 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
       spineEntry.cumulativeSize = cumSize;
       writeSpineEntryTo(bookOut, spineEntry);
     }
-    spineSizes.reset();
     if (isZip && !zip.close()) return failBuild();
   }
 
