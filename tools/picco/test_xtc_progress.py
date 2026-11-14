@@ -13,20 +13,24 @@ import time
 from smoke import ARTIFACTS, PROGRAM, ROOT
 
 
-def make_book(path: Path) -> None:
+def make_book(path: Path, with_chapters: bool = False) -> None:
     # Two complete, uncompressed 16x16 monochrome XTG pages in an XTC file.
     page_count = 2
-    table_offset = 56
+    table_offset = 56 + (96 if with_chapters else 0)
     first_page = table_offset + page_count * 16
     pages = []
     for byte in (0xFF, 0xAA):
         bitmap = bytes([byte]) * 32
         pages.append(struct.pack("<IHHBBIQ", 0x00475458, 16, 16, 0, 0, len(bitmap), 0) + bitmap)
-    header = struct.pack("<IBBHBBBBIQQQQII", 0x00435458, 1, 0, page_count, 0, 0, 0, 0,
-                         0, 0, table_offset, first_page, 0, 0, 0)
+    header = struct.pack("<IBBHBBBBIQQQQII", 0x00435458, 1, 0, page_count, 0, 0, 0, int(with_chapters),
+                         0, 0, table_offset, first_page, 0, 56 if with_chapters else 0, 0)
+    chapter = bytearray(96) if with_chapters else bytearray()
+    if with_chapters:
+        chapter[:5] = b"Start"
+        struct.pack_into("<HH", chapter, 80, 1, page_count)
     table = b"".join(struct.pack("<QIHH", first_page + i * len(page), len(page), 16, 16)
                      for i, page in enumerate(pages))
-    path.write_bytes(header + table + b"".join(pages))
+    path.write_bytes(header + chapter + table + b"".join(pages))
 
 
 def main() -> None:
@@ -55,6 +59,18 @@ def main() -> None:
             raise RuntimeError(f"{label} failed; see {root / (label + '.log')}")
 
     run("first-open", [r"Rendered page 1/2"], r"Rendered page 1/2")
+    run("bottom-swipe-without-chapters", [r"Rendered page 1/2"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300", "1800:QUIT",
+    ])
+    if "Exiting activity: XtcReader" in (root / "bottom-swipe-without-chapters.log").read_text():
+        raise RuntimeError("bottom swipe unexpectedly left the XTC reader")
+    book = sd / "books" / "sample.xtc"
+    make_book(book, with_chapters=True)
+    run("bottom-swipe-chapters", [r"Entering activity: XtcReaderChapterSelection"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:Entering activity: XtcReaderChapterSelection", "500:QUIT",
+    ])
+    make_book(book)
     caches = list((sd / ".crosspoint").glob("xtc_*"))
     if len(caches) != 1:
         raise RuntimeError(f"expected one XTC cache, got {caches}")
@@ -72,7 +88,6 @@ def main() -> None:
 
     # Invalidate page two after page one is displayed, before navigating to it.
     marker = root / "truncate-page.bmp"
-    book = sd / "books" / "sample.xtc"
     truncated: list[bool] = []
 
     def truncate_second_page() -> None:

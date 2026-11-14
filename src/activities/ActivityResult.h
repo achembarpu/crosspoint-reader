@@ -82,13 +82,9 @@ struct FilePathResult {
   std::string path;
 };
 
-struct ControlCenterResult {
-  bool openReaderTextSettings = false;
-};
-
-using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult,
-                                   IntervalResult, PageResult, ClippingResult, ProgressChangeResult, NetworkModeResult,
-                                   FootnoteResult, FilePathResult, ControlCenterResult>;
+using ResultVariant =
+    std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult, IntervalResult,
+                 PageResult, ClippingResult, ProgressChangeResult, NetworkModeResult, FootnoteResult, FilePathResult>;
 
 struct ActivityResult {
   bool isCancelled = false;

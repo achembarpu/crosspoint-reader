@@ -69,6 +69,11 @@ build time. This is separate from the version displayed in CrossPoint. Picco
 builds require Git and a readable commit, and check the descriptor before
 writing their install manifest.
 
+While reading an EPUB on Picco, swipe up from the bottom edge to open the book
+menu, or tap the center of the page when that gesture is enabled. Swipe down
+from the top to open quick settings; its Home icon returns to the home screen.
+Most other screens still use the bottom-edge swipe for Home.
+
 For an explicitly authorized app-only install over native USB Serial/JTAG, use:
 
 ```sh

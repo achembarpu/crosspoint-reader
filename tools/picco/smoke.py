@@ -77,8 +77,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
-        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
         "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading",
         "300:SHOT:{output}/before.bmp", "600:TAP:160,677",
         "1800:SHOT:{output}/after.bmp", "2300:TAP:100,100", "3500:QUIT",
@@ -95,8 +94,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
-        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
         "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:150,390",
         "0:WAIT:SCREEN:.*Font.*Noto Sans.*Selected", "500:QUIT",
     ], [], [])
@@ -104,8 +102,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
-        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
         "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:445,675",
         "0:WAIT:SCREEN:.*Word Spacing.*Character Spacing", "300:TAP:150,390",
         "0:WAIT:SCREEN:.*Word Spacing.*125%", "300:TAP:235,425",
@@ -114,6 +111,27 @@ def main() -> None:
     advanced = json.loads((root / "reader-text-advanced/sd/.crosspoint/settings.json").read_text())
     if advanced.get("wordSpacing") != 125:
         raise RuntimeError("in-book word spacing change was not saved")
+    run_scenario(root, "reader-live-margin", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SHOT:{output}/before.bmp",
+        "700:SWIPE:240,790,240,570,300", "1700:TAP:240,740",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:445,675",
+        "0:WAIT:SCREEN:.*Word Spacing.*Screen Margin", "300:TAP:150,675",
+        "0:WAIT:SCREEN:.*Screen Margin.*40", "400:TAP:240,638",
+        "1800:SHOT:{output}/after.bmp", "2400:QUIT",
+    ], [], ["before.bmp", "after.bmp"])
+    margin_run = root / "reader-live-margin"
+    margin_settings = json.loads((margin_run / "sd/.crosspoint/settings.json").read_text())
+    if margin_settings.get("screenMargin") != 40:
+        raise RuntimeError("in-book margin change was not saved")
+    edge_ink = []
+    for name in ("before", "after"):
+        edge = Image.open(margin_run / f"{name}.png").convert("1").crop((0, 20, 40, 270))
+        edge_ink.append(edge.histogram()[0])
+    if edge_ink[0] == 0 or edge_ink[1] != 0:
+        raise RuntimeError("in-book margin change did not move text away from the edge")
     classic_settings = root / "reader-text-classic/sd/.crosspoint/settings.json"
     classic_settings.parent.mkdir(parents=True)
     classic_settings.write_text('{"readerMenuStyle": 0}')
@@ -121,20 +139,50 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300",
+        "0:WAIT:Entering activity: EpubReaderMenu", "500:BACK", "1200:QUIT",
+    ], [], [])
+    run_scenario(root, "reader-home-shortcut", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "500:DOWN",
+        "0:WAIT:SCREEN:.*2/5", "300:SWIPE:220,4,220,230,300",
         "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
-        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:TAP:160,677", "1700:QUIT",
+        "0:WAIT:Entering activity: Home", "600:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*2/5", "700:QUIT",
+    ], [r"Progress saved:.*page=1", r"Exiting activity: EpubReader"], [])
+    disabled_settings = root / "reader-menu-touch-disabled/sd/.crosspoint/settings.json"
+    disabled_settings.parent.mkdir(parents=True)
+    disabled_settings.write_text('{"touchReaderControls": 0, "tapForReaderMenu": 0}')
+    run_scenario(root, "reader-menu-touch-disabled", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:QUIT",
     ], [], [])
-    classic = json.loads(classic_settings.read_text())
-    if classic.get("readerMenuStyle") != 0 or classic.get("focusReadingEnabled") != 1:
-        raise RuntimeError("reader text shortcut did not work with the classic reader menu")
-    run_scenario(root, "home-orientation-shortcut", [
-        "0:WAIT:Entering activity: Home", "300:TAP:200,20",
-        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290", "1500:QUIT",
-    ], [], [])
-    home_settings = json.loads((root / "home-orientation-shortcut/sd/.crosspoint/settings.json").read_text())
-    if home_settings.get("orientation") != 1:
-        raise RuntimeError("control center no longer changes orientation outside the reader")
+    run_scenario(root, "browser-home-swipe", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "300:SWIPE:240,790,240,570,300",
+        "0:WAIT:Entering activity: Home", "500:QUIT",
+    ], [r"Exiting activity: FileBrowser"], [])
+    for orientation in range(4):
+        name = f"reader-menu-orientation-{orientation}"
+        orientation_settings = root / name / "sd/.crosspoint/settings.json"
+        orientation_settings.parent.mkdir(parents=True)
+        orientation_settings.write_text(json.dumps({"orientation": orientation}))
+        run_scenario(root, name, [
+            "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+            "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+            "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+            "0:WAIT:Rendered page in", "500:SWIPE:0.5,0.98,0.5,0.70,300", "1700:TAP:0.5,0.94",
+            "0:WAIT:SCREEN:.*Reader Font Size", "500:QUIT",
+        ], [], [])
+        if "Exiting activity: EpubReader" in (root / name / "simulator.log").read_text():
+            raise RuntimeError(f"bottom swipe left the book in orientation {orientation}")
     run_scenario(root, "settings-switch", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "300:SHOT:{output}/settings.bmp",

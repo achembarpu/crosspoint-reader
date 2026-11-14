@@ -56,9 +56,8 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  virtual bool usesBottomSwipeForReaderMenu() const { return false; }
   virtual bool allowsGlobalLightPanel() const { return true; }
-  virtual bool hasLiveReaderTextSettings() const { return false; }
-  virtual void openLiveReaderTextSettings() {}
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one
