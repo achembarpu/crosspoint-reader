@@ -538,7 +538,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
 
   if (!build_->parser->beginParse()) {
     LOG_ERR("SCT", "Failed to begin parse");
-    abandonBuild();
+    abandonBuild(/*discardPartial=*/false);
     return false;
   }
   build_->totalBytes = build_->parser->parseTotalBytes();
@@ -946,7 +946,7 @@ void Section::suspendBuild() {
   builtPageCount_ = 0;
 }
 
-void Section::abandonBuild() {
+void Section::abandonBuild(const bool discardPartial) {
   if (!build_) return;
   if (build_->parser) build_->parser->abortParse();
   if (build_->cssParser) build_->cssParser->clear();
@@ -955,9 +955,8 @@ void Section::abandonBuild() {
     file.close();
     Storage.remove(binTmpPath().c_str());
   }
-  // A parse error would recur against the same HTML, so drop any partial too -- resuming
-  // from it would just re-enter the failing build every open.
-  if (Storage.exists(filePath.c_str())) {
+  // Parse errors discard the old partial; setup failures keep it readable for a retry.
+  if (discardPartial && Storage.exists(filePath.c_str())) {
     Storage.remove(filePath.c_str());
   }
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {
@@ -965,9 +964,11 @@ void Section::abandonBuild() {
   }
   build_.reset();
   buildComplete_ = false;
-  partial_ = false;
-  partialPageCount_ = 0;
-  pageCount = 0;
+  if (discardPartial) {
+    partial_ = false;
+    partialPageCount_ = 0;
+  }
+  pageCount = partial_ ? partialPageCount_ : 0;
   builtPageCount_ = 0;
 }
 

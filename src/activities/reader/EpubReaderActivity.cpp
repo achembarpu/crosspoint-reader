@@ -491,6 +491,15 @@ bool EpubReaderActivity::anyButtonPressed() const {
   return false;
 }
 
+bool EpubReaderActivity::hasPendingReaderInput() const {
+  int touchX = 0, touchY = 0;
+  return gpio.wasAnyPressed() || gpio.wasAnyReleased() || mappedInput.hasRemoteClick() ||
+         mappedInput.homeButtonAction() != HomeButtonAction::Ignore ||
+         mappedInput.wasReleased(MappedInputManager::Button::Confirm) || anyButtonPressed() || buttonContactClosed() ||
+         mappedInput.isScreenTouchHeld(touchX, touchY) || mappedInput.wasScreenTouchReleased() ||
+         gpio.wasTouchActivity() || pendingManualTurn != 0;
+}
+
 #if FREEINK_DEVICE_PICCO
 void EpubReaderActivity::invalidateRasterCache() {
   rasterPendingPage.reset();
@@ -986,7 +995,6 @@ void EpubReaderActivity::loop() {
   constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
   {
     RenderLock lock(RenderLock::Mode::Try);
-    int touchX = 0, touchY = 0;
     // Built-in glyph buffers are freed at the end of the prewarm scope, so
     // loading the next page here only repeats work. SD/TTF fonts may retain
     // useful data across scopes and keep their existing prewarm behavior.
@@ -1000,12 +1008,8 @@ void EpubReaderActivity::loop() {
 #endif
         millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
         ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
-        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage) && !gpio.wasAnyPressed() &&
-        !gpio.wasAnyReleased() && !mappedInput.hasRemoteClick() &&
-        mappedInput.homeButtonAction() == HomeButtonAction::Ignore &&
-        !mappedInput.wasReleased(MappedInputManager::Button::Confirm) && !anyButtonPressed() &&
-        !buttonContactClosed() && !mappedInput.isScreenTouchHeld(touchX, touchY) &&
-        !mappedInput.wasScreenTouchReleased() && !gpio.wasTouchActivity() && pendingManualTurn == 0) {
+        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage) &&
+        !hasPendingReaderInput()) {
       idlePrewarmSpine = currentSpineIndex;
       idlePrewarmPage = section->currentPage;
       const int nextPage = section->currentPage + 1;
@@ -1019,27 +1023,6 @@ void EpubReaderActivity::loop() {
             LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
           }
         }
-      }
-    }
-  }
-
-  {
-    RenderLock lock(RenderLock::Mode::Try);
-    // Never next to the radio: once the reader reaches the watermark, the build starts in
-    // renderBook(), which stops the radio first.
-    if (lock.ownsLock() && section && !section->isBuilding() && section->isPartial() && buildViewportWidth > 0 &&
-        !partialRebuildStartFailed && !bleturner::holdsHeap() &&
-        section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount)) {
-      const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
-#if FREEINK_DEVICE_PICCO
-      invalidateRasterCache();
-#endif
-      if (!section->startBuild(buildSpec)) {
-        partialRebuildStartFailed = true;
-        LOG_ERR("ERS", "Failed to start deferred partial extension build");
-      } else {
-        LOG_DBG("ERS", "Reader near partial watermark (%d/%d), resuming extension build", section->currentPage,
-                section->pageCount);
       }
     }
   }
@@ -1319,6 +1302,26 @@ void EpubReaderActivity::loop() {
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
     // Input has priority over both the build and idle rendering.
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      // At the watermark, renderBook starts the required build after releasing the radio.
+      if (lock.ownsLock() && overlay == Overlay::None && section && !section->isBuilding() && section->isPartial() &&
+          buildViewportWidth > 0 && !partialRebuildStartFailed && !bleturner::holdsHeap() &&
+          section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount) &&
+          !hasPendingReaderInput()) {
+        const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+#if FREEINK_DEVICE_PICCO
+        invalidateRasterCache();
+#endif
+        if (!section->startBuild(buildSpec)) {
+          partialRebuildStartFailed = true;
+          LOG_ERR("ERS", "Failed to start deferred partial extension build");
+        } else {
+          LOG_DBG("ERS", "Reader near partial watermark (%d/%d), resuming extension build", section->currentPage,
+                  section->pageCount);
+        }
+      }
+    }
 #if FREEINK_DEVICE_PICCO
     idleRasterTick();
 #endif
@@ -1844,7 +1847,7 @@ bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
     clearDeferredReposition();
   }
   if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
+    if (section->currentPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
       section->currentPage++;
       lastPageTurnTime = millis();
       return true;
