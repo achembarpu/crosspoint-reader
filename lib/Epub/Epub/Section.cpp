@@ -87,7 +87,9 @@ namespace {
 // v73: TrueType vector fonts load and advance .notdef for missing glyphs.
 // v74: TrueType advances defer rounding until pixel placement.
 // v75: Improve justified line breaks and spacing, and fix inline font boundaries.
-constexpr uint8_t SECTION_FILE_VERSION = 76;
+// v76: Restore full justification and add balanced spacing.
+// v77: Improve short final lines for left- and right-aligned text.
+constexpr uint8_t SECTION_FILE_VERSION = 77;
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
 // crash-interrupted .bin therefore carries version 0, which loadSectionFile rejects
