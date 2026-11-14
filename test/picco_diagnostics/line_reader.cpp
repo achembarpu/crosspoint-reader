@@ -36,12 +36,12 @@ int main() {
   assert(!reply.pending());
 
   DiagnosticRenderTracker renders;
-  assert(!renders.busy());
+  assert(!renders.busy() && renders.completedRenders() == 0);
   renders.posted();
   assert(renders.busy());  // Notification is queued, before the renderer acquires its lock.
   renders.posted();
   renders.completed(1);
-  assert(renders.busy());  // A later notification survives the first paint.
+  assert(renders.busy() && renders.completedRenders() == 1);  // A later notification survives the first paint.
   renders.completed(1);
-  assert(!renders.busy());
+  assert(!renders.busy() && renders.completedRenders() == 2);
 }

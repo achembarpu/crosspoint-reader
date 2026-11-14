@@ -67,6 +67,35 @@ especially after an interrupted session. If USB was busy
 and the transport was not closed, the existing session continues normally.
 
 
+## Measuring an input
+
+After installing a build with this command, use one connection to inject an input
+and sample until a later render completes:
+
+```sh
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" \
+  --trace /private/tmp/picco-turn.jsonl measure key next --repeat 5
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" measure tap 150 140 --until-activity EpubReader
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" measure swipe 350 400 100 400
+```
+
+`--repeat` performs up to 100 sequential inputs on the same connection; it stops
+on the first error without retrying. Use it only when repeated input is intended.
+The result reports the before/after snapshots, lowest sampled free and largest
+blocks, elapsed device time, average per-core busy estimates, and the render
+task's stack low-water since boot. Elapsed time and busy estimates bracket the
+input and include serial processing and sampling; they are not input-to-photon
+timing or task-specific CPU use. The 0.1-second default sample interval can
+miss brief allocation peaks. The interval, input, logs and diagnostics change
+timing; repeat comparisons under the same settings. The reported completion is
+a later completed render, not proof of a particular page or physical panel
+state. `--until-activity EpubReader` can wait for a reader activity when opening
+a book, but still cannot prove which page was drawn. Check the activity or
+framebuffer separately; if no matching render follows an input the command times out and the input may still have been applied. The
+minimum-free figures in each snapshot are since boot, not operation-local peaks.
+Page-render log phases can help locate costly stages, but serial output is not a
+lossless or function-level CPU profile.
+
 ## Recording and analysis
 
 ```sh
