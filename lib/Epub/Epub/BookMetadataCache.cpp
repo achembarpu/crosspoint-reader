@@ -694,7 +694,7 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 BookMetadataCache::LoadResult BookMetadataCache::load() {
   loaded = false;
   windowFirst = -1;
-  windowStarts.clear();
+  windowStartCount = 0;
   bookSize = 0;
   const std::string path = cachePath + bookBinFile;
   if (!Storage.openFileForRead("BMC", path, bookFile)) {
@@ -740,9 +740,19 @@ BookMetadataCache::LoadResult BookMetadataCache::load() {
   const size_t spineStart = static_cast<size_t>(lutOffset) + lutSize;
   constexpr size_t minSpineEntryBytes = sizeof(uint32_t) * 2 + sizeof(int16_t);
   if (spineCount > (fileSize - spineStart) / minSpineEntryBytes) return unavailable();
-  windowStarts.reserve((spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW);
+  const uint16_t neededWindows = (spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW;
+  if (neededWindows > windowStartCapacity) {
+    windowStarts.reset();
+    windowStartCapacity = 0;
+    windowStarts = makeUniqueNoThrow<uint32_t[]>(neededWindows);
+    if (!windowStarts) {
+      LOG_ERR("BMC", "Could not allocate chapter size windows");
+      return unavailable();
+    }
+    windowStartCapacity = neededWindows;
+  }
   for (uint16_t i = 0; i < spineCount; i++) {
-    if (i % SIZE_WINDOW == 0) windowStarts.push_back(bookSize);
+    if (i % SIZE_WINDOW == 0) windowStarts[windowStartCount++] = bookSize;
     uint32_t hrefLength = 0;
     if (!serialization::tryReadPod(bookFile, hrefLength)) return unavailable();
     const size_t hrefStart = bookFile.position();
@@ -796,8 +806,9 @@ int BookMetadataCache::getSpineIndexForSize(const uint32_t size) const {
   if (!loaded || spineCount == 0 || size > bookSize) return -1;
   // windowStarts[w] is the total through item w * SIZE_WINDOW - 1, so the answer lies in the window
   // before the first start that reaches `size`. Its last total comes from RAM and always reaches it.
-  const auto next = std::lower_bound(windowStarts.begin() + 1, windowStarts.end(), size);
-  const int first = static_cast<int>(next - windowStarts.begin() - 1) * SIZE_WINDOW;
+  const auto begin = windowStarts.get();
+  const auto next = std::lower_bound(begin + 1, begin + windowStartCount, size);
+  const int first = static_cast<int>(next - begin - 1) * SIZE_WINDOW;
   const int last = std::min<int>(spineCount, first + SIZE_WINDOW) - 1;
   std::lock_guard<std::mutex> lock(sizeWindowLock);
   // One refill attempt; on failure every total in the window falls back below `size`, as before.
