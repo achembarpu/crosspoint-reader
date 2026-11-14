@@ -475,7 +475,7 @@ TEST(BookMetadataCacheWriter, TocIndexReadFailuresPreserveOldMetadataAndProgress
     EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
     HalFileTest::failNextRead = true;
     EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
-    zipBatchFails = true;
+    zipFindFails = true;
     EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
     EXPECT_EQ(readFile(dir + "/book.bin"), original);
     EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
