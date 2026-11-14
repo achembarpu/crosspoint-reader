@@ -2063,11 +2063,11 @@ void EpubReaderActivity::renderBook() {
           const size_t spineBytes =
               epub->getCumulativeSpineItemSize(currentSpineIndex) -
               (currentSpineIndex > 0 ? epub->getCumulativeSpineItemSize(currentSpineIndex - 1) : 0);
-          const bool willInflate = !section->hasHtmlCache();
           bool showPopup;
           if (anchorJump) {
-            showPopup = !section->findAnchor(pendingAnchor).has_value() && spineBytes > BUILD_POPUP_BYTE_THRESHOLD;
+            showPopup = spineBytes > BUILD_POPUP_BYTE_THRESHOLD;
           } else {
+            const bool willInflate = !section->hasHtmlCache();
             const bool targetAvailable = target < static_cast<int>(section->pageCount);
             showPopup = !targetAvailable && ((spineBytes > BUILD_POPUP_BYTE_THRESHOLD && willInflate) ||
                                              target > BUILD_POPUP_PAGE_THRESHOLD);
@@ -2121,9 +2121,10 @@ void EpubReaderActivity::renderBook() {
             const auto lastOffset = section->getVisibleTextOffsetForPage(section->pageCount - 1);
             return lastOffset && *lastOffset == *offsetJump;
           };
+          // A partial cache was checked above; an old layout cannot resolve new page numbers.
           while (!section->isBuildComplete() &&
                  (imageJump    ? !section->imageTargetPage()
-                  : anchorJump ? !section->findAnchor(pendingAnchor)
+                  : anchorJump ? !section->findAnchorDuringBuild(pendingAnchor)
                   : offsetJump.has_value()
                       ? !section->buildReachedVisibleTextOffset(*offsetJump) || needSavedPageForOffset()
                       : static_cast<int>(section->pageCount) <= target)) {
