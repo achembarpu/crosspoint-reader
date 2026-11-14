@@ -1,13 +1,14 @@
 ---
 name: review-architecture
-description: "Read-only architecture audit of the current logical diff at firmware handoff: assess its long-term shape."
+description: "Review the architecture of a logical firmware diff and assess its long-term shape."
 ---
 
 # Architecture review
 
 Assume the change can work. Review its shape, not correctness, style, security, or performance.
-Inspect code and recorded checks only: no file writes, tests, builds, or new
-diagnostics. Request needed checks from the main agent.
+Independent reviewers inspect code and recorded checks only and request needed
+checks from the main agent; they do not write files or run tests, builds, or
+diagnostics.
 
 ## Process
 
@@ -16,7 +17,7 @@ diagnostics. Request needed checks from the main agent.
 3. **Find frozen constraints.** Ask what the change treated as immovable and who requires it. Look for downstream compensation, escape hatches, flags, duplicated ownership, stored derived state, layer bypasses, representation leaks, compatibility shims, and policy in the wrong layer.
 4. **Do the legwork.** Steelman the chosen design. Enumerate callers of symbols an alternative changes. Check `git log -S` and blame when intent or a constraint is unclear.
 5. **Compare alternatives.** For decisions with avoidable complexity, describe the smallest solution and the right-shaped solution, including tradeoffs. If they are the same, say so. A sound decision needs no invented alternative. Do not propose churn that merely moves complexity or ignores a real constraint.
-6. **Judge churn separately.** The panel is advisory. State whether the current shape is sound, oversized, needs rework, or solves the wrong problem, but do not decide the handoff.
+6. **Judge churn separately.** State whether the current shape is sound, oversized, needs rework, or solves the wrong problem. Independent review is advisory; the main agent decides the handoff.
 
 Report plain English first, assuming the reader does not know the codebase. Then give concise evidence with `file:line`, affected symbols, future-change cost, and alternatives. A clean audit is normal.
 
