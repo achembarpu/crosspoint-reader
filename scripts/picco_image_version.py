@@ -2,6 +2,30 @@
 
 import re
 import subprocess
+from pathlib import Path
+
+
+def sdk_is_dirty(project_dir):
+    project_dir = Path(project_dir)
+    entry = subprocess.check_output(
+        ["git", "ls-tree", "HEAD", "--", "freeink-sdk"], cwd=project_dir, text=True
+    ).strip()
+    if not entry:
+        return False
+    match = re.fullmatch(r"160000 commit ([0-9a-f]{40})\tfreeink-sdk", entry)
+    if not match:
+        raise ValueError("Cannot identify the pinned FreeInk SDK revision")
+    sdk = project_dir / "freeink-sdk"
+    root = subprocess.check_output(["git", "-C", str(sdk), "rev-parse", "--show-toplevel"], text=True).strip()
+    if Path(root).resolve() != sdk.resolve():
+        raise ValueError("FreeInk SDK checkout is missing")
+    revision = subprocess.check_output(["git", "-C", str(sdk), "rev-parse", "--verify", "HEAD"], text=True).strip()
+    status = subprocess.check_output(
+        ["git", "-C", str(sdk), "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
+        text=True,
+    )
+    nested = subprocess.check_output(["git", "-C", str(sdk), "submodule", "status", "--recursive"], text=True)
+    return revision != match.group(1) or bool(status) or any(line and line[0] in "-+U" for line in nested.splitlines())
 
 
 def image_version(project_dir, base_version):
@@ -16,7 +40,8 @@ def image_version(project_dir, base_version):
         ["git", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
         cwd=project_dir, text=True,
     )
-    version = f"{base_version}-g{revision[:12]}" + ("-dirty" if status else "")
+    sdk_dirty = sdk_is_dirty(project_dir)
+    version = f"{base_version}-g{revision[:12]}" + ("-dirty" if status or sdk_dirty else "")
     if len(version.encode("ascii")) >= 32:
         raise ValueError("Picco image version does not fit the ESP-IDF descriptor")
     return version

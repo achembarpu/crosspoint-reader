@@ -65,9 +65,10 @@ selected device and mode before separately authorized flashing.
 
 The ESP-IDF image descriptor reports the CrossPoint version and the first 12
 characters of the Git commit; `-dirty` means the checkout had local changes at
-build time. This is separate from the version displayed in CrossPoint. Picco
-builds require Git and a readable commit, and check the descriptor before
-writing their install manifest.
+build time, including changes in the FreeInk SDK checkout. This is separate from
+the version displayed in CrossPoint. Picco builds require Git and readable
+firmware and SDK commits, and check the descriptor before writing their install
+manifest.
 
 While reading an EPUB on Picco, swipe up from the bottom edge to open the book
 menu, or tap the center of the page when that gesture is enabled. Swipe down

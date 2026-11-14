@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from picco_image_version import image_version, read_image_version
+from picco_image_version import image_version, read_image_version, sdk_is_dirty
 
 
 class PiccoImageVersionTest(unittest.TestCase):
@@ -32,6 +32,28 @@ class PiccoImageVersionTest(unittest.TestCase):
                 image_version(repo, "version with spaces")
             with self.assertRaises(ValueError):
                 image_version(repo, "a" * 31)
+
+    def test_inactive_sdk_changes_are_detected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            sdk = repo / "freeink-sdk"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "init", "-q", str(sdk)], check=True)
+            (sdk / "file").write_text("one")
+            subprocess.run(["git", "-C", str(sdk), "add", "file"], check=True)
+            commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm"]
+            subprocess.run(["git", "-C", str(sdk), *commit, "SDK"], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "freeink-sdk"], check=True, stderr=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), *commit, "firmware"], check=True)
+            self.assertFalse(sdk_is_dirty(repo))
+            self.assertFalse(image_version(repo, "2.0.0").endswith("-dirty"))
+            (sdk / "file").write_text("two")
+            self.assertTrue(sdk_is_dirty(repo))
+            self.assertTrue(image_version(repo, "2.0.0").endswith("-dirty"))
+            subprocess.run(["git", "-C", str(sdk), "add", "file"], check=True)
+            subprocess.run(["git", "-C", str(sdk), *commit, "new SDK"], check=True)
+            self.assertTrue(sdk_is_dirty(repo))
+            self.assertTrue(image_version(repo, "2.0.0").endswith("-dirty"))
 
     def test_image_descriptor(self):
         image = bytearray(80)
