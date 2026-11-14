@@ -400,13 +400,16 @@ void EpubReaderActivity::openReaderMenu() {
     // go-to-percent... cancelled back to the menu), so the framebuffer holds
     // that screen, not the page: re-render the page and let renderBook() put
     // the toolbar on top. The in-reader fast path is openOverlay().
-    overlay = Overlay::Toolbar;
-    focusedTool = 0;
-    panelHoldJumped = false;
-    panelCursorShown = !mappedInput.hasTouch();
-    if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
-    toolbarUi->begin();
-    discardOverlayPage();
+    {
+      RenderLock lock;
+      overlay = Overlay::Toolbar;
+      focusedTool = 0;
+      panelHoldJumped = false;
+      panelCursorShown = !mappedInput.hasTouch();
+      if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
+      toolbarUi->begin();
+      discardOverlayPage();
+    }
     requestUpdate();
     return;
   }
@@ -1077,8 +1080,11 @@ void EpubReaderActivity::loop() {
     }
     // The style was switched off while an overlay was up (Settings reached via
     // the More panel); fall back to the clean page.
-    overlay = Overlay::None;
-    discardOverlayPage();
+    {
+      RenderLock lock;
+      overlay = Overlay::None;
+      discardOverlayPage();
+    }
     requestUpdate();
     return;
   }
@@ -1785,6 +1791,7 @@ void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
   ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
   appliedOrientation = orientation;
   section.reset();
+  discardOverlayPage();
 }
 
 void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption) {
@@ -3466,7 +3473,6 @@ std::string EpubReaderActivity::textRowValue(int row) const {
 // the open panel back on top -- the book itself is the preview.
 void EpubReaderActivity::applyTextSettingLive() {
   applyReaderTextSettings();
-  discardOverlayPage();  // the stored page is laid out with the old settings
   requestUpdate();
 }
 
@@ -3593,6 +3599,7 @@ void EpubReaderActivity::settleOverlayRefresh() {
 
 void EpubReaderActivity::openOverlay(Overlay target) {
   mappedInput.resetHomeButtonInput();
+  RenderLock lock;
   const Overlay previous = overlay;
   overlay = target;
   if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
@@ -3604,7 +3611,6 @@ void EpubReaderActivity::openOverlay(Overlay target) {
       focusedTool = 0;
       break;
     case Overlay::Contents: {
-      RenderLock lock;
       panelIndex = std::max(0, currentTocIndex());
       // Fresh viewport opening on the current chapter, cursor shown or not.
       toolbarUi->nav().reset(panelIndex);
@@ -3648,7 +3654,6 @@ void EpubReaderActivity::openOverlay(Overlay target) {
     // Serialize against the render task: renderBook may be mid-page (status
     // bar included) in the shared framebuffer, and painting the chrome from
     // the loop task at the same time interleaves the two frames.
-    RenderLock lock;
     settleOverlayRefresh();
     if (previous == Overlay::None) {
       // Snapshot the clean page so stepping back from a panel to the toolbar
@@ -3945,7 +3950,6 @@ void EpubReaderActivity::handleOverlayInput() {
                     : overlay == Overlay::Text       ? kTextRowCount
                     : overlay == Overlay::FontFamily ? 1 + sdFontSystem.registry().getFamilyCount()
                                                      : static_cast<int>(moreItems.size());
-  const int pageRows = std::max(1, toolbarUi->visibleRows());
 
   // Activate the highlighted row: change a value / jump to a chapter / run an
   // action. Shared by the Confirm button and a row tap.
@@ -3992,22 +3996,27 @@ void EpubReaderActivity::handleOverlayInput() {
         strncpy(SETTINGS.sdFontFamilyName, name.c_str(), sizeof(SETTINGS.sdFontFamilyName) - 1);
         SETTINGS.sdFontFamilyName[sizeof(SETTINGS.sdFontFamilyName) - 1] = '\0';
       }
-      overlay = Overlay::Text;
-      panelIndex = 0;
-      toolbarUi->nav().reset();
+      {
+        RenderLock lock;
+        overlay = Overlay::Text;
+        panelIndex = 0;
+        toolbarUi->nav().reset();
+      }
       applyTextSettingLive();
     } else if (overlay == Overlay::Contents) {
-      const auto item = epub->getTocItem(panelIndex);
-      if (item.spineIndex != -1) {
+      {
         RenderLock lock;
-        clearDeferredReposition();
-        currentSpineIndex = item.spineIndex;
-        pendingAnchor = item.anchor;
-        nextPageNumber = 0;
-        section.reset();
+        const auto item = epub->getTocItem(panelIndex);
+        if (item.spineIndex != -1) {
+          clearDeferredReposition();
+          currentSpineIndex = item.spineIndex;
+          pendingAnchor = item.anchor;
+          nextPageNumber = 0;
+          section.reset();
+        }
+        overlay = Overlay::None;
+        discardOverlayPage();
       }
-      overlay = Overlay::None;
-      discardOverlayPage();
       requestUpdate();
     } else if (overlay == Overlay::More) {
       activateMoreRow(panelIndex);
@@ -4016,26 +4025,25 @@ void EpubReaderActivity::handleOverlayInput() {
 
   // Steps up to the toolbar -- the Back button and a tap on the page above
   // the sheet.
-  const auto dismissPanel = [this, &fastRedraw] {
+  const auto dismissPanel = [this] {
     if (overlay == Overlay::FontFamily) {
       openOverlay(Overlay::Text);
       return;
     }
-    overlay = Overlay::Toolbar;
-    // Restore the snapshotted page under the toolbar instead of re-rendering
-    // it (2+ refreshes -> one FAST). Re-store right away so another panel
-    // round-trip can restore again.
-    if (overlayPageStored) {
-      {
-        RenderLock lock;  // the render task shares the framebuffer
+    {
+      RenderLock lock;
+      overlay = Overlay::Toolbar;
+      // Restore and re-store the page before painting the toolbar again.
+      if (overlayPageStored) {
         settleOverlayRefresh();
         // No baseline resync: the glass shows the panel, and erasing it needs
         // the differential to keep diffing against the last pushed frame.
         renderer.restoreBwBuffer(/*resyncPanelBaseline=*/false);
         overlayPageStored = renderer.storeBwBuffer();
+        renderOverlay();
+        pushOverlayRefresh();
+        return;
       }
-      fastRedraw();  // takes its own RenderLock
-      return;
     }
     requestUpdate();
   };
@@ -4043,15 +4051,19 @@ void EpubReaderActivity::handleOverlayInput() {
   // Pages the list by one screen of rows through the nav (measured page size,
   // no-op at the ends). A shown cursor rides along so the buttons continue
   // from what is visible; on touch boards only the viewport moves.
-  const auto pageList = [this, count, pageRows, &fastRedraw](int direction) {
+  const auto pageList = [this, count](int direction) {
     if (count <= 0) return;
+    RenderLock lock;
+    const int pageRows = std::max(1, toolbarUi->visibleRows());
     const bool moved = toolbarUi->nav().scrollBy(direction * pageRows, count);
     if (panelCursorShown) {
       panelIndex = std::clamp(panelIndex + direction * pageRows, 0, count - 1);
-      fastRedraw();
-      return;
     }
-    if (moved) fastRedraw();
+    if (panelCursorShown || moved) {
+      settleOverlayRefresh();
+      renderOverlay();
+      pushOverlayRefresh();
+    }
   };
 
   switch (routed.event) {
@@ -4158,6 +4170,7 @@ void EpubReaderActivity::applyReaderTextSettings() {
     }
     // Release the old parser and page table before settings serialization needs heap.
     section.reset();  // force re-pagination with the new settings
+    discardOverlayPage();
   }
   // (Re)load or unload the selected SD-card font for the current family/size.
   // The reader otherwise only loads SD fonts on book open, so without this an
@@ -4226,8 +4239,6 @@ void EpubReaderActivity::activateMoreRow(int row) {
                         SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT, [this](int idx) {
                           if (idx == SETTINGS.orientation) return;
                           applyOrientation(static_cast<uint8_t>(idx));
-                          // The stored page is laid out for the old orientation.
-                          discardOverlayPage();
                           requestUpdate();
                         });
       paintOverlayPopup();
@@ -4254,12 +4265,16 @@ void EpubReaderActivity::activateMoreRow(int row) {
         pushOverlayRefresh();
       }
       return;
-    case MA::NIGHT_MODE:
-      SETTINGS.screenInverted = SETTINGS.screenInverted == 0 ? 1 : 0;
+    case MA::NIGHT_MODE: {
+      {
+        RenderLock lock;
+        SETTINGS.screenInverted = SETTINGS.screenInverted == 0 ? 1 : 0;
+        discardOverlayPage();
+      }
       SETTINGS.saveToFile();
-      discardOverlayPage();
       requestUpdate();
       return;
+    }
     case MA::FRONTLIGHT: {
       const bool lightOn = !Frontlight.isOn();
       Frontlight.setOn(lightOn);
@@ -4276,17 +4291,17 @@ void EpubReaderActivity::activateMoreRow(int row) {
       break;
   }
   // Leaf actions open their own screen / perform the action; close the overlay first.
-  overlay = Overlay::None;
-  if (action == MA::GO_TO_PERCENT && overlayPageStored) {
-    // The percent dialog is a popup over the current frame: wipe the toolbar
-    // chrome back to the clean page first so the dialog draws over the page,
-    // not the sheet. No refresh push — the dialog's first frame carries it.
+  {
     RenderLock lock;
-    settleOverlayRefresh();
-    renderer.restoreBwBuffer(/*resyncPanelBaseline=*/false);
-    overlayPageStored = false;
-  } else {
-    discardOverlayPage();
+    overlay = Overlay::None;
+    if (action == MA::GO_TO_PERCENT && overlayPageStored) {
+      // Wipe the toolbar before the percent dialog draws over the page.
+      settleOverlayRefresh();
+      renderer.restoreBwBuffer(/*resyncPanelBaseline=*/false);
+      overlayPageStored = false;
+    } else {
+      discardOverlayPage();
+    }
   }
   if (action == MA::TOGGLE_BOOKMARK) {
     // No child activity here to trigger the re-render the list menu relies on:
