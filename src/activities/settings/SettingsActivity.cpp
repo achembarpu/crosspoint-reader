@@ -27,6 +27,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
+#include "PiccoBackupActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
@@ -145,6 +146,9 @@ void SettingsActivity::rebuildSettings() {
   if (!BoardConfig::isPicco()) {
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
+  }
+  if (BoardConfig::isPicco()) {
+    addAction(SettingsSection::General, StrId::STR_PREPARE_USB_BACKUP, SettingAction::PrepareUsbBackup);
   }
   addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
@@ -412,6 +416,13 @@ void SettingsActivity::toggleSelectedSetting() {
         requestUpdate();
         return;
       }
+      case SettingAction::PrepareUsbBackup:
+        if (auto activity = makeUniqueNoThrow<PiccoBackupActivity>(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), nullptr);
+        } else {
+          LOG_ERR("SETTINGS", "OOM: PiccoBackupActivity");
+        }
+        break;
       case SettingAction::About:
         if (auto activity = makeUniqueNoThrow<AboutActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(activity), nullptr);
