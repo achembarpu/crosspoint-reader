@@ -43,6 +43,78 @@ class DeviceTests(unittest.TestCase):
         current["uptime_ms"] = 0
         self.assertIsNone(device.cpu_busy(previous, current))
 
+    def test_measurement_command_validates_input(self):
+        self.assertEqual(device.measurement_command("tap", ["150", "140"]), ("D TAP 150 140", "touch"))
+        self.assertEqual(device.measurement_command("key", ["next"]), ("D KEY next", "key"))
+        with self.assertRaises(ValueError):
+            device.measurement_command("swipe", ["1", "2"])
+        with self.assertRaises(ValueError):
+            device.measurement_command("key", ["invalid"])
+
+    def test_measure_waits_for_completed_render_and_reports_sampled_memory(self):
+        class FakeDevice(device.Device):
+            def __init__(self):
+                self.render_calls = 0
+                self.stats_calls = 0
+                self.commands = []
+                self.state_calls = 0
+
+            def request(self, command, expected, timeout=5):
+                self.commands.append((command, expected))
+                return ["accepted"]
+
+            def record(self, *args, **kwargs):
+                pass
+
+            def render_status(self):
+                self.render_calls += 1
+                return {"sequence": 4 if self.render_calls < 3 else 5,
+                        "ready": self.render_calls != 2, "render_stack_low_water_bytes": 2200}
+
+            def state(self):
+                self.state_calls += 1
+                return {"activity": "Home" if self.state_calls == 1 else "EpubReader"}
+
+            def stats(self):
+                self.stats_calls += 1
+                return {"clock_us": self.stats_calls * 1000000, "uptime_ms": self.stats_calls * 1000,
+                        "idle0_us": self.stats_calls * 500000, "idle1_us": self.stats_calls * 750000,
+                        "ram_free": 100 - self.stats_calls, "ram_largest": 80 - self.stats_calls,
+                        "psram_free": 1000 - self.stats_calls, "psram_largest": 900 - self.stats_calls}
+
+        fake = FakeDevice()
+        with patch.object(device.time, "sleep"):
+            result = fake.measure_input("D KEY next", "key", until_activity="EpubReader")
+        self.assertEqual(fake.commands, [("D KEY next", "key")])
+        self.assertEqual(result["render_sequence_after"], 5)
+        self.assertEqual(result["sampled_min_ram_free"], 95)
+        self.assertEqual(result["render_stack_low_water_bytes"], 2200)
+        self.assertEqual(result["cpu_busy_percent"], [50.0, 25.0])
+        self.assertEqual(result["samples"], 5)
+        self.assertEqual(fake.state_calls, 2)
+
+    def test_measure_timeout_does_not_repeat_input(self):
+        class FakeDevice(device.Device):
+            def __init__(self):
+                self.commands = []
+
+            def request(self, command, expected, timeout=5):
+                self.commands.append(command)
+                return ["accepted"]
+
+            def render_status(self):
+                return {"sequence": 1, "ready": True, "render_stack_low_water_bytes": 1000}
+
+            def stats(self):
+                return {"clock_us": 100, "uptime_ms": 1, "idle0_us": 1, "idle1_us": 1,
+                        "ram_free": 1, "ram_largest": 1, "psram_free": 1, "psram_largest": 1}
+
+        fake = FakeDevice()
+        with patch.object(device.time, "monotonic", side_effect=[0, 2]):
+            with self.assertRaisesRegex(TimeoutError, "input may still have been applied"):
+                fake.measure_input("D KEY next", "key", timeout=1)
+        self.assertEqual(fake.commands, ["D KEY next"])
+
     def test_frame_checksum_and_incomplete_data(self):
         class FakeDevice(device.Device):
             def __init__(self, corrupt=False):

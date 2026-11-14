@@ -90,6 +90,13 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
                  renderer.getScreenHeight(), activity.diagnosticsReady());
     return false;
   }
+  if (strcmp(command, "D RENDER") == 0) {
+    const bool ready = activity.diagnosticsReady();
+    reply.format("@diag render %lu %u %lu\n", static_cast<unsigned long>(activity.diagnosticsCompletedRenders()),
+                 static_cast<unsigned>(ready),
+                 static_cast<unsigned long>(ready ? activity.diagnosticsRenderStackLowWater() : 0));
+    return false;
+  }
   if (strcmp(command, "D STATS") == 0) {
     const auto ram = HalMemory::getInternalHeap();
     const auto psram = HalMemory::getPsramHeap();
