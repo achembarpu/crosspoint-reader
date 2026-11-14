@@ -1,6 +1,7 @@
 #include "CssParser.h"
 
 #include <AsciiText.h>
+#include <BufferedFile.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -1557,6 +1558,7 @@ CssStyle CssParser::parseInlineStyle(std::string_view styleValue) { return parse
 constexpr char rulesCache[] = "/css_rules.cache";
 constexpr char rulesCacheTmp[] = "/css_rules.cache.tmp";
 constexpr char rulesCacheBackup[] = "/css_rules.cache.bak";
+constexpr uint8_t PREVIOUS_CSS_CACHE_VERSION = 19;
 constexpr uint8_t CSS_CACHE_FLAG_PARTIAL = 1 << 0;
 constexpr uint8_t CSS_CACHE_KNOWN_FLAGS = CSS_CACHE_FLAG_PARTIAL;
 
@@ -1593,52 +1595,69 @@ void CssParser::deleteCache() const {
 }
 
 CssParser::CacheStatus CssParser::inspectCache() const {
-  if (cachePath.empty() || (!hasCache() && !restoreCacheBackupIfNeeded())) {
-    return CacheStatus::Missing;
-  }
-
+  if (cachePath.empty() || (!hasCache() && !restoreCacheBackupIfNeeded())) return CacheStatus::Missing;
   HalFile file;
-  if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) {
-    return CacheStatus::Invalid;
-  }
+  if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) return CacheStatus::Invalid;
 
-  uint8_t version = 0;
-  uint8_t flags = 0;
+  uint8_t version = 0, flags = 0;
   uint16_t ruleCount = 0;
-  if (file.read(&version, sizeof(version)) != sizeof(version) || version != CSS_CACHE_VERSION ||
-      file.read(&flags, sizeof(flags)) != sizeof(flags) || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 ||
+  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION) ||
+      file.read(&flags, 1) != 1 || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 ||
       file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount) || ruleCount > MAX_RULES) {
     return CacheStatus::Invalid;
   }
-
   const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;
-  if (!partial) {
-    // Complete caches are fully validated while hydrating, avoiding a second
-    // payload scan on every EPUB open.
-    return CacheStatus::Complete;
+  if (version == PREVIOUS_CSS_CACHE_VERSION) {
+    // Complete old caches are checked during the one-time upgrade.
+    if (!partial) return CacheStatus::LegacyComplete;
+    size_t selectorBytes = 0;
+    for (uint16_t i = 0; i < ruleCount; ++i) {
+      uint16_t length = 0;
+      if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH)
+        return CacheStatus::Invalid;
+      selectorBytes += length;
+      if (selectorBytes > SELECTOR_POOL_CAP || static_cast<size_t>(file.available()) < length + STYLE_WIRE_BYTES ||
+          !file.seekCur(length + STYLE_WIRE_BYTES))
+        return CacheStatus::Invalid;
+    }
+    return file.available() == 0 ? CacheStatus::Partial : CacheStatus::Invalid;
   }
 
-  const auto skipBytes = [&file](const size_t byteCount) {
-    return static_cast<size_t>(file.available()) >= byteCount && file.seekCur(byteCount);
+  struct Scratch {
+    char current[MAX_STORED_KEY_LENGTH];
+    char previous[MAX_STORED_KEY_LENGTH];
+    uint8_t wire[STYLE_WIRE_BYTES];
+    CssStyle style;
   };
-  size_t selectorBytes = 0;
-  for (uint16_t i = 0; i < ruleCount; ++i) {
-    uint16_t selectorLen = 0;
-    if (file.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen) || selectorLen == 0 ||
-        selectorLen > MAX_STORED_KEY_LENGTH) {
-      return CacheStatus::Invalid;
-    }
-    selectorBytes += selectorLen;
-    if (selectorBytes > SELECTOR_POOL_CAP || !skipBytes(static_cast<size_t>(selectorLen) + STYLE_WIRE_BYTES)) {
-      return CacheStatus::Invalid;
-    }
-  }
-
-  if (file.available() != 0) {
+  auto scratch = makeUniqueNoThrow<Scratch>();
+  if (!scratch) return CacheStatus::LowMemory;
+  serialization::BufferedFileReader reader(file, 1024);
+  const auto read = [&reader](void* dest, size_t size) { return reader.read(dest, size) == size; };
+  uint16_t styleCount = 0;
+  if (!read(&styleCount, sizeof(styleCount)) || styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount))
     return CacheStatus::Invalid;
+  for (uint16_t i = 0; i < styleCount; ++i) {
+    if (!read(scratch->wire, sizeof(scratch->wire)) || !decodeStyleWire(scratch->wire, scratch->style))
+      return CacheStatus::Invalid;
   }
-
-  return CacheStatus::Partial;
+  size_t selectorBytes = 0;
+  uint16_t previousLength = 0;
+  for (uint16_t i = 0; i < ruleCount; ++i) {
+    uint16_t header[2] = {};
+    if (!read(header, sizeof(header)) || header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH ||
+        header[1] >= styleCount || !read(scratch->current, header[0]))
+      return CacheStatus::Invalid;
+    const uint16_t length = header[0];
+    selectorBytes += length;
+    if (selectorBytes > SELECTOR_POOL_CAP) return CacheStatus::Invalid;
+    for (uint16_t j = 0; j < length; ++j) scratch->current[j] = asciiToLower(scratch->current[j]);
+    if (length == previousLength && memcmp(scratch->current, scratch->previous, length) == 0)
+      return CacheStatus::Invalid;
+    memcpy(scratch->previous, scratch->current, length);
+    previousLength = length;
+  }
+  if (reader.position() != file.size()) return CacheStatus::Invalid;
+  return partial ? CacheStatus::Partial : CacheStatus::Complete;
 }
 
 bool CssParser::saveToCache(const bool complete) const {
@@ -1687,18 +1706,22 @@ bool CssParser::saveToCache(const bool complete) const {
   const uint16_t ruleCount = entryCount_;
   writeBytes(&ruleCount, sizeof(ruleCount));
 
-  // Write each rule: selector string + CssStyle fields
+  // Store each interned style once, then refer to it from source-ordered rules.
+  writeBytes(&styleCount_, sizeof(styleCount_));
+  for (uint16_t i = 0; i < styleCount_; ++i) {
+    uint8_t styleWire[STYLE_WIRE_BYTES];
+    encodeStyleWire(stylePool_[i], styleWire);
+    writeBytes(styleWire, sizeof(styleWire));
+  }
+
+  // Write each rule: selector string and style index.
   for (uint16_t i = 0; i < entryCount_; ++i) {
     const uint16_t entryIndex = sourceOrder[i];
     const std::string_view selector = selectorAt(entryIndex);
     // Write selector string (length-prefixed)
-    const auto selectorLen = static_cast<uint16_t>(selector.size());
-    writeBytes(&selectorLen, sizeof(selectorLen));
-    writeBytes(selector.data(), selectorLen);
-
-    uint8_t styleWire[STYLE_WIRE_BYTES];
-    encodeStyleWire(stylePool_[entries_[entryIndex].styleIndex], styleWire);
-    writeBytes(styleWire, sizeof(styleWire));
+    const uint16_t header[] = {static_cast<uint16_t>(selector.size()), entries_[entryIndex].styleIndex};
+    writeBytes(header, sizeof(header));
+    writeBytes(selector.data(), selector.size());
     if (!writeOk) break;
   }
 
@@ -1751,7 +1774,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
 
   // Read and verify version
   uint8_t version = 0;
-  if (file.read(&version, 1) != 1 || version != CssParser::CSS_CACHE_VERSION) {
+  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION)) {
     LOG_DBG("CSS", "Cache version mismatch (got %u, expected %u), removing stale cache for rebuild", version,
             CssParser::CSS_CACHE_VERSION);
     // Explicitly close() file before calling Storage.remove()
@@ -1788,60 +1811,108 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
     return CacheLoadResult::Invalid;
   }
 
-  auto selectorBuffer = ruleCount > 0 ? makeUniqueNoThrow<char[]>(MAX_STORED_KEY_LENGTH) : nullptr;
-  if (ruleCount > 0 && !selectorBuffer) {
-    clear();
-    return CacheLoadResult::LowMemory;
+  if (version == PREVIOUS_CSS_CACHE_VERSION) {
+    // Keep the one-time legacy decoder off the normal loader's stack frame.
+    const auto loadPrevious = [this, &file, ruleCount]() __attribute__((noinline)) -> CacheLoadResult {
+      struct Scratch {
+        char selector[MAX_STORED_KEY_LENGTH];
+        uint8_t wire[STYLE_WIRE_BYTES];
+        CssStyle style;
+      };
+      auto scratch = ruleCount ? makeUniqueNoThrow<Scratch>() : nullptr;
+      if (ruleCount && !scratch) {
+        clear();
+        return CacheLoadResult::LowMemory;
+      }
+      for (uint16_t i = 0; i < ruleCount; ++i) {
+        uint16_t length = 0;
+        if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH ||
+            file.read(scratch->selector, length) != length ||
+            file.read(scratch->wire, sizeof(scratch->wire)) != sizeof(scratch->wire) ||
+            !decodeStyleWire(scratch->wire, scratch->style)) {
+          clear();
+          return CacheLoadResult::Invalid;
+        }
+        KeyPieces key;
+        key.add(std::string_view(scratch->selector, length));
+        const auto result = insertOrMerge(key, scratch->style);
+        if (result != RuleInsertResult::Inserted) {
+          clear();
+          return result == RuleInsertResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
+        }
+      }
+      if (file.available() != 0) {
+        clear();
+        return CacheLoadResult::Invalid;
+      }
+      return CacheLoadResult::Complete;
+    };
+    return loadPrevious();
   }
 
-  // Read each rule
+  {
+    uint16_t styleCount = 0;
+    if (file.read(&styleCount, sizeof(styleCount)) != sizeof(styleCount) || styleCount > MAX_UNIQUE_STYLES ||
+        (ruleCount && !styleCount)) {
+      clear();
+      return CacheLoadResult::Invalid;
+    }
+    const auto capacity = ensureStyleCapacity(styleCount);
+    if (capacity != PoolResult::Ready) {
+      clear();
+      return capacity == PoolResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
+    }
+    for (uint16_t i = 0; i < styleCount; ++i) {
+      uint8_t wire[STYLE_WIRE_BYTES];
+      if (file.read(wire, sizeof(wire)) != sizeof(wire) || !decodeStyleWire(wire, stylePool_[i])) {
+        clear();
+        return CacheLoadResult::Invalid;
+      }
+    }
+    styleCount_ = styleCount;
+  }
+
+  // Append in source order, then sort the index once. This preserves cascade
+  // order in the offsets without moving the index for every inserted rule.
+  uint16_t previousLength = 0;
+  uint32_t previousOffset = 0;
   for (uint16_t i = 0; i < ruleCount; ++i) {
-    // Read selector string
-    uint16_t selectorLen = 0;
-    if (file.read(&selectorLen, sizeof(selectorLen)) != sizeof(selectorLen)) {
+    uint16_t header[2] = {};
+    if (file.read(header, sizeof(header)) != sizeof(header) || header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH ||
+        header[1] >= styleCount_) {
       clear();
       return CacheLoadResult::Invalid;
     }
-
-    if (selectorLen == 0 || selectorLen > MAX_STORED_KEY_LENGTH) {
-      LOG_DBG("CSS", "Invalid selector length in cache: %u", selectorLen);
+    const uint16_t length = header[0];
+    const size_t required = static_cast<size_t>(selectorPoolSize_) + length;
+    const auto capacity = ensureSelectorPoolCapacity(required);
+    if (capacity != PoolResult::Ready) {
+      clear();
+      return capacity == PoolResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
+    }
+    char* destination = selectorPool_.get() + selectorPoolSize_;
+    if (file.read(destination, length) != length) {
       clear();
       return CacheLoadResult::Invalid;
     }
-
-    if (file.read(selectorBuffer.get(), selectorLen) != selectorLen) {
+    for (uint16_t j = 0; j < length; ++j) destination[j] = asciiToLower(destination[j]);
+    if (length == previousLength && memcmp(destination, selectorPool_.get() + previousOffset, length) == 0) {
       clear();
       return CacheLoadResult::Invalid;
     }
-
-    uint8_t styleWire[STYLE_WIRE_BYTES];
-    if (file.read(styleWire, sizeof(styleWire)) != sizeof(styleWire)) {
-      clear();
-      return CacheLoadResult::Invalid;
-    }
-
-    CssStyle style;
-    if (!decodeStyleWire(styleWire, style)) {
-      clear();
-      return CacheLoadResult::Invalid;
-    }
-
-    KeyPieces key;
-    key.add(std::string_view(selectorBuffer.get(), selectorLen));
-    const RuleInsertResult insertResult = insertOrMerge(key, style);
-    if (insertResult == RuleInsertResult::OutOfMemory) {
-      clear();
-      return CacheLoadResult::LowMemory;
-    }
-    if (insertResult == RuleInsertResult::Limit) {
-      clear();
-      return CacheLoadResult::Invalid;
-    }
-    if (insertResult == RuleInsertResult::Merged) {
-      LOG_DBG("CSS", "Duplicate selector in CSS cache");
-      clear();
-      return CacheLoadResult::Invalid;
-    }
+    previousOffset = selectorPoolSize_;
+    previousLength = length;
+    entries_[entryCount_++] = {selectorPoolSize_, header[1], length};
+    selectorPoolSize_ = static_cast<uint32_t>(required);
+    noteRuleShape(std::string_view(destination, length));
+  }
+  if (entryCount_ > 1) {
+    std::sort(entries_.get(), entries_.get() + entryCount_, [this](const SelectorEntry& a, const SelectorEntry& b) {
+      const auto aKey = std::string_view(selectorPool_.get() + a.offset, a.length);
+      const auto bKey = std::string_view(selectorPool_.get() + b.offset, b.length);
+      const int order = aKey.compare(bKey);
+      return order != 0 ? order < 0 : a.offset > b.offset;
+    });
   }
 
   if (file.available() != 0) {

@@ -40,6 +40,13 @@ static HardwareSerial& logSerial = Serial;
 #endif
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
+void setSerialDiagnosticsEnabled(bool enabled);
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+bool tryLockSerialDiagnosticsOutput();
+void unlockSerialDiagnosticsOutput();
+void markSerialDiagnosticsLineDirty();
+bool recoverSerialDiagnosticsOutput();
+#endif
 
 #ifdef ENABLE_SERIAL_LOG
 #if LOG_LEVEL >= 0

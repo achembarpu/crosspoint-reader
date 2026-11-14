@@ -104,7 +104,7 @@ TEST(EmDashLineBreaking, MixedCjkMultiEmDashStaysTogether) {
 
 TEST(Hyphenation, EmergencyWrapRespectsTheSingleSettingForEachJustification) {
   Hyphenator::setPreferredLanguage("en");
-  for (const auto alignment : {CssTextAlign::Justify, CssTextAlign::BalancedJustify}) {
+  for (const auto alignment : {CssTextAlign::Justify, CssTextAlign::BalancedSpacing}) {
     for (const bool enabled : {false, true}) {
       GfxRenderer renderer;
       BlockStyle style;
@@ -225,14 +225,13 @@ TEST(PartialLineLayout, LastEmittedLineStillJustifiesWhenMoreTextRemains) {
         renderer, 0, 80,
         [&](std::unique_ptr<TextBlock> line, auto) {
           ASSERT_EQ(line->wordCount(), 2);
-          // A 4 px natural space may grow by at most another 4 px.
-          EXPECT_EQ(line->wordXpos(1), 32);
+          EXPECT_EQ(line->wordXpos(1), 56);  // The second word ends at the right margin.
         },
         true, 0, 100, 1);
   }
 }
 
-TEST(Justification, LimitsSparseGapsButStillFillsNearlyFullLines) {
+TEST(Justification, FillsSparseAndNearlyFullLines) {
   for (const bool hyphenation : {false, true}) {
     for (const uint16_t width : {uint16_t{56}, uint16_t{80}}) {
       GfxRenderer renderer;
@@ -246,18 +245,98 @@ TEST(Justification, LimitsSparseGapsButStillFillsNearlyFullLines) {
           [&](std::unique_ptr<TextBlock> line, auto) {
             ASSERT_EQ(line->wordCount(), 2);
             EXPECT_EQ(line->wordXpos(0), 0);
-            EXPECT_EQ(line->wordXpos(1), 32);  // 24 px word, 4 px natural + 4 px expansion
+            EXPECT_EQ(line->wordXpos(1), width - 24);
           },
           true, 0, 100, 1);
     }
   }
 }
 
+TEST(Justification, DistributesRemainderPixelsAndLeavesLastLineNatural) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Justify;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    for (const char* word : {"a", "b", "c", "longword"}) text.addWord(word, EpdFontFamily::REGULAR);
+    std::vector<Line> lines;
+    text.layoutAndExtractLines(renderer, 0, 49, [&](std::unique_ptr<TextBlock> line, auto) {
+      auto& current = lines.emplace_back();
+      for (uint16_t i = 0; i < line->wordCount(); ++i) {
+        current.words.emplace_back(line->wordText(i));
+        current.xpos.push_back(line->wordXpos(i));
+      }
+    });
+    ASSERT_GE(lines.size(), 2u);
+    ASSERT_EQ(lines[0].words, (std::vector<std::string>{"a", "b", "c"}));
+    EXPECT_EQ(lines[0].xpos.back() + 8, 49);
+    EXPECT_LE(std::abs((lines[0].xpos[1] - lines[0].xpos[0]) - (lines[0].xpos[2] - lines[0].xpos[1])), 1);
+  }
+
+  GfxRenderer renderer;
+  BlockStyle style;
+  style.alignment = CssTextAlign::Justify;
+  style.textIndentDefined = true;
+  ParsedText lastLine(false, false, style, 0);
+  lastLine.addWord("a", EpdFontFamily::REGULAR);
+  lastLine.addWord("b", EpdFontFamily::REGULAR);
+  lastLine.layoutAndExtractLines(renderer, 0, 49, [&](std::unique_ptr<TextBlock> line, auto) {
+    ASSERT_EQ(line->wordCount(), 2);
+    EXPECT_EQ(line->wordXpos(1), 12);  // 8 px glyph plus natural 4 px space.
+  });
+}
+
+TEST(Justification, DistributesRemainderPixelsInRtlText) {
+  GfxRenderer renderer;
+  BlockStyle style;
+  style.alignment = CssTextAlign::Justify;
+  style.isRtl = true;
+  style.textIndentDefined = true;
+  ParsedText text(false, false, style, 0);
+  for (const char* word : {"א", "ב", "ג", "ארוךארוך"}) text.addWord(word, EpdFontFamily::REGULAR);
+  text.layoutAndExtractLines(
+      renderer, 0, 49,
+      [&](std::unique_ptr<TextBlock> line, auto) {
+        ASSERT_EQ(line->wordCount(), 3);
+        const auto left = std::min({line->wordXpos(0), line->wordXpos(1), line->wordXpos(2)});
+        const auto right = std::max({line->wordXpos(0), line->wordXpos(1), line->wordXpos(2)}) + 8;
+        EXPECT_EQ(left, 0);
+        EXPECT_EQ(right, 49);
+      },
+      true, 0, 100, 1);
+}
+
+TEST(Justification, LongSparseParagraphDoesNotSaturateLineCosts) {
+  GfxRenderer renderer;
+  BlockStyle style;
+  style.alignment = CssTextAlign::Justify;
+  style.textIndentDefined = true;
+  ParsedText text(false, false, style, 0);
+  text.addWord("a", EpdFontFamily::REGULAR);
+  text.addWord("b", EpdFontFamily::REGULAR);
+  const std::string wideWord(99, 'w');  // 792 px, leaving no room for a second word.
+  text.addWord(wideWord.c_str(), EpdFontFamily::REGULAR);
+  for (int i = 0; i < 220; ++i) {
+    text.addWord("a", EpdFontFamily::REGULAR);
+    text.addWord(wideWord.c_str(), EpdFontFamily::REGULAR);
+  }
+  bool sawFirstLine = false;
+  text.layoutAndExtractLines(renderer, 0, 800, [&](std::unique_ptr<TextBlock> line, auto) {
+    if (sawFirstLine) return;
+    sawFirstLine = true;
+    ASSERT_EQ(line->wordCount(), 2);
+    EXPECT_STREQ(line->wordText(0), "a");
+    EXPECT_STREQ(line->wordText(1), "b");
+  });
+  EXPECT_TRUE(sawFirstLine);
+}
+
 TEST(Justification, BalancedOptionLimitsExpansionInBothLineBreakers) {
   for (const bool hyphenation : {false, true}) {
     GfxRenderer renderer;
     BlockStyle style;
-    style.alignment = CssTextAlign::BalancedJustify;
+    style.alignment = CssTextAlign::BalancedSpacing;
     style.textIndentDefined = true;
     ParsedText text(hyphenation, false, style, 0);
     for (const char* word : {"one", "two", "three"}) text.addWord(word, EpdFontFamily::REGULAR);
@@ -284,7 +363,7 @@ TEST(Justification, ChoosesBreaksThatReduceWideGapsAndRaggedEdges) {
 TEST(Justification, BalancedOptionAvoidsVeryShortLastLines) {
   GfxRenderer renderer;
   BlockStyle style;
-  style.alignment = CssTextAlign::BalancedJustify;
+  style.alignment = CssTextAlign::BalancedSpacing;
   style.textIndentDefined = true;
   ParsedText text(false, false, style, 0);
   for (const char* word : {"aaa", "bbbbb", "c", "d", "e", "fffff", "gg"}) {
@@ -309,7 +388,7 @@ TEST(Justification, SparseRtlLineStaysAnchoredAtRight) {
         renderer, 0, 80,
         [&](std::unique_ptr<TextBlock> line, auto) {
           ASSERT_EQ(line->wordCount(), 2);
-          EXPECT_EQ(line->wordXpos(0), 24);
+          EXPECT_EQ(line->wordXpos(0), 0);
           EXPECT_EQ(line->wordXpos(1), 56);
         },
         true, 0, 100, 1);

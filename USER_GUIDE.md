@@ -281,17 +281,17 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 
 - **Reader Line Spacing**: Space added between lines, as a percentage of font size: 0%, +10%, +20% (default), +30%, +45%, +60%, or +75%.
 
-- **Reader Word Spacing**: Set the natural space between words from 50% to 200% of the font's usual space width; 100% is the default. Justified text can add more space to fit a line, within the alignment's limit.
+- **Reader Word Spacing**: Set the natural space between words from 50% to 200% of the font's usual space width; 100% is the default. Justify can add more space to fill a line; Balanced spacing limits that expansion.
 
 - **Reader Character Spacing**: Adjust the space between characters from −2 to +2 pixels; 0 is the default. This is separate from word spacing.
 
 - **Reader Screen Margin**: Controls the screen margins in Reading Mode between 5 and 40 pixels in 5-pixel increments.
 
-- **Reader Paragraph Alignment**: Choose Justify (default), Left, Center, Right, Book's Style, or Balanced justify. Both justified options limit large word gaps, so sparse lines may stop short of the margin. Balanced justify keeps gaps tighter and, when laying out a whole paragraph without hyphenation, gives them more weight when choosing line breaks and tries to avoid very short final lines.
+- **Reader Paragraph Alignment**: Choose Justify (default), Left, Center, Right, Book's Style, or Balanced spacing. Justify fills both margins on non-final lines when there are spaces to expand; narrow lines can have large gaps, especially with hyphenation off. Balanced spacing limits gap expansion, so lines can stop short of the margin. When laying out a whole paragraph without hyphenation, both options weigh gap size when choosing breaks and try to avoid very short final lines.
 
 - **Embedded Style**: Whether to use the EPUB file's embedded HTML and CSS stylisation and formatting; options are "ON" or "OFF".
 
-- **Hyphenation**: Allow automatic word breaks in Reading Mode; the default is OFF. This switch applies to every alignment, including Balanced justify. When it is off, a word wider than the page may still wrap, but no hyphen is inserted. When it is on, headings keep words whole when they fit on a line by themselves. Korean text wraps only at spaces when OFF; when ON, a Korean word may also wrap at the end of a line between syllables or where it meets digits, Latin letters, or brackets (no hyphen is drawn).
+- **Hyphenation**: Allow automatic word breaks in Reading Mode; the default is OFF. This switch applies to every alignment, including Balanced spacing. When it is off, a word wider than the page may still wrap, but no hyphen is inserted. When it is on, headings keep words whole when they fit on a line by themselves. Korean text wraps only at spaces when OFF; when ON, a Korean word may also wrap at the end of a line between syllables or where it meets digits, Latin letters, or brackets (no hyphen is drawn).
 
 - **Reading Orientation**: Set the screen orientation for reading EPUB files:
   
@@ -650,6 +650,8 @@ For the Picco's 480 × 800 screen, these are useful starting points, not a ranki
 - **Libron**: another serif designed for e-readers, with Latin coverage.
 
 Try 16 or 18 pt, text anti-aliasing on, and the default line spacing first; adjust to your eyesight and lighting. The point-size setting controls rasterization and is not the physical point size on the Picco's 235 PPI display. Text appearance also depends on the chosen font and display waveform. Literata, Atkinson Hyperlegible Next, and Libron are available in **Manage Fonts**; they are not bundled with the firmware.
+
+Readers differ: a [study of digital reading](https://jeffhuang.com/papers/Readability_TOCHI22.pdf) found that the font associated with fastest reading varied between people. It did not test the Picco, so try a few fonts and sizes on your own screen.
 
 If the reader shows **Damaged font file**, a `.cpfont` file on the SD card is broken (for example, from an interrupted copy). The affected characters are drawn blank. Delete the font family's folder and install it again.
 

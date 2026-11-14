@@ -698,7 +698,7 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
   if (effectivePreserveWhitespace) {
     currentTextBlock->suppressFirstLineIndent();
     auto& style = currentTextBlock->getBlockStyle();
-    if (cssIsJustified(style.alignment)) style.alignment = CssTextAlign::Left;
+    if (cssDistributesSpaces(style.alignment)) style.alignment = CssTextAlign::Left;
   }
 
   // Determine font style from depth-based tracking and CSS effective style

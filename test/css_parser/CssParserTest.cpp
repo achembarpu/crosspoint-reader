@@ -248,7 +248,7 @@ TEST_F(CssParserTest, FontInheritanceCacheRejectsOldVersion) {
     ASSERT_TRUE(writer.saveToCache(complete));
     auto bytes = readCache();
     ASSERT_FALSE(bytes.empty());
-    bytes[0] = CssParser::CSS_CACHE_VERSION - 1;
+    bytes[0] = CssParser::CSS_CACHE_VERSION - 2;
     writeCache(bytes);
     CssParser reader(cachePath());
     EXPECT_EQ(reader.inspectCache(), CssParser::CacheStatus::Invalid);
@@ -267,14 +267,14 @@ TEST_F(CssParserTest, PartialCacheIsValidatedDuringInspection) {
   EXPECT_EQ(writer.inspectCache(), CssParser::CacheStatus::Invalid);
 }
 
-TEST_F(CssParserTest, CompleteCacheDefersPayloadValidationToHydration) {
+TEST_F(CssParserTest, CompleteCacheIsValidatedDuringInspection) {
   CssParser writer(cachePath());
   ASSERT_EQ(loadCss(writer, ".a { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(writer.saveToCache(true));
 
   const auto size = fs::file_size(cacheFile());
   fs::resize_file(cacheFile(), size - 1);
-  EXPECT_EQ(writer.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(writer.inspectCache(), CssParser::CacheStatus::Invalid);
 
   CssParser reader(cachePath());
   EXPECT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Invalid);
@@ -309,9 +309,7 @@ TEST_F(CssParserTest, CacheHydrationRejectsInvalidStyleEnumBytes) {
 
   const std::vector<uint8_t> validCache = readCache();
   ASSERT_GE(validCache.size(), kCacheHeaderBytes + sizeof(uint16_t));
-  uint16_t selectorLength = 0;
-  memcpy(&selectorLength, validCache.data() + kCacheHeaderBytes, sizeof(selectorLength));
-  const size_t styleOffset = kCacheHeaderBytes + sizeof(selectorLength) + selectorLength;
+  const size_t styleOffset = kCacheHeaderBytes + sizeof(uint16_t);
 
   std::vector<size_t> enumOffsets = {0, 1, 2, 3, 4};
   for (size_t i = 0; i < kStyleLengthFieldCount; ++i) {
@@ -328,6 +326,7 @@ TEST_F(CssParserTest, CacheHydrationRejectsInvalidStyleEnumBytes) {
     writeCache(corruptedCache);
 
     CssParser reader(cachePath());
+    EXPECT_EQ(reader.inspectCache(), CssParser::CacheStatus::Invalid);
     EXPECT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Invalid);
     EXPECT_TRUE(reader.empty());
   }
@@ -591,9 +590,7 @@ TEST_F(CssParserTest, CacheHydrationRejectsNonFiniteStyleLengths) {
 
   const std::vector<uint8_t> validCache = readCache();
   ASSERT_GE(validCache.size(), kCacheHeaderBytes + sizeof(uint16_t));
-  uint16_t selectorLength = 0;
-  memcpy(&selectorLength, validCache.data() + kCacheHeaderBytes, sizeof(selectorLength));
-  const size_t firstLengthOffset = kCacheHeaderBytes + sizeof(selectorLength) + selectorLength + kStyleEnumPrefixBytes;
+  const size_t firstLengthOffset = kCacheHeaderBytes + sizeof(uint16_t) + kStyleEnumPrefixBytes;
 
   using LengthValue = decltype(CssLength::value);
   for (const LengthValue invalidValue :
@@ -685,4 +682,75 @@ TEST_F(CssParserTest, DescendantRetriesWholeChildChain) {
   const auto style = parser.resolveStyle("p", "", "", ancestors, 3);
   EXPECT_EQ(style.fontWeight, CssFontWeight::Bold);
   EXPECT_FALSE(style.hasFontStyle());
+}
+
+TEST_F(CssParserTest, CompactCacheInspectionRejectsInvalidReferencesAndAdjacentRules) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(loadCss(writer, ".a { font-weight: bold; } .b { font-style: italic; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  const auto original = readCache();
+  uint16_t styleCount = 0;
+  memcpy(&styleCount, original.data() + kCacheHeaderBytes, sizeof(styleCount));
+  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 13 + sizeof(uint32_t);
+  const size_t firstRule = kCacheHeaderBytes + sizeof(styleCount) + styleCount * styleBytes;
+  uint16_t length = 0;
+  memcpy(&length, original.data() + firstRule, sizeof(length));
+  ASSERT_EQ(length, 2u);
+  const size_t firstIndex = firstRule + sizeof(length);
+  const size_t secondRule = firstRule + 2 * sizeof(uint16_t) + length;
+  ASSERT_LT(secondRule + sizeof(length) + length, original.size());
+
+  auto invalidIndex = original;
+  memcpy(invalidIndex.data() + firstIndex, &styleCount, sizeof(styleCount));
+  writeCache(invalidIndex);
+  EXPECT_EQ(writer.inspectCache(), CssParser::CacheStatus::Invalid);
+  EXPECT_EQ(writer.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+
+  auto duplicate = original;
+  memcpy(duplicate.data() + secondRule + 2 * sizeof(uint16_t), original.data() + firstRule + 2 * sizeof(uint16_t),
+         length);
+  writeCache(duplicate);
+  EXPECT_EQ(writer.inspectCache(), CssParser::CacheStatus::Invalid);
+  EXPECT_EQ(writer.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+}
+
+TEST_F(CssParserTest, UpgradesPreviousCacheWithoutChangingRules) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(loadCss(writer, ".z { font-style: italic; } .a { font-weight: bold; } .z { font-weight: normal; }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  const auto compact = readCache();
+  uint16_t ruleCount = 0, styleCount = 0;
+  memcpy(&ruleCount, compact.data() + 2, sizeof(ruleCount));
+  memcpy(&styleCount, compact.data() + 4, sizeof(styleCount));
+  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 13 + sizeof(uint32_t);
+  std::vector<uint8_t> legacy = {19, compact[1], compact[2], compact[3]};
+  size_t pos = 6 + styleCount * styleBytes;
+  for (uint16_t i = 0; i < ruleCount; ++i) {
+    uint16_t length = 0, index = 0;
+    memcpy(&length, compact.data() + pos, sizeof(length));
+    memcpy(&index, compact.data() + pos + sizeof(length), sizeof(index));
+    pos += 2 * sizeof(uint16_t);
+    ASSERT_LT(index, styleCount);
+    ASSERT_LE(pos + length, compact.size());
+    legacy.insert(legacy.end(), reinterpret_cast<const uint8_t*>(&length),
+                  reinterpret_cast<const uint8_t*>(&length) + sizeof(length));
+    legacy.insert(legacy.end(), compact.begin() + pos, compact.begin() + pos + length);
+    legacy.insert(legacy.end(), compact.begin() + 6 + index * styleBytes,
+                  compact.begin() + 6 + (index + 1) * styleBytes);
+    pos += length;
+  }
+  writeCache(legacy);
+  CssParser reader(cachePath());
+  EXPECT_EQ(reader.inspectCache(), CssParser::CacheStatus::LegacyComplete);
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  const auto original = writer.resolveStyle("p", "a z");
+  const auto upgraded = reader.resolveStyle("p", "a z");
+  EXPECT_EQ(original.fontStyle, upgraded.fontStyle);
+  EXPECT_EQ(original.fontWeight, upgraded.fontWeight);
+  Storage.failNextRename(cacheTempFile().string(), cacheFile().string());
+  EXPECT_FALSE(reader.saveToCache(true));
+  EXPECT_EQ(readCache(), legacy);
+  ASSERT_TRUE(reader.saveToCache(true));
+  EXPECT_EQ(reader.inspectCache(), CssParser::CacheStatus::Complete);
 }

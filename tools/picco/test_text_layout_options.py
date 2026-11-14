@@ -25,15 +25,15 @@ def main() -> None:
                 "0:WAIT:SCREEN:.*Line Spacing.*Alignment",
             ]
             run_scenario(root, name, open_layout + [
-                "600:TAP:180,720", "0:WAIT:SCREEN:.*Alignment.*Balanced justify",
-                "600:TAP:240,575", "0:WAIT:SCREEN:.*Line Spacing.*Alignment.*Balanced justify.*Screen Margin",
+                "600:TAP:180,720", "0:WAIT:SCREEN:.*Alignment.*Balanced spacing",
+                "600:TAP:240,575", "0:WAIT:SCREEN:.*Line Spacing.*Alignment.*Balanced spacing.*Screen Margin",
                 "500:QUIT",
             ], [], [])
             settings = json.loads((config / "settings.json").read_text())
             assert settings["paragraphAlignment"] == 5, settings
             assert settings["hyphenationEnabled"] == hyphenation, settings
             run_scenario(root, name, open_layout + [
-                "0:WAIT:SCREEN:.*Line Spacing.*Alignment.*Balanced justify.*Screen Margin", "500:QUIT",
+                "0:WAIT:SCREEN:.*Line Spacing.*Alignment.*Balanced spacing.*Screen Margin", "500:QUIT",
             ], [], [])
             settings = json.loads((config / "settings.json").read_text())
             assert settings["paragraphAlignment"] == 5, settings

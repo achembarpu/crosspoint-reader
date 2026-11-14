@@ -299,7 +299,7 @@ TEST_F(ChapterHtmlSlimParserTest, LineBreakGapMeasurementsAreBounded) {
   auto breaks = text.computeLineBreaks(renderer, 0, 480, widths, text.wordContinues, text.wordNoSpaceBefore);
   const std::vector<size_t> expected = {13, 26, 39, 52, 65, 78, 91, 104, 117, 130, 143, 156, 169, 180};
   EXPECT_EQ(breaks, expected);
-  EXPECT_LE(renderer.spaceAdvanceCalls, 1718u);
+  EXPECT_LE(renderer.spaceAdvanceCalls, 1500u);
 }
 
 TEST_F(ChapterHtmlSlimParserTest, LineBreakGapCachePreservesMixedBoundaries) {
@@ -319,6 +319,21 @@ TEST_F(ChapterHtmlSlimParserTest, LineBreakGapCachePreservesMixedBoundaries) {
   const std::vector<size_t> expected = {4,  9,  13, 19, 22, 27, 32, 36, 40,  43,  50,  53,  61,
                                         64, 70, 73, 81, 84, 89, 94, 98, 102, 105, 113, 117, 124};
   EXPECT_EQ(breaks, expected);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, LargeLineGapsKeepFullPrecision) {
+  renderer.spaceAdvanceOverride = 40000;
+  ParsedText text;
+  for (int i = 0; i < 24; ++i) text.addWord("word", EpdFontFamily::REGULAR);
+  auto widths = text.calculateWordWidths(renderer, 0);
+  renderer.spaceAdvanceCalls = 0;
+  const auto actual = text.computeLineBreaks(renderer, 0, 100000, widths, text.wordContinues, text.wordNoSpaceBefore);
+  const auto calls = renderer.spaceAdvanceCalls;
+  renderer.sdFont = true;
+  renderer.spaceAdvanceCalls = 0;
+  const auto uncached = text.computeLineBreaks(renderer, 0, 100000, widths, text.wordContinues, text.wordNoSpaceBefore);
+  EXPECT_EQ(actual, uncached);
+  EXPECT_EQ(calls, renderer.spaceAdvanceCalls);
 }
 
 TEST_F(ChapterHtmlSlimParserTest, DynamicFontsKeepRetryingGapMeasurements) {
@@ -714,6 +729,46 @@ TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
   std::filesystem::remove(path);
 }
 
+TEST(SectionPageWrite, RejectsEveryFailedWriteWithoutPublishingSuccess) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-write-failure.bin";
+  Page page;
+  const std::vector<std::string> words{"ordinary"};
+  const std::vector<int16_t> positions{0};
+  const std::vector<EpdFontFamily::Style> styles{EpdFontFamily::REGULAR};
+  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
+  ASSERT_TRUE(block->valid());
+  page.elements.push_back(std::make_unique<PageLine>(std::move(block), -12, 37));
+  page.elements.push_back(std::make_unique<PageHorizontalRule>(20, 2, 3, 4));
+  page.elements.push_back(std::make_unique<PageDropCap>(1, 256, EpdFontFamily::REGULAR, "A", 1, 2));
+  const CssBorderSide sides[4]{};
+  page.elements.push_back(std::make_unique<PageBorderBox>(10, 12, sides, true, 2, 3));
+  ASSERT_TRUE(page.addLink("chapter.xhtml", 1, 2, 3, 4));
+  page.addFootnote("1", "chapter.xhtml#note");
+  size_t writes = 0;
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    HalFileTest::writeCalls = 0;
+    ASSERT_TRUE(page.serialize(file));
+    writes = HalFileTest::writeCalls;
+  }
+  for (bool shortWrite : {false, true}) {
+    for (size_t failed = 0; failed < writes; ++failed) {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "wb"));
+      if (shortWrite) {
+        HalFileTest::writesBeforeShort = static_cast<int>(failed);
+      } else {
+        HalFileTest::writesBeforeFailure = static_cast<int>(failed);
+      }
+      EXPECT_FALSE(page.serialize(file)) << "write " << failed << " of " << writes << ", short=" << shortWrite;
+      HalFileTest::writesBeforeFailure = -1;
+      HalFileTest::writesBeforeShort = -1;
+    }
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
   const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-line-cache.bin";
   const std::vector<std::string> words{"ordinary"};
@@ -725,7 +780,9 @@ TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
+    HalFileTest::writeCalls = 0;
     ASSERT_TRUE(line.serialize(output));
+    EXPECT_EQ(HalFileTest::writeCalls, 5u);
   }
   {
     HalFile input;

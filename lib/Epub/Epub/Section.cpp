@@ -13,6 +13,7 @@
 #include "Epub/css/CssParser.h"
 #include "Page.h"
 #include "SectionPath.h"
+#include "SectionTableWriter.h"
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
 
@@ -84,7 +85,7 @@ namespace {
 // v73: TrueType vector fonts load and advance .notdef for missing glyphs.
 // v74: TrueType advances defer rounding until pixel placement.
 // v75: Improve justified line breaks and spacing, and fix inline font boundaries.
-constexpr uint8_t SECTION_FILE_VERSION = 75;
+constexpr uint8_t SECTION_FILE_VERSION = 76;
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
 // crash-interrupted .bin therefore carries version 0, which loadSectionFile rejects
@@ -610,7 +611,10 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
       LOG_ERR("SCT", "Failed to write LUT due to invalid page positions");
       return failCommit();
     }
-    serialization::writePod(file, entry.fileOffset);
+  }
+  if (!sectionCache::writeTable<uint32_t>(file, build_->lut, [](const auto& entry) { return entry.fileOffset; })) {
+    LOG_ERR("SCT", "Failed to write page offsets");
+    return failCommit();
   }
 
   // Write anchor-to-page map for fragment navigation (e.g. footnote targets). For a
@@ -629,19 +633,23 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   }
 
   const uint32_t paragraphLutOffset = file.position();
-  serialization::writePod(file, static_cast<uint16_t>(build_->lut.size()));
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.paragraphIndex);
+  if (!serialization::tryWritePod(file, static_cast<uint16_t>(build_->lut.size())) ||
+      !sectionCache::writeTable<uint16_t>(file, build_->lut, [](const auto& entry) { return entry.paragraphIndex; })) {
+    LOG_ERR("SCT", "Failed to write paragraph lookup");
+    return failCommit();
   }
 
   const uint32_t liLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.listItemIndex);
+  if (!sectionCache::writeTable<uint16_t>(file, build_->lut, [](const auto& entry) { return entry.listItemIndex; })) {
+    LOG_ERR("SCT", "Failed to write list-item lookup");
+    return failCommit();
   }
 
   const uint32_t visibleLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.visibleTextOffset);
+  if (!sectionCache::writeTable<uint32_t>(file, build_->lut,
+                                          [](const auto& entry) { return entry.visibleTextOffset; })) {
+    LOG_ERR("SCT", "Failed to write visible-text lookup");
+    return failCommit();
   }
 
   if (asPartial) {
@@ -821,28 +829,8 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
     return nullptr;
   }
 
-  const size_t fileSize = f.size();
-  uint32_t lutOffset = 0;
-  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 5) || !serialization::tryReadPod(f, lutOffset)) return nullptr;
-  const uint64_t pageEntry = static_cast<uint64_t>(lutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
-  uint32_t pagePos = 0;
-  if (lutOffset < HEADER_SIZE || pageEntry + sizeof(uint32_t) > fileSize || !f.seek(pageEntry) ||
-      !serialization::tryReadPod(f, pagePos))
-    return nullptr;
-
-  // Read this page's visible-codepoint start offset from the visible-offset LUT (last header slot)
-  // in the same open handle, so the reader can persist progress without reopening the section file
-  // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
-  uint32_t visibleLutOffset = 0;
-  if (!f.seek(HEADER_SIZE - sizeof(uint32_t)) || !serialization::tryReadPod(f, visibleLutOffset)) return nullptr;
   uint32_t visibleTextOffset = 0;
-  const uint64_t visibleEntry =
-      static_cast<uint64_t>(visibleLutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
-  if (visibleLutOffset < HEADER_SIZE || visibleEntry + sizeof(uint32_t) > fileSize || !f.seek(visibleEntry) ||
-      !serialization::tryReadPod(f, visibleTextOffset) || pagePos < HEADER_SIZE || pagePos >= fileSize)
-    return nullptr;
-
-  if (!f.seek(pagePos)) return nullptr;
+  if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset)) return nullptr;
   auto p = Page::deserialize(f);
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
