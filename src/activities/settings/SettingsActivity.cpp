@@ -27,7 +27,6 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
-#include "PiccoBackupActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
@@ -68,6 +67,7 @@ bool showOnDevice(const SettingInfo& setting) {
 // End = not a row here: other categories (KOReader Sync, Status Bar, ...)
 // only group the web UI; their rows live on their own sub-screens.
 SettingsSection sectionFor(const SettingInfo& setting) {
+  if (setting.category == StrId::STR_DEVELOPER_SETTINGS) return SettingsSection::Developer;
   if (setting.valuePtr == &CrossPointSettings::libraryUseMetadata ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
       setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder) {
@@ -148,9 +148,11 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
   if (BoardConfig::isPicco()) {
-    addAction(SettingsSection::General, StrId::STR_PREPARE_USB_BACKUP, SettingAction::PrepareUsbBackup);
+    addAction(SettingsSection::General, StrId::STR_DEVELOPER_SETTINGS, SettingAction::Developer);
+    addAction(SettingsSection::Developer, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
+  } else {
+    addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
   }
-  addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
   rebuildRowItems();
 }
@@ -226,6 +228,10 @@ void SettingsActivity::toggleSelectedSetting() {
   const auto& setting = settings[selectedSetting];
   const bool sleepScreenChanged = setting.valuePtr == &CrossPointSettings::sleepScreen;
   const bool quickResumeTimeoutChanged = setting.valuePtr == &CrossPointSettings::quickResumeSleepScreen;
+#if FREEINK_DEVICE_PICCO
+  const bool diagnosticSetting = setting.valuePtr == &CrossPointSettings::diagnosticsEnabled;
+  const uint8_t previousDiagnostics = SETTINGS.diagnosticsEnabled;
+#endif
 
   if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
     openSleepTimeoutPicker();
@@ -416,11 +422,11 @@ void SettingsActivity::toggleSelectedSetting() {
         requestUpdate();
         return;
       }
-      case SettingAction::PrepareUsbBackup:
-        if (auto activity = makeUniqueNoThrow<PiccoBackupActivity>(renderer, mappedInput)) {
-          startActivityForResult(std::move(activity), nullptr);
+      case SettingAction::Developer:
+        if (auto activity = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, SettingsSection::Developer)) {
+          startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
         } else {
-          LOG_ERR("SETTINGS", "OOM: PiccoBackupActivity");
+          LOG_ERR("SETTINGS", "OOM: developer settings");
         }
         break;
       case SettingAction::About:
@@ -440,7 +446,17 @@ void SettingsActivity::toggleSelectedSetting() {
   }
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
+#if FREEINK_DEVICE_PICCO
+  const bool saved = SETTINGS.saveToFile();
+  if (diagnosticSetting && !saved) {
+    SETTINGS.diagnosticsEnabled = previousDiagnostics;
+    static constexpr StrId OPTIONS[] = {StrId::STR_CONFIRM};
+    optionPopup.show(StrId::STR_SETTINGS_SAVE_FAILED, OPTIONS, 1, 0, [](int) {});
+    LOG_ERR("SETTINGS", "Failed to save USB diagnostics setting");
+  }
+#else
   SETTINGS.saveToFile();
+#endif
   const auto valuePtr = setting.valuePtr;  // rebuildSettings() replaces `setting`
   rebuildSettings();
   applyUiSettingChange(valuePtr);
