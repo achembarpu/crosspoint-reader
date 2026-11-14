@@ -16,7 +16,7 @@ namespace fui = freeink::ui;
 namespace {
 constexpr int16_t ICON_SIZE = 32;
 // Row icons, indexed by SettingsSection.
-constexpr const freeink::Icon* SECTION_ICONS[SETTINGS_SECTION_COUNT] = {
+constexpr const freeink::Icon* SECTION_ICONS[ROOT_SETTINGS_SECTION_COUNT] = {
     &icon_settings_32, &icon_smartphone_32, &icon_book_open_32, &icon_pointer_32, &icon_library_32, &icon_wifi_32,
 };
 }  // namespace
@@ -48,7 +48,7 @@ void SettingsListActivity::loop() {
 // Rebuilds row labels; call when entering and after a section returns (the
 // UI language may have changed).
 void SettingsListActivity::rebuildRows() {
-  for (size_t i = 0; i < SETTINGS_SECTION_COUNT; ++i) {
+  for (size_t i = 0; i < rowItems_.size(); ++i) {
     auto& item = rowItems_[i];
     item.label = I18N.get(SETTINGS_SECTION_TITLES[i]);
     item.icon = fui::bitmapFromIcon(*SECTION_ICONS[i]);

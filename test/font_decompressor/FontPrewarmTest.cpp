@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "FontDecompressor.h"
@@ -132,6 +133,51 @@ TEST_F(FontDecompressorTest, ExtractsSparseGlyphsAcrossGroups) {
       EXPECT_EQ(decompressor.getStats().cacheMisses, 0u);
     }
   }
+}
+
+TEST_F(FontDecompressorTest, ExtractsGlyphsWhenContiguousGroupsAreStoredOutOfOrder) {
+  Fixture fixture(false);
+  std::swap(fixture.groups[0], fixture.groups[1]);
+  FontDecompressor decompressor;
+  ASSERT_EQ(decompressor.prewarmCache(&fixture.font, "JIGBA"), 0);
+  for (size_t i : {9u, 8u, 6u, 1u, 0u}) fixture.expectGlyph(decompressor, i);
+  EXPECT_EQ(decompressor.getStats().cacheMisses, 0u);
+}
+
+TEST_F(FontDecompressorTest, ExtractsSortedGlyphsAcrossSeveralOutOfOrderGroups) {
+  std::vector<EpdGlyph> glyphs(9);
+  for (auto& glyph : glyphs) {
+    glyph.width = 4;
+    glyph.height = 1;
+    glyph.dataLength = 1;
+  }
+  std::vector<EpdFontGroup> groups;
+  std::vector<uint8_t> compressed;
+  for (uint32_t first : {6u, 0u, 3u}) {
+    const auto bytes = deflateRaw(
+        {static_cast<uint8_t>(0xa0 + first), static_cast<uint8_t>(0xa1 + first), static_cast<uint8_t>(0xa2 + first)});
+    groups.push_back({static_cast<uint32_t>(compressed.size()), static_cast<uint32_t>(bytes.size()), 3, 3, first});
+    compressed.insert(compressed.end(), bytes.begin(), bytes.end());
+  }
+  const EpdUnicodeInterval interval{'A', 'I', 0};
+  EpdFontData font{};
+  font.bitmap = compressed.data();
+  font.glyph = glyphs.data();
+  font.intervals = &interval;
+  font.intervalCount = 1;
+  font.is2Bit = true;
+  font.groups = groups.data();
+  font.groupCount = groups.size();
+
+  FontDecompressor decompressor;
+  ASSERT_EQ(decompressor.prewarmCache(&font, "IGAECDB"), 0);
+  for (size_t i : {8u, 6u, 0u, 4u, 2u, 3u, 1u}) {
+    const auto* bitmap = decompressor.getBitmap(&font, &glyphs[i], i);
+    ASSERT_NE(bitmap, nullptr);
+    EXPECT_EQ(*bitmap, 0xa0 + i);
+  }
+  EXPECT_EQ(decompressor.getStats().cacheHits, 7u);
+  EXPECT_EQ(decompressor.getStats().cacheMisses, 0u);
 }
 
 TEST_F(FontDecompressorTest, BuiltInEnglishGlyphsMatchFallback) {

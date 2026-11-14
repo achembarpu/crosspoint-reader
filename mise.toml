@@ -77,6 +77,19 @@ run = [
   "python3 freeink-sdk/libs/display/FreeInkDisplay/test/host/run_picco.py",
 ]
 
+[tasks.test-picco-upload]
+description = "Check the Picco upload action using a fake uploader and port"
+run = "python3 tools/picco/check_upload_command.py"
+
+[tasks.test-picco-diagnostics]
+description = "Test Picco diagnostic transport, control, and host analysis"
+run = "python3 -m unittest discover -s test/picco_diagnostics -v"
+
+[tasks.test-picco-developer-web]
+description = "Test Picco developer settings through the simulator web API"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_developer_settings_web.py"
+
 [tasks.test-host]
 description = "Build and run the upstream host tests"
 run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"

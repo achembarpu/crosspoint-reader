@@ -7,44 +7,48 @@ description: Final checks and human handoff for completed firmware/build changes
 
 Run after implementation and main-agent self-review, before calling a firmware
 change ready or making an approved local commit. The main agent owns the result;
-reviewer output is evidence, not authority. This workflow has at most two review
-rounds per logical change, even when slot limits require dispatching in batches.
+any independent reviewer output is evidence, not authority.
 
 ## 1. Prepare the review candidate
 
 Record the human requirement, comparison base, changed files, and current diff,
 including uncommitted work and any SDK changes. Account for every hunk and
 identify unrelated user work. Finish self-review, relevant tests, and
-`./bin/clang-format-fix -g` before dispatch. Build early only when needed to
+`./bin/clang-format-fix -g` before review. Build early only when needed to
 resolve a concrete compilation or build-configuration question; the required
 final build belongs after review fixes.
 
 **Done when:** the candidate meets the requirement, every hunk is accounted for,
 and checks run or unavailable checks with their reasons are recorded.
 
-## 2. Dispatch the initial reviews
+## 2. Review the change
 
-Launch a separate independent read-only subagent for each axis, reserving a slot
-for the main agent. Never substitute the main agent for a reviewer:
+The main agent reviews the diff against the requirement and applicable risks:
+correctness, architecture, embedded resources and hardware, and user-facing
+strings and documentation. Use the relevant rubrics when they add useful detail;
+an axis with no affected behavior needs no separate review:
 
 - [review-correctness](../review-correctness/SKILL.md)
 - [review-architecture](../review-architecture/SKILL.md)
 - [review-embedded](../review-embedded/SKILL.md)
 - [review-i18n-docs](../review-i18n-docs/SKILL.md)
 
-Use fresh reviewer contexts where supported. Give each a compact packet: human
-requirement and constraints, repository path, comparison base, pinned diff and
-revision, review axis, and main-agent check results/log paths. Supply necessary
-human discussion without the main agent's analysis or verdict. Include this
-scope in every reviewer task:
+Work directly by default. Consider one focused independent reviewer when a
+specific high-impact or uncertain risk benefits from a fresh perspective enough
+to justify the extra context and coordination. Combine related risks in one
+review; do not dispatch one reviewer per axis by default. If delegation is
+requested or warranted, give each reviewer a compact packet: requirement and
+constraints, repository path, comparison base, candidate diff and revision,
+specific question, and relevant check results. Include this scope:
 "Inspect code, diffs, history, and recorded checks only. No file writes, tests,
 builds, or new diagnostics; request needed checks from the main agent."
 Reviewers read relevant rule sections and do not run handoff or publish.
 
-Keep the candidate unchanged while reviews run. Collect all four results before
-editing. A reviewer with no applicable changes may return a short explanation.
+Keep the candidate unchanged while independent reviews run, and collect their
+results before editing.
 
-**Done when:** all four initial results are recorded against the same candidate.
+**Done when:** applicable risks are reviewed against the candidate and any
+independent results are recorded.
 
 ## 3. Resolve findings as one batch
 
@@ -53,20 +57,15 @@ Explain rejected findings and keep unresolved disagreements visible. Decide
 which advisory cleanups belong to the requirement; defer unrelated improvements.
 Apply all accepted fixes together, then verify the whole diff yourself.
 
-Allow one targeted follow-up round only when fixes invalidate a review's
-conclusions about behavior, ownership, resource costs, interfaces, persistent
-formats, build compatibility, or user-facing information. Reuse the original
-reviewers, giving them the diff since their reviewed candidate and the findings
-to verify. Mechanical corrections, formatting, and comment-only changes receive
-main-agent verification unless they change a substantive contract. Record which
-final changes each review covers.
+Reassess fixes that change behavior, ownership, resource costs, interfaces,
+persistent formats, build compatibility, or user-facing information. The main
+agent normally verifies follow-up changes. If an independent follow-up is
+needed, reuse the reviewer for at most one targeted round limited to the changed
+diff and relevant findings. Run affected checks and report substantive
+unresolved concerns rather than starting automatic additional rounds.
 
-After this second round, fix verified problems and run affected checks. If a
-substantive concern or independently unreviewed material change remains, report
-it and leave handoff incomplete rather than starting an automatic third round.
-
-**Done when:** no verified finding remains unaddressed and independent reviews
-cover the final substantive changes within the two-round limit.
+**Done when:** verified findings are resolved and review covers the final
+substantive changes.
 
 ## 4. Complete final checks
 
@@ -101,7 +100,7 @@ the human's responsibility and must happen before a PR is opened. Never claim
 hardware verification yourself. Publication follows the root guide's human
 ownership policy and the [Git rule](../../rules/git-workflow.md).
 
-**Done when:** checks and independent reviews cover the final change, no verified
+**Done when:** checks and review cover the final change, no verified
 finding remains, and explicit human acceptance covers the described behavior,
 architecture, and maintenance responsibility. The hardware test plan is provided.
 If the human rejects the architecture, ask what must change and revise before

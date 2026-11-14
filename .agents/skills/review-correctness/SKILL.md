@@ -1,13 +1,13 @@
 ---
 name: review-correctness
-description: Read-only firmware-handoff review for regressions introduced or made reachable by the current diff; require concrete failure paths.
+description: Review a firmware diff for regressions introduced or made reachable by it; require concrete failure paths.
 ---
 
 # Correctness review
 
-Review only the pinned logical change; avoid a general subsystem audit.
-Inspect code and recorded checks only: no file writes, tests, builds, or new
-diagnostics. Request needed checks from the main agent.
+Review only the logical change; avoid a general subsystem audit. Independent
+reviewers inspect code and recorded checks only and request needed checks from
+the main agent; they do not write files or run tests, builds, or diagnostics.
 
 For every changed behavior:
 

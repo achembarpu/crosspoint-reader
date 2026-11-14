@@ -46,10 +46,16 @@ mise run test-guide-cover # exercise EPUB guide-cover selection in the simulator
 mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-image-reflow # verify image positions through layout changes
 mise run test-picco-drivers # simulator profile and SDK driver models
+mise run test-picco-diagnostics # diagnostic protocol, controls and analysis
+mise run test-picco-developer-web # developer settings web API and save failure
+mise run test-picco-upload # fake uploader and nonexistent port only
 mise run test-host      # upstream and Picco host regression tests
 ```
 
-The application binary is `.pio/build/picco/firmware.bin`. Do not use
+The application binary is `.pio/build/picco/firmware.bin`. PlatformIO also
+produces `firmware.factory.bin`; do not flash that misleading factory artifact
+to Picco. The guard blocks the `erase` and `erase_upload` targets, but it is not
+a general guard for every flashing command. Do not use
 `pio run -e picco -t upload`: [issue #4248](https://github.com/crosspoint-reader/crosspoint-reader/issues/4248)
 reports that it can overwrite the vendor bootloader and part of NVS. The
 app-only web flasher is not affected by that issue. Picco cannot use the
@@ -69,6 +75,9 @@ The host simulator checks firmware behavior, not actual panel refresh, touch
 calibration, physical memory limits, SDMMC, USB, charging or power behavior.
 Those need hardware testing. The simulator profile and SDK driver tests exercise
 their host models rather than the physical device.
+
+For opt-in USB control, screenshots, traces and live resource samples on a Picco
+running this firmware, see [Picco USB diagnostics](picco-diagnostics.md).
 
 LCP downloads require a destination with no existing book, sidecars, or saved
 reading state. Use another download folder when the destination is occupied;
@@ -108,3 +117,6 @@ to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.
 The installed Xcode compiler can be placed ahead of the system compiler shims
 on `PATH` to avoid slow or blocked `xcrun` cache access. `mise run setup` creates
 local `gcc` and `g++` aliases when Xcode is in its standard location.
+
+For the read-only backup procedure and current recovery limits, see
+[Picco backup and recovery](picco-backup-recovery.md).

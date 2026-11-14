@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class Print {
@@ -51,8 +52,18 @@ class HalFile : public Print {
     pos += count;
     return static_cast<int>(count);
   }
-  size_t write(uint8_t) override { return 0; }
-  size_t write(const uint8_t*, size_t) override { return 0; }
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* bytes, size_t count) override {
+    if (!data || failNextWrite) {
+      failNextWrite = false;
+      return 0;
+    }
+    if (pos + count > data->size()) data->resize(pos + count);
+    std::memcpy(data->data() + pos, bytes, count);
+    pos += count;
+    return count;
+  }
+  size_t write(const void* bytes, size_t count) { return write(static_cast<const uint8_t*>(bytes), count); }
   bool close() {
     data = nullptr;
     pos = 0;
@@ -69,13 +80,20 @@ class HalFile : public Print {
   static inline size_t seekCalls = 0;
   static inline size_t failSeekCall = 0;
   static inline bool failNextClose = false;
+  static inline bool failNextWrite = false;
   static inline size_t failReadOffset = SIZE_MAX;
   static inline size_t shortReadOffset = SIZE_MAX;
 
  private:
-  const std::vector<uint8_t>* data = nullptr;
+  std::vector<uint8_t>* data = nullptr;
   size_t pos = 0;
 };
+
+constexpr int O_RDONLY = 0;
+constexpr int O_RDWR = 1;
+constexpr int O_CREAT = 2;
+constexpr int O_EXCL = 4;
+constexpr int O_TRUNC = 8;
 
 class HalStorage {
  public:
@@ -86,11 +104,29 @@ class HalStorage {
 
   bool openFileForRead(const char*, const std::string& path, HalFile& file) {
     openCount++;
-    if (path != filePath) return false;
-    file.data = &fileData;
+    if (path == filePath)
+      file.data = &fileData;
+    else {
+      const auto it = scratch.find(path);
+      if (it == scratch.end()) return false;
+      file.data = &it->second;
+    }
     file.pos = 0;
     return true;
   }
+
+  HalFile open(const char* path, int flags) {
+    HalFile file;
+    auto it = scratch.find(path);
+    if ((flags & O_EXCL) && it != scratch.end()) return file;
+    if (it == scratch.end() && (flags & O_CREAT)) it = scratch.emplace(path, std::vector<uint8_t>{}).first;
+    if (it == scratch.end()) return file;
+    if (flags & O_TRUNC) it->second.clear();
+    file.data = &it->second;
+    return file;
+  }
+  bool exists(const char* path) { return scratch.find(path) != scratch.end(); }
+  bool remove(const char* path) { return scratch.erase(path) == 1; }
 
   void setFile(const std::string& path, std::vector<uint8_t> bytes) {
     filePath = path;
@@ -100,6 +136,7 @@ class HalStorage {
     HalFile::readCalls = HalFile::failReadCall = 0;
     HalFile::seekCalls = HalFile::failSeekCall = 0;
     HalFile::failNextClose = false;
+    HalFile::failNextWrite = false;
     HalFile::failReadOffset = HalFile::shortReadOffset = SIZE_MAX;
   }
 
@@ -108,6 +145,7 @@ class HalStorage {
  private:
   std::string filePath;
   std::vector<uint8_t> fileData;
+  std::unordered_map<std::string, std::vector<uint8_t>> scratch;
 };
 
 #define Storage HalStorage::getInstance()

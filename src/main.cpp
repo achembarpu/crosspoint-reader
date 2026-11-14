@@ -43,6 +43,10 @@
 #include <utility>
 #include <vector>
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPiccoRecovery.h>
+#endif
+
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
@@ -68,6 +72,7 @@
 #include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
 #include "util/ImageCacheMaintenance.h"
+#include "util/PiccoDiagnostics.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -205,8 +210,13 @@ static void armSilentReboot(const uint32_t target) {
 
 // Returns instead of rebooting when sleep supersedes the reboot; callers keep
 // running in that case.
-static void silentRestartTo(const uint32_t target, const char* targetName) {
+static void silentRestartTo(const uint32_t target, const char* targetName, bool explicitlyRequested = false) {
   if (deepSleepInProgress) return;  // sleeping supersedes the heap-defrag reboot
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (!explicitlyRequested && HalPiccoRecovery::selectionUncertain()) return;
+#else
+  (void)explicitlyRequested;
+#endif
   armSilentReboot(target);
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
   // E-ink retains the previous frame until the target's first paint lands
@@ -221,12 +231,17 @@ static void silentRestartTo(const uint32_t target, const char* targetName) {
 
 void silentRestart() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home"); }
 
+void silentRestartByUser() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home", true); }
+
 void silentRestartToReader() { silentRestartTo(SILENT_REBOOT_TARGET_READER, "reader"); }
 
 void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
 
 void silentRestartToJoinNetwork() {
   if (deepSleepInProgress) return;
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPiccoRecovery::selectionUncertain()) return;
+#endif
 #if FREEINK_CAP_TOUCH
   // A software reset would cycle touch/frontlight rails; those boards proceed
   // into Join Network without the fresh-heap reboot (return, don't stop WiFi —
@@ -609,6 +624,9 @@ static bool holdSleepWhileUsbPowered() {
 
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPiccoRecovery::selectionUncertain()) return;
+#endif
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -843,6 +861,9 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  picco_diagnostics::syncEnabled();
+#endif
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
@@ -1127,7 +1148,11 @@ void loop() {
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
-  if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
+  if (
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+      SETTINGS.diagnosticsEnabled &&
+#endif
+      (Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
     const auto heap = HalMemory::getInternalHeap();
     LOG_INF("MEM", "Free: %zu bytes, Total: %zu bytes, Min Free: %zu bytes, MaxAlloc: %zu bytes", heap.freeBytes,
             heap.totalBytes, heap.minFreeBytes, heap.largestBlockBytes);
@@ -1139,6 +1164,7 @@ void loop() {
     lastMemPrint = millis();
   }
 
+#if !FREEINK_DEVICE_PICCO || defined(SIMULATOR)
   // Handle incoming serial commands,
   // nb: we use logSerial from logging to avoid deprecation warnings
   if (logSerial.available() > 0) {
@@ -1233,6 +1259,7 @@ void loop() {
       }
     }
   }
+#endif
 
   // Debug hook: poll WiFi connection state and start the web server once
   // joined, then pump handleClient() every loop tick.
@@ -1266,6 +1293,12 @@ void loop() {
       if ((i & 0x3F) == 0x3F) yield();
     }
   }
+
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  const bool sleepAllowed = !HalPiccoRecovery::selectionUncertain();
+#else
+  const bool sleepAllowed = true;
+#endif
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
@@ -1314,7 +1347,7 @@ void loop() {
   if (loopStartTime < allowSleepAt && BoardConfig::isPaperMono()) {
     // The PMIC wake click can arrive after setup. Drop it before it can outlast the sleep guard.
     mappedInputManager.resetPowerButtonInput();
-  } else if (mappedInputManager.powerSleepClick()) {
+  } else if (sleepAllowed && mappedInputManager.powerSleepClick()) {
     enterDeepSleep();
     return;
   }
@@ -1327,7 +1360,7 @@ void loop() {
 #else
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
 #endif
-  if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
+  if (sleepAllowed && sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
@@ -1341,7 +1374,7 @@ void loop() {
                                    SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
                                    gpio.getPowerButtonHeldTime() <= PowerButtonClickInput::MAX_CLICK_HOLD_MS;
 
-  if (!awaitingClickWindow && millis() >= allowSleepAt && mappedInputManager.powerSleepRequested()) {
+  if (sleepAllowed && !awaitingClickWindow && millis() >= allowSleepAt && mappedInputManager.powerSleepRequested()) {
     // If the screenshot combination is potentially being pressed, don't sleep
     if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
       return;
@@ -1391,6 +1424,12 @@ void loop() {
     activityManager.requestUpdate();
   }
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (picco_diagnostics::poll(activityManager, renderer, display, maxLoopDuration)) {
+    lastActivityTime = millis();
+    powerManager.setPowerSaving(false);
+  }
+#endif
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;

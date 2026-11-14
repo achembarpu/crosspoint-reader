@@ -73,16 +73,30 @@ class BookMetadataCache {
   mutable uint32_t window[SIZE_WINDOW] = {};
   bool fillWindow(int first) const;  // caller holds sizeWindowLock
 
-  // Index for fast href→spineIndex lookup. Exists only during a large EPUB's
-  // TOC pass; a bare deque member would hold its first node for every open book.
+  // Transient TOC lookup index; allocation failure falls back to spine scans.
   struct SpineHrefIndexEntry {
-    uint64_t hrefHash;  // FNV-1a 64-bit hash
-    uint16_t hrefLen;   // length for collision reduction
-    int16_t spineIndex;
+    uint64_t hrefHash;
+    uint32_t fileOffset;
+    uint16_t spineIndex;
   };
-  std::unique_ptr<std::deque<SpineHrefIndexEntry>> spineHrefIndex;
+  struct SpineHrefIndex {
+    static constexpr size_t SLAB_SIZE = 256;
+    struct Slab {
+      std::unique_ptr<uint64_t[]> hashes;
+      std::unique_ptr<uint32_t[]> offsets;
+      std::unique_ptr<uint16_t[]> indices;
+    };
+    std::unique_ptr<Slab[]> slabs;
+    size_t count = 0;
 
-  static constexpr uint16_t LARGE_SPINE_THRESHOLD = 400;
+    bool allocate(size_t entryCount);
+    SpineHrefIndexEntry at(size_t index) const;
+    void set(size_t index, const SpineHrefIndexEntry& entry);
+    void swapEntries(size_t a, size_t b);
+    void sort();
+    size_t lowerBound(uint64_t hash) const;
+  };
+  static constexpr uint16_t TOC_INDEX_THRESHOLD = 32;
 
   // FNV-1a 64-bit hash function
   static uint64_t fnvHash64(const std::string& s) {

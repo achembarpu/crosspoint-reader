@@ -8,6 +8,7 @@
 // preference.
 
 void silentRestart();            // home screen
+void silentRestartByUser();      // explicitly requested home restart
 void silentRestartToReader();    // currently-open EPUB (APP_STATE.openEpubPath)
 void silentRestartToSettings();  // settings screen
 // Reboot into the File Transfer > Join Network flow on a pristine heap, so the
