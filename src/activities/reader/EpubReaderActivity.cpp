@@ -2951,6 +2951,43 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   }
   renderStatusBar(&chapterTitle);
   const auto tBwRender = millis();
+
+#if FREEINK_DEVICE_PICCO
+  // PROTOTYPE - DO NOT SHIP. Compare a cached AA page using the existing
+  // absolute image waveform. Other pages retain the normal overlay path.
+  const auto absoluteCaps = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute);
+#if defined(SIMULATOR)
+  const bool singlePassStudySupported = absoluteCaps.supported();
+#else
+  const bool singlePassStudySupported =
+      absoluteCaps.supported() && absoluteCaps.base == HalDisplay::GrayscaleBase::Combined && !grayscale.stripUploads;
+#endif
+  if (cachedRaster && needsTextGrayscale && !pageHasImages && !cleanImageBasePending && singlePassStudySupported &&
+      renderer.getBufferSize() == 48000) {
+    constexpr size_t planeBytes = 48000;
+    auto base = HalMemory::allocatePsram(planeBytes);
+    auto* frame = renderer.getFrameBuffer();
+    if (base && frame) {
+      memcpy(base.get(), frame, planeBytes);
+      const auto* overlayLsb = cachedRaster->pixels.get() + planeBytes;
+      const auto* overlayMsb = cachedRaster->pixels.get() + 2 * planeBytes;
+      if (renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, HalDisplay::FAST_REFRESH)) {
+        for (size_t i = 0; i < planeBytes; ++i) frame[i] = base[i] | overlayLsb[i];
+        renderer.copyGrayscaleLsbBuffers();
+        for (size_t i = 0; i < planeBytes; ++i)
+          frame[i] = base[i] | (overlayMsb[i] & static_cast<uint8_t>(~overlayLsb[i]));
+        renderer.copyGrayscaleMsbBuffers();
+        renderer.displayGrayBuffer();
+        memcpy(frame, base.get(), planeBytes);
+        renderer.cleanupGrayscaleWithFrameBuffer();
+        --pagesUntilFullRefresh;
+        LOG_DBG("ERS", "PROTOTYPE single-pass grayscale: total=%lums", millis() - t0);
+        return;
+      }
+    }
+  }
+#endif
+
   if (!absoluteImageGrayscale && !BoardConfig::isEegoA4()) chapterTitle.reset();
 
 #if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
