@@ -1479,13 +1479,14 @@ void EpubReaderActivity::jumpToPercent(int percent) {
 
   const size_t cumulative = epub->getCumulativeSpineItemSize(targetSpineIndex);
   const size_t spineSize = (cumulative > prevCumulative) ? (cumulative - prevCumulative) : 0;
-  pendingSpineProgress =
+  const float progress =
       (spineSize == 0) ? 0.0f : static_cast<float>(targetSize - prevCumulative) / static_cast<float>(spineSize);
-  pendingSpineProgress = std::clamp(pendingSpineProgress, 0.0f, 1.0f);
 
   {
     RenderLock lock;
+    discardOverlayPage();
     clearDeferredReposition();
+    pendingSpineProgress = std::clamp(progress, 0.0f, 1.0f);
     currentSpineIndex = targetSpineIndex;
     nextPageNumber = 0;
     pendingPercentJump = true;
@@ -1545,11 +1546,11 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
 }
 
 int EpubReaderActivity::currentTocIndex() const {
-  if (!epub) return 0;
-  if (section) return std::max(0, section->getTocIndexForPage(section->currentPage));
+  if (!epub) return -1;
+  if (section) return section->getTocIndexForPage(section->currentPage);
   // Child screens may have released the section; its saved anchor map remains readable.
   Section cachedSection(epub, currentSpineIndex, renderer);
-  return std::max(0, cachedSection.getTocIndexForPage(nextPageNumber));
+  return cachedSection.getTocIndexForPage(nextPageNumber);
 }
 
 void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action) {
@@ -1575,7 +1576,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       // cached-position rebuild TEXT_SETTINGS uses.
       {
         RenderLock lock;
-        tocIndex = currentTocIndex();
+        tocIndex = std::max(0, currentTocIndex());
         if (section) {
           rememberCurrentContentOffset();
           cachedSpineIndex = currentSpineIndex;
@@ -3771,7 +3772,7 @@ void EpubReaderActivity::openOverlay(Overlay target) {
       break;
     case Overlay::Contents: {
       RenderLock lock;
-      panelIndex = currentTocIndex();
+      panelIndex = std::max(0, currentTocIndex());
       // Fresh viewport opening on the current chapter, cursor shown or not.
       toolbarUi->nav().reset(panelIndex);
       toolbarUi->nav().top = panelIndex;
@@ -4007,44 +4008,51 @@ void EpubReaderActivity::handleOverlayInput() {
     pushOverlayRefresh();
   };
 
-  // Jump to another spine item (chapter scrub). The overlay stays up and is
-  // re-drawn over the new page by renderBook().
-  const auto gotoSpine = [this](int target) {
+  const auto stepChapter = [this](int direction) {
+    RenderLock lock;
     const int spineCount = epub->getSpineItemsCount();
-    target = std::clamp(target, 0, spineCount - 1);
-    if (target != currentSpineIndex) {
-      RenderLock lock;
-      clearDeferredReposition();
-      nextPageNumber = 0;
-      currentSpineIndex = target;
-      section.reset();
-    }
-    requestUpdate();
-  };
-  const auto stepChapter = [this, &gotoSpine](int direction) {
+    if (spineCount == 0) return;
+    // The overlay stays up and is redrawn over the new page by renderBook().
+    const auto gotoSpine = [this, spineCount](int target) {
+      target = std::clamp(target, 0, spineCount - 1);
+      if (target != currentSpineIndex) {
+        clearDeferredReposition();
+        nextPageNumber = 0;
+        currentSpineIndex = target;
+        section.reset();
+      }
+      requestUpdate();
+    };
     const int count = epub->getTocItemsCount();
     if (count == 0) {
       gotoSpine(currentSpineIndex + direction);
       return;
     }
-    for (int index = currentTocIndex() + direction; index >= 0 && index < count; index += direction) {
+    const int currentToc = currentTocIndex();
+    int first = currentToc >= 0 ? currentToc + direction : (direction > 0 ? 0 : count - 1);
+    if (currentToc >= 0 && currentToc < count) {
+      const auto currentItem = epub->getTocItem(currentToc);
+      if (direction > 0 ? currentItem.spineIndex > currentSpineIndex : currentItem.spineIndex < currentSpineIndex)
+        first = currentToc;
+    }
+    for (int index = first; index >= 0 && index < count; index += direction) {
       const auto item = epub->getTocItem(index);
-      if (item.spineIndex < 0 || item.spineIndex >= epub->getSpineItemsCount()) continue;
-      {
-        RenderLock lock;
-        clearDeferredReposition();
-        currentSpineIndex = item.spineIndex;
-        pendingAnchor = item.anchor;
-        nextPageNumber = 0;
-        section.reset();
-        discardOverlayPage();
-      }
+      if (item.spineIndex < 0 || item.spineIndex >= spineCount) continue;
+      if (currentToc < 0 &&
+          (direction > 0 ? item.spineIndex < currentSpineIndex : item.spineIndex >= currentSpineIndex))
+        continue;
+      clearDeferredReposition();
+      currentSpineIndex = item.spineIndex;
+      pendingAnchor = item.anchor;
+      nextPageNumber = 0;
+      section.reset();
+      discardOverlayPage();
       requestUpdate();
       return;
     }
     for (int index = 0; index < count; ++index) {
       const auto item = epub->getTocItem(index);
-      if (item.spineIndex >= 0 && item.spineIndex < epub->getSpineItemsCount()) return;
+      if (item.spineIndex >= 0 && item.spineIndex < spineCount) return;
     }
     gotoSpine(currentSpineIndex + direction);
   };
@@ -4073,7 +4081,6 @@ void EpubReaderActivity::handleOverlayInput() {
         stepChapter(1);
         return;
       case ReaderToolbarUi::Event::Scrub:
-        discardOverlayPage();
         jumpToPercent((routed.permille + 5) / 10);
         return;
       default:

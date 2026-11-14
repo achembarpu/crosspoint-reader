@@ -53,6 +53,7 @@ bool XtcReaderActivity::loadBook() {
 
 bool XtcReaderActivity::handleLoadFailure() {
   if (!loadProgressError) return false;
+  RenderLock lock;
   progressErrorPopup = makeUniqueNoThrow<OptionPopup>();
   if (!progressErrorPopup) return false;
   const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
@@ -64,6 +65,7 @@ bool XtcReaderActivity::handleLoadFailure() {
 
 void XtcReaderActivity::loop() {
   if (progressErrorPopup) {
+    RenderLock lock;
     if (progressErrorPopup->isActive()) {
       progressErrorPopup->handleInput(mappedInput, [this] { requestUpdate(); });
     } else {
@@ -72,6 +74,7 @@ void XtcReaderActivity::loop() {
     return;
   }
   if (readerMenuPopup && readerMenuPopup->isActive()) {
+    RenderLock lock;
     readerMenuPopup->handleInput(mappedInput, [this] { requestUpdate(); });
     return;
   }
@@ -105,6 +108,7 @@ void XtcReaderActivity::prepareForQuickSettings() {
 void XtcReaderActivity::openReaderMenuFromQuickSettings() { openReaderMenu(); }
 
 void XtcReaderActivity::openReaderMenu() {
+  RenderLock lock;
   if (!xtc) return;
   if (!readerMenuPopup) readerMenuPopup = makeUniqueNoThrow<OptionPopup>();
   if (!readerMenuPopup) return;
@@ -119,11 +123,14 @@ void XtcReaderActivity::openReaderMenu() {
       startActivityForResult(
           std::make_unique<EpubReaderPercentSelectionActivity>(renderer, mappedInput, initial),
           [this](const ActivityResult& result) {
-            if (!result.isCancelled && xtc && xtc->getPageCount() > 0) {
-              const auto percent = std::get<PercentResult>(result.data).percent;
-              currentPage = std::min<uint32_t>(
-                  xtc->getPageCount() - 1,
-                  static_cast<uint32_t>((static_cast<uint64_t>(percent) * xtc->getPageCount()) / 100));
+            if (!result.isCancelled) {
+              RenderLock resultLock;
+              if (xtc && xtc->getPageCount() > 0) {
+                const auto percent = std::get<PercentResult>(result.data).percent;
+                currentPage = std::min<uint32_t>(
+                    xtc->getPageCount() - 1,
+                    static_cast<uint32_t>((static_cast<uint64_t>(percent) * xtc->getPageCount()) / 100));
+              }
             }
             requestUpdate();
           });
@@ -139,7 +146,10 @@ void XtcReaderActivity::openChapterSelection() {
     startActivityForResult(std::make_unique<XtcReaderChapterSelectionActivity>(renderer, mappedInput, xtc, currentPage),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
-                               currentPage = std::get<PageResult>(result.data).page;
+                               {
+                                 RenderLock lock;
+                                 currentPage = std::get<PageResult>(result.data).page;
+                               }
                                requestUpdate();
                              }
                            });
