@@ -50,7 +50,7 @@ class Epub {
   bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
                        bool metadataOnly = false, ZipFile* sharedZip = nullptr);
   bool generateThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray = false) const;
-  bool generateDualThumbBmpForCover(int height, const std::string& coverImageHref) const;
+  bool generateCheckedThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray) const;
   bool generateGrayThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool openProtection();
   bool parseTocNcxFile() const;
