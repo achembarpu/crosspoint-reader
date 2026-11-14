@@ -516,7 +516,7 @@ bool SdCardFontSystem::openTtfSource(const uint8_t style, const std::string& pat
     f.close();
     if (static_cast<size_t>(got) != len) {
       LOG_ERR("SDFS", "Short read on TTF %s (%d/%u)", path.c_str(), got, static_cast<unsigned>(len));
-      s.bytes.clear();
+      freeink::font::PsramVector<uint8_t>().swap(s.bytes);
       return false;
     }
     s.streamed = false;
@@ -534,7 +534,7 @@ bool SdCardFontSystem::openTtfSource(const uint8_t style, const std::string& pat
       if (s.file.seek(0) && static_cast<size_t>(s.file.read(s.bytes.data(), prefix)) == prefix) {
         LOG_DBG("SDFS", "Cached %u KB TTF prefix in PSRAM", static_cast<unsigned>(prefix / 1024));
       } else {
-        s.bytes.clear();  // fall back to pure streaming
+        freeink::font::PsramVector<uint8_t>().swap(s.bytes);  // fall back to pure streaming
       }
     }
     LOG_DBG("SDFS", "Streaming TTF %s (%u KB) from SD", path.c_str(), static_cast<unsigned>(len / 1024));
