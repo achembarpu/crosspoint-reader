@@ -17,6 +17,7 @@
 namespace heap {
 bool counting = false;
 size_t live = 0;
+int failNothrowArrayAfter = -1;
 
 struct alignas(std::max_align_t) Header {
   size_t size;
@@ -47,7 +48,10 @@ void* operator new(const size_t size) {
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept { return heap::allocate(size); }
-void* operator new[](const size_t size, const std::nothrow_t&) noexcept { return heap::allocate(size); }
+void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
+  if (heap::failNothrowArrayAfter >= 0 && heap::failNothrowArrayAfter-- == 0) return nullptr;
+  return heap::allocate(size);
+}
 void operator delete(void* p) noexcept { heap::release(p); }
 void operator delete[](void* p) noexcept { heap::release(p); }
 void operator delete(void* p, size_t) noexcept { heap::release(p); }
@@ -80,7 +84,53 @@ std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
   return cumulative;
 }
 
+std::string readFile(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
 }  // namespace
+
+TEST(BookMetadataCacheBuild, TocMapFailurePreservesBookAndProgressAndAllowsRetry) {
+  constexpr int spineCount = 513;
+  const ScopedTempDir tempDir;
+  const auto dir = tempDir.path().string();
+  buildBook(dir, spineCount);
+  const std::string previousBook = readFile(dir + "/book.bin");
+  ASSERT_FALSE(previousBook.empty());
+  const std::string progress("\x00\x02\x08\x00\x21\x00\x38\x01\x00\x00", 10);
+  std::ofstream(dir + "/progress.bin", std::ios::binary) << progress;
+
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  for (int i = 0; i < spineCount; ++i) writer.createSpineEntry(chapterHref(i));
+  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+  for (const int i : {0, 255, 256, 256, 512}) writer.createTocEntry("chapter", chapterHref(i), "", 1);
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+
+  // Fail the slab table or any of the three slabs, including the one-entry tail.
+  for (int allocation = 0; allocation < 4; ++allocation) {
+    SCOPED_TRACE(allocation);
+    heap::failNothrowArrayAfter = allocation;
+    const bool written = writer.buildBookBin("book.epub", {});
+    const int pendingFault = heap::failNothrowArrayAfter;
+    heap::failNothrowArrayAfter = -1;
+    EXPECT_FALSE(written);
+    EXPECT_EQ(pendingFault, -1);
+    EXPECT_EQ(readFile(dir + "/book.bin"), previousBook);
+    EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+  }
+
+  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+  BookMetadataCache reader(dir);
+  ASSERT_TRUE(reader.load());
+  EXPECT_EQ(reader.getSpineEntry(254).tocIndex, 0);
+  EXPECT_EQ(reader.getSpineEntry(255).tocIndex, 1);
+  EXPECT_EQ(reader.getSpineEntry(256).tocIndex, 2);
+  EXPECT_EQ(reader.getSpineEntry(511).tocIndex, 2);
+  EXPECT_EQ(reader.getSpineEntry(512).tocIndex, 4);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+}
 
 // A loaded book must not hold heap per chapter: 5,000 chapters may hold at most 1 KB more than 30.
 TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {

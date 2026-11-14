@@ -24,6 +24,29 @@ constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
 
+// Keep the dense map linear-time without requiring a large contiguous block.
+class TocSpineMap {
+ public:
+  bool allocate(const size_t count) {
+    const size_t slabCount = (count + SLAB_SIZE - 1) / SLAB_SIZE;
+    slabs = makeUniqueNoThrow<std::unique_ptr<int16_t[]>[]>(slabCount);
+    if (!slabs) return false;
+    for (size_t i = 0; i < slabCount; ++i) {
+      const size_t entries = std::min(SLAB_SIZE, count - i * SLAB_SIZE);
+      slabs[i] = makeUniqueNoThrow<int16_t[]>(entries);
+      if (!slabs[i]) return false;
+      std::fill_n(slabs[i].get(), entries, -1);
+    }
+    return true;
+  }
+
+  int16_t& operator[](const size_t index) { return slabs[index / SLAB_SIZE][index % SLAB_SIZE]; }
+
+ private:
+  static constexpr size_t SLAB_SIZE = 256;
+  std::unique_ptr<std::unique_ptr<int16_t[]>[]> slabs;
+};
+
 // Entry (de)serializers, templated so they run over HalFile and the Buffered*
 // wrappers alike (two instantiations each -- a few hundred bytes of flash, in
 // exchange for the build path streaming at SD speed instead of per-pod).
@@ -173,6 +196,13 @@ bool BookMetadataCache::endWrite() {
 }
 
 bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMetadata& metadata) {
+  TocSpineMap spineToTocIndex;
+  // Allocate before opening book.bin for writing so a failed build can be retried.
+  if (tocCount && spineCount && !spineToTocIndex.allocate(spineCount)) {
+    LOG_ERR("BMC", "Could not allocate TOC-to-spine map");
+    return false;
+  }
+
   // Open all three files, writing to meta, reading from spine and toc
   if (!Storage.openFileForWrite("BMC", cachePath + bookBinFile, bookFile)) {
     return false;
@@ -242,7 +272,6 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   // Loop through spines from spine file matching up TOC indexes, calculating cumulative size and writing to book.bin
 
   // Build spineIndex->tocIndex mapping in one pass (O(n) instead of O(n*m))
-  std::deque<int16_t> spineToTocIndex(spineCount, -1);
   tocIn.seek(0);
   for (int j = 0; j < tocCount; j++) {
     auto tocEntry = readTocEntryFrom(tocIn);
@@ -315,7 +344,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   int lastSpineTocIndex = -1;
   for (int i = 0; i < spineCount; i++) {
     auto spineEntry = readSpineEntryFrom(spineIn);
-    spineEntry.tocIndex = spineToTocIndex[i];
+    spineEntry.tocIndex = tocCount ? spineToTocIndex[i] : -1;
     if (spineEntry.tocIndex == -1) {
       if (isZip) {
         LOG_DBG("BMC", "Warning: Could not find TOC entry for spine item %d: %s, using title from last section", i,
