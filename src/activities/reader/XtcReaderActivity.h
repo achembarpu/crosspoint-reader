@@ -3,6 +3,7 @@
 #include <Xtc.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "ReaderActivity.h"
@@ -11,6 +12,7 @@
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
+  std::optional<uint32_t> lastSavedPage;
   std::unique_ptr<OptionPopup> progressErrorPopup;
   bool loadProgressError = false;
 
@@ -21,11 +23,11 @@ class XtcReaderActivity final : public ReaderActivity {
     std::string title;
   };
 
-  void renderPage();
+  bool renderPage();
   void openChapterSelection();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;
-  void saveProgress() const;
+  void saveProgress();
   bool loadBook() override;
   bool handleLoadFailure() override;
   std::string getBookTitle() const override { return xtc ? xtc->getTitle() : ""; }
