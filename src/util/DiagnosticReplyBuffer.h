@@ -6,7 +6,7 @@
 
 class DiagnosticReplyBuffer {
  public:
-  static constexpr size_t CAPACITY = 256;
+  static constexpr size_t CAPACITY = 320;
 
   bool format(const char* format, ...) {
     if (pending()) return false;
