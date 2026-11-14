@@ -75,7 +75,7 @@ class Device:
 
     def request(self, command: str, expected: str, timeout: float = 5) -> list[str]:
         self.record("command", command=command)
-        self.serial.write((command + "\n").encode("ascii"))
+        self.serial.write(b"\0\n" + (command + "\n").encode("ascii"))
         deadline = time.monotonic() + timeout
         while True:
             line = self.line(deadline)

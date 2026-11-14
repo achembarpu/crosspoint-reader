@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <HalMemory.h>
+#include <HalSystem.h>
 #include <Logging.h>
 #include <esp_timer.h>
 #include <freertos/idf_additions.h>
@@ -209,6 +210,22 @@ void syncEnabled() {
   if (!SETTINGS.diagnosticsEnabled) releaseFrame();
 }
 
+UsbRestartResult restartToUsbDownload() {
+  // The main loop owns reply state; a queued reply may not have the lock yet.
+  if (!replyLocked && !tryLockSerialDiagnosticsOutput()) return UsbRestartResult::Busy;
+  reply.clear();
+  replyLocked = false;
+  restartAfterReply = false;
+  releaseFrame();
+  HalSystem::restartToUsbDownload();
+  // The transport was reopened after a failed restart. Discard any old partial
+  // input and finish a possibly truncated output line before the next reply.
+  lines.discardUntilNewline();
+  markSerialDiagnosticsLineDirty();
+  unlockSerialDiagnosticsOutput();
+  return UsbRestartResult::Failed;
+}
+
 bool poll(ActivityManager& activity, GfxRenderer& renderer, HalDisplay& display, unsigned long maxLoopMs) {
   syncEnabled();
   if (!SETTINGS.diagnosticsEnabled) activity.diagnosticsCancelTouch();
@@ -240,7 +257,7 @@ bool poll(ActivityManager& activity, GfxRenderer& renderer, HalDisplay& display,
         restartAfterReply = false;
         delay(100);
         RenderLock lock;
-        silentRestart();
+        silentRestartByUser();
       }
     }
     return false;

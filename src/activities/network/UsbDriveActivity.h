@@ -15,7 +15,7 @@ class UsbDriveActivity final : public Activity, private UiAppHost {
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state == State::Connected || (!startFailed && state == State::IoError); }
-  bool requiresExclusiveStorageLoop() const override { return true; }
+  bool requiresExclusiveStorageLoop() const override { return !recoveryBlocked; }
 
  private:
   using State = UsbDriveState;
@@ -31,6 +31,7 @@ class UsbDriveActivity final : public Activity, private UiAppHost {
 
   State state = State::Unsupported;
   bool preparing = true;
+  bool recoveryBlocked = false;
   bool startFailed = false;
   bool restartRequested = false;
   bool forcedDisconnectRequested = false;

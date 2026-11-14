@@ -59,6 +59,13 @@ restart failed. A software restart is not a cold power cycle, and caches and
 settings on the SD card survive it. The UI restart action is under Settings →
 System → Developer.
 
+If the on-device USB download restart fails after closing the serial transport,
+the device drops any queued reply and discards input through the next newline.
+The supplied device tool sends a NUL byte followed by a newline before each
+command to discard any incomplete line safely. Other clients should do the same,
+especially after an interrupted session. If USB was busy
+and the transport was not closed, the existing session continues normally.
+
 
 ## Recording and analysis
 

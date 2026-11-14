@@ -2,6 +2,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 path = Path(__file__).resolve().parents[2] / "tools/picco/device.py"
 spec = importlib.util.spec_from_file_location("picco_device", path)
@@ -10,6 +11,30 @@ spec.loader.exec_module(device)
 
 
 class DeviceTests(unittest.TestCase):
+    def test_request_resynchronizes_incomplete_input(self):
+        class FakeSerial:
+            def __init__(self, **kwargs):
+                self.writes = []
+                self.closed = False
+
+            def open(self):
+                pass
+
+            def write(self, value):
+                self.writes.append(value)
+                return len(value)
+
+            def close(self):
+                self.closed = True
+
+        with patch.object(device, "NoModemSignalsSerial", FakeSerial):
+            reader = device.Device("fake")
+            reader.line = lambda deadline: "@diag status 1"
+            self.assertEqual(reader.request("D STATUS", "status"), ["1"])
+            self.assertEqual(reader.serial.writes, [b"\0\nD STATUS\n"])
+            reader.close()
+            self.assertTrue(reader.serial.closed)
+
     def test_cpu_busy_and_counter_wrap(self):
         previous = {"clock_us": 1_000_000, "uptime_ms": 1000, "idle0_us": 0xFFFFFF00, "idle1_us": 10}
         current = {"clock_us": 2_000_000, "uptime_ms": 2000, "idle0_us": (0xFFFFFF00 + 750_000) % 2**32,

@@ -23,6 +23,7 @@ struct HalDisplay { static constexpr int DISPLAY_WIDTH=800, DISPLAY_HEIGHT=480;
 struct HalMemory { struct Stats { size_t freeBytes=1, totalBytes=2, minFreeBytes=1, largestBlockBytes=1; };
   using PsramBuffer=std::unique_ptr<uint8_t[]>; static Stats getInternalHeap() { return {}; }
   static Stats getPsramHeap() { return {}; } static PsramBuffer allocatePsram(size_t n) { return PsramBuffer(new uint8_t[n]); } };""",
+    "HalSystem.h": "#pragma once\nnamespace HalSystem { void restartToUsbDownload(); }\n",
     "Logging.h": """#pragma once
 #include <cstddef>
 #include <cstdint>
@@ -46,7 +47,7 @@ extern FakeSerial logSerial;""",
 #include <cstdint>
 struct Settings { uint8_t diagnosticsEnabled=1; bool saveToFile() { return true; } };
 extern Settings SETTINGS;""",
-    "SilentRestart.h": "#pragma once\nvoid silentRestart();\n",
+    "SilentRestart.h": "#pragma once\nvoid silentRestartByUser();\n",
     "activities/RenderLock.h": """#pragma once
 struct RenderLock { enum class Mode { Try }; explicit RenderLock(Mode=Mode::Try) {} bool ownsLock() const { return true; } };""",
     "activities/ActivityManager.h": """#pragma once
@@ -69,6 +70,8 @@ unsigned long nowMs=0;
 bool outputLocked=false;
 bool lineDirty=false;
 int restarts=0;
+int usbRestarts=0;
+bool injectDuringUsbRestart=false;
 FakeSerial logSerial;
 Settings SETTINGS;
 unsigned long millis() { return nowMs; }
@@ -86,7 +89,11 @@ bool recoverSerialDiagnosticsOutput() {
   return true;
 }
 void setSerialDiagnosticsEnabled(bool) {}
-void silentRestart() { ++restarts; }
+void silentRestartByUser() { ++restarts; }
+namespace HalSystem { void restartToUsbDownload() {
+  ++usbRestarts;
+  if (injectDuringUsbRestart) logSerial.input="D KEY next\n";
+} }
 #include "PiccoDiagnostics.cpp"
 int main() {
   ActivityManager activity;
@@ -135,6 +142,63 @@ int main() {
   assert(restarts==0);
   for (int i=0; i<30 && restarts==0; ++i) picco_diagnostics::poll(activity, renderer, display, 0);
   assert(restarts==1 && logSerial.output=="@diag restarting\n" && !outputLocked);
+
+  // A queued but unlocked reply must not survive a failed USB handoff.
+  logSerial.output.clear();
+  logSerial.input="D STATUS\n";
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(!outputLocked);
+  assert(picco_diagnostics::restartToUsbDownload()==picco_diagnostics::UsbRestartResult::Failed);
+  assert(usbRestarts==1 && !outputLocked && lineDirty);
+  logSerial.input=std::string("\0\nD STATUS\n", 11);
+  for (int i=0; i<30 && logSerial.output.find("@diag status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="\n@diag status 1\n");
+
+  // A partially written reply owns the lock and must release it on failure.
+  logSerial.output.clear();
+  logSerial.input="D STATUS\n";
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(outputLocked && logSerial.output=="@di");
+  assert(picco_diagnostics::restartToUsbDownload()==picco_diagnostics::UsbRestartResult::Failed);
+  assert(usbRestarts==2 && !outputLocked && lineDirty);
+  logSerial.input=std::string("\0\nD STATUS\n", 11);
+  for (int i=0; i<30 && logSerial.output.find("@diag status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@di\n@diag status 1\n");
+
+  // A partial input is discarded; NUL and newline safely resynchronize it.
+  logSerial.output.clear();
+  logSerial.input="D KEY ne";
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(picco_diagnostics::restartToUsbDownload()==picco_diagnostics::UsbRestartResult::Failed);
+  logSerial.input=std::string("xt\0\nD STATUS\n", 13);
+  for (int i=0; i<30 && logSerial.output.find("@diag status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(activity.clicks==1 && logSerial.output=="\n@diag status 1\n");
+
+  // A command suffix arriving across the transport close must be discarded.
+  logSerial.output.clear();
+  injectDuringUsbRestart=true;
+  assert(picco_diagnostics::restartToUsbDownload()==picco_diagnostics::UsbRestartResult::Failed);
+  injectDuringUsbRestart=false;
+  logSerial.input+=std::string("\0\nD STATUS\n", 11);
+  for (int i=0; i<30 && logSerial.output.find("@diag status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(activity.clicks==1 && logSerial.output=="\n@diag status 1\n");
+
+  // If another task owns the serial lock, do not close the transport.
+  logSerial.output.clear();
+  logSerial.input="D STATUS\n";
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(tryLockSerialDiagnosticsOutput());
+  assert(picco_diagnostics::restartToUsbDownload()==picco_diagnostics::UsbRestartResult::Busy);
+  assert(usbRestarts==4);
+  unlockSerialDiagnosticsOutput();
+  for (int i=0; i<30 && logSerial.output.find("@diag status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag status 1\n");
 }
 '''
 
