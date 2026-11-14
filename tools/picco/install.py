@@ -98,7 +98,7 @@ def install(port: str, image: Path) -> None:
         raise ValueError("The firmware build manifest must be an object")
     if (
         manifest.get("format") != 1 or manifest.get("sha256") != image_digest.hex()
-        or manifest.get("environment") not in {"picco", "picco-gh_release", "picco-gh_release_rc"}
+        or manifest.get("environment") not in {"picco", "picco-gh_release", "picco-gh_release_rc", "picco_heap_diag"}
         or manifest.get("mcu") != "esp32s3" or manifest.get("memory_type") != "dio_opi"
         or manifest.get("board") != "esp32-s3-devkitc1-n16r8" or manifest.get("flash_mode") != "dio"
         or manifest.get("flash_frequency") != "80000000L" or manifest.get("cpu_frequency") != "240000000L"

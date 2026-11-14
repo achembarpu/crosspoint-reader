@@ -18,6 +18,7 @@
 #include "CrossPointSettings.h"
 #include "DiagnosticLineReader.h"
 #include "DiagnosticReplyBuffer.h"
+#include "PiccoHeapProfile.h"
 #include "SilentRestart.h"
 #include "activities/ActivityManager.h"
 #include "activities/RenderLock.h"
@@ -34,6 +35,8 @@ HalMemory::PsramBuffer frame;
 uint32_t frameSize = 0;
 unsigned long frameTouched = 0;
 constexpr unsigned long FRAME_TIMEOUT_MS = 60000;
+constexpr unsigned long HEAP_PROFILE_TIMEOUT_MS = 180000;
+unsigned long heapProfileStarted = 0;
 constexpr size_t CHUNK_SIZE = 32;
 
 void releaseFrame() {
@@ -106,6 +109,14 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
     reply.format("@diag error disabled\n");
     return false;
   }
+  if (strcmp(command, "D PERF BACKGROUND") == 0) {
+    const auto stats = HalPerformanceTrace::backgroundStats();
+    reply.format("@diag perf_background %lu %lu %lu %lu %lu %lu\n", static_cast<unsigned long>(stats.pageLoadUs),
+                 static_cast<unsigned long>(stats.pageLoads), static_cast<unsigned long>(stats.pageDrawUs),
+                 static_cast<unsigned long>(stats.pageDraws), static_cast<unsigned long>(stats.fontPrewarmUs),
+                 static_cast<unsigned long>(stats.fontPrewarms));
+    return false;
+  }
   if (strncmp(command, "D PERF GET ", 11) == 0) {
     const char* value = command + 11;
     char* end = nullptr;
@@ -119,17 +130,20 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
     if (!HalPerformanceTrace::get(static_cast<uint32_t>(sequence), sample)) {
       reply.format("@diag perf none\n");
     } else {
-      reply.format("@diag perf %lu %llu %u %u %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
-                   static_cast<unsigned long>(sample.sequence), static_cast<unsigned long long>(sample.inputTimeUs),
-                   static_cast<unsigned>(sample.forward), static_cast<unsigned>(sample.rendered),
-                   static_cast<unsigned long>(sample.inputToAcceptUs),
-                   static_cast<unsigned long>(sample.acceptToRenderUs), static_cast<unsigned long>(sample.renderUs),
-                   static_cast<unsigned long>(sample.readUs), static_cast<unsigned long>(sample.readBytes),
-                   static_cast<unsigned long>(sample.reads), static_cast<unsigned long>(sample.seekUs),
-                   static_cast<unsigned long>(sample.seeks), static_cast<unsigned long>(sample.writeUs),
-                   static_cast<unsigned long>(sample.writeBytes), static_cast<unsigned long>(sample.writes),
-                   static_cast<unsigned long>(sample.displayUs), static_cast<unsigned long>(sample.displayCalls),
-                   static_cast<unsigned long>(sample.replacedInputs));
+      reply.format(
+          "@diag perf %lu %llu %u %u %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
+          static_cast<unsigned long>(sample.sequence), static_cast<unsigned long long>(sample.inputTimeUs),
+          static_cast<unsigned>(sample.forward), static_cast<unsigned>(sample.rendered),
+          static_cast<unsigned long>(sample.inputToAcceptUs), static_cast<unsigned long>(sample.acceptToRenderUs),
+          static_cast<unsigned long>(sample.renderUs), static_cast<unsigned long>(sample.readUs),
+          static_cast<unsigned long>(sample.readBytes), static_cast<unsigned long>(sample.reads),
+          static_cast<unsigned long>(sample.seekUs), static_cast<unsigned long>(sample.seeks),
+          static_cast<unsigned long>(sample.writeUs), static_cast<unsigned long>(sample.writeBytes),
+          static_cast<unsigned long>(sample.writes), static_cast<unsigned long>(sample.displayUs),
+          static_cast<unsigned long>(sample.displayCalls), static_cast<unsigned long>(sample.replacedInputs),
+          static_cast<unsigned long>(sample.pageLoadUs), static_cast<unsigned long>(sample.pageLoads),
+          static_cast<unsigned long>(sample.pageDrawUs), static_cast<unsigned long>(sample.pageDraws),
+          static_cast<unsigned long>(sample.fontPrewarmUs), static_cast<unsigned long>(sample.fontPrewarms));
     }
     return false;
   }
@@ -137,6 +151,73 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
     reply.format("@diag state %s %u %d %d %u\n", activity.diagnosticsActivityName(),
                  static_cast<unsigned>(renderer.getOrientation()), renderer.getScreenWidth(),
                  renderer.getScreenHeight(), activity.diagnosticsReady());
+    return false;
+  }
+  if (strcmp(command, "D HEAP START") == 0 || strcmp(command, "D HEAP STOP") == 0) {
+    const bool start = strcmp(command, "D HEAP START") == 0;
+    const auto result = start ? PiccoHeapProfile::start() : PiccoHeapProfile::stop();
+    switch (result) {
+      case PiccoHeapProfile::Result::Ok:
+        if (start) heapProfileStarted = millis();
+        reply.format("@diag heap_ok %s\n", start ? "started" : "stopped");
+        break;
+      case PiccoHeapProfile::Result::Unsupported:
+        reply.format("@diag error heap_unsupported\n");
+        break;
+      case PiccoHeapProfile::Result::Busy:
+        reply.format("@diag error heap_busy\n");
+        break;
+      case PiccoHeapProfile::Result::NotRunning:
+        reply.format("@diag error heap_not_running\n");
+        break;
+      case PiccoHeapProfile::Result::NoMemory:
+        reply.format("@diag error heap_memory\n");
+        break;
+      case PiccoHeapProfile::Result::TraceError:
+        reply.format("@diag error heap_trace\n");
+        break;
+    }
+    return false;
+  }
+  if (strcmp(command, "D HEAP INFO") == 0) {
+    const auto profile = PiccoHeapProfile::summary();
+    reply.format("@diag heap_info %u %lu %lu %lu %lu %lu %lu %lu %lu %lu\n", static_cast<unsigned>(profile.active),
+                 static_cast<unsigned long>(profile.records), static_cast<unsigned long>(profile.capacity),
+                 static_cast<unsigned long>(profile.allocations), static_cast<unsigned long>(profile.frees),
+                 static_cast<unsigned long>(profile.overflow), static_cast<unsigned long>(profile.groups),
+                 static_cast<unsigned long>(profile.omittedBytes),
+                 static_cast<unsigned long>(profile.omittedAllocations),
+                 static_cast<unsigned long>(profile.internalBytes));
+    return false;
+  }
+  if (strncmp(command, "D HEAP GROUP ", 13) == 0) {
+    const char* value = command + 13;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long index = strtoul(value, &end, 10);
+    PiccoHeapProfile::Group group;
+    if (*value < '0' || *value > '9' || *end || errno == ERANGE || !PiccoHeapProfile::group(index, group)) {
+      reply.format("@diag error heap_group\n");
+      return false;
+    }
+    reply.format("@diag heap_group %lu %lu %lu %lx %lx %lx %lx\n", index, static_cast<unsigned long>(group.bytes),
+                 static_cast<unsigned long>(group.allocations), static_cast<unsigned long>(group.stack[0]),
+                 static_cast<unsigned long>(group.stack[1]), static_cast<unsigned long>(group.stack[2]),
+                 static_cast<unsigned long>(group.stack[3]));
+    return false;
+  }
+  if (strcmp(command, "D CPU") == 0) {
+    const TaskHandle_t renderTask = activity.diagnosticsRenderTaskHandle();
+    if (!renderTask) {
+      reply.format("@diag error cpu_unavailable\n");
+      return false;
+    }
+    TaskStatus_t loopStatus = {}, renderStatus = {};
+    vTaskGetInfo(nullptr, &loopStatus, pdFALSE, eInvalid);
+    vTaskGetInfo(renderTask, &renderStatus, pdFALSE, eInvalid);
+    reply.format("@diag cpu %llu %lu %lu\n", static_cast<unsigned long long>(esp_timer_get_time()),
+                 static_cast<unsigned long>(loopStatus.ulRunTimeCounter),
+                 static_cast<unsigned long>(renderStatus.ulRunTimeCounter));
     return false;
   }
   if (strcmp(command, "D RENDER") == 0) {
@@ -264,7 +345,10 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
 void syncEnabled() {
   setSerialDiagnosticsEnabled(SETTINGS.diagnosticsEnabled != 0);
   HalPerformanceTrace::setEnabled(SETTINGS.performanceTraceEnabled != 0);
-  if (!SETTINGS.diagnosticsEnabled) releaseFrame();
+  if (!SETTINGS.diagnosticsEnabled) {
+    releaseFrame();
+    PiccoHeapProfile::cancel();
+  }
 }
 
 UsbRestartResult restartToUsbDownload() {
@@ -287,6 +371,8 @@ bool poll(ActivityManager& activity, GfxRenderer& renderer, HalDisplay& display,
   syncEnabled();
   if (!SETTINGS.diagnosticsEnabled) activity.diagnosticsCancelTouch();
   if (frame && millis() - frameTouched >= FRAME_TIMEOUT_MS) releaseFrame();
+  if (PiccoHeapProfile::summary().active && millis() - heapProfileStarted >= HEAP_PROFILE_TIMEOUT_MS)
+    PiccoHeapProfile::stop();
   if (reply.pending()) {
     if (millis() - replyStarted >= REPLY_TIMEOUT_MS) {
       if (reply.sent()) markSerialDiagnosticsLineDirty();

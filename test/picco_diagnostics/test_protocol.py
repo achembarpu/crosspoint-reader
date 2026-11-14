@@ -43,7 +43,13 @@ struct FakeSerial { std::string input, output; size_t maxWrite=3;
     output.append(reinterpret_cast<const char*>(data), n); return n; } };
 extern FakeSerial logSerial;""",
     "esp_timer.h": "#pragma once\ninline long long esp_timer_get_time() { return 100; }\n",
-    "freertos/idf_additions.h": "#pragma once\ninline unsigned long ulTaskGetIdleRunTimeCounterForCore(int) { return 1; }\n",
+    "freertos/idf_additions.h": """#pragma once
+using TaskHandle_t=void*;
+struct TaskStatus_t { unsigned long ulRunTimeCounter=0; };
+constexpr int pdFALSE=0, eInvalid=0;
+inline void vTaskGetInfo(TaskHandle_t h, TaskStatus_t* s, int, int) { s->ulRunTimeCounter=h ? 222 : 111; }
+inline unsigned long ulTaskGetIdleRunTimeCounterForCore(int) { return 1; }
+""",
     "CrossPointSettings.h": """#pragma once
 #include <cstdint>
 struct Settings { uint8_t diagnosticsEnabled=1, performanceTraceEnabled=0; bool saveOk=true;
@@ -57,6 +63,7 @@ enum class RemoteButton { None, Confirm, Back, Next, Previous };
 struct ActivityManager { int clicks=0, cancels=0; bool home=true; bool diagnosticsReady() const { return true; }
   unsigned diagnosticsCompletedRenders() const { return 7; }
   unsigned diagnosticsRenderStackLowWater() const { return 4096; }
+  void* diagnosticsRenderTaskHandle() const { return reinterpret_cast<void*>(1); }
   bool diagnosticsCanRestart() const { return home; }
   bool isForegroundHomeShown() const { return true; } const char* diagnosticsActivityName() const { return "Home"; }
   void diagnosticsCancelTouch() { ++cancels; } bool diagnosticsClick(RemoteButton) { ++clicks; return true; }
@@ -71,6 +78,7 @@ HARNESS = r'''
 #include "GfxRenderer.h"
 #include "HalDisplay.h"
 #include "HalPerformanceTrace.h"
+#include "PiccoHeapProfile.h"
 unsigned long nowMs=0;
 bool outputLocked=false;
 bool lineDirty=false;
@@ -104,13 +112,66 @@ bool traceEnabled=false;
 int clearCalls=0;
 void setEnabled(bool value) { traceEnabled=value; }
 void clear() { ++clearCalls; }
-bool get(uint32_t sequence, Sample& s) { if (sequence>1) return false; s.sequence=1; s.rendered=true; return true; }
+bool get(uint32_t sequence, Sample& s) {
+  if (sequence>2) return false;
+  s.sequence=sequence==2 ? UINT32_MAX : 1; s.rendered=true;
+  if (sequence==2) {
+    s.inputTimeUs=UINT64_MAX;
+    s.inputToAcceptUs=s.acceptToRenderUs=s.renderUs=UINT32_MAX;
+    s.readUs=s.readBytes=s.reads=s.seekUs=s.seeks=UINT32_MAX;
+    s.writeUs=s.writeBytes=s.writes=s.displayUs=s.displayCalls=UINT32_MAX;
+    s.replacedInputs=s.pageLoadUs=s.pageLoads=s.pageDrawUs=s.pageDraws=s.fontPrewarmUs=s.fontPrewarms=UINT32_MAX;
+  }
+  return true;
+}
+BackgroundStats backgroundStats() { return {}; }
+}
+namespace PiccoHeapProfile {
+bool running=false;
+Result start() { if (running) return Result::Busy; running=true; return Result::Ok; }
+Result stop() { if (!running) return Result::NotRunning; running=false; return Result::Ok; }
+void cancel() { running=false; }
+Summary summary() { Summary s; s.active=running; s.groups=1; s.internalBytes=42; return s; }
+bool group(size_t i, Group& g) { if (running || i) return false; g.bytes=42; g.allocations=2; g.stack[0]=0x123; return true; }
 }
 #include "PiccoDiagnostics.cpp"
 int main() {
   ActivityManager activity;
   GfxRenderer renderer;
   HalDisplay display;
+  logSerial.input="D CPU\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag cpu 100 111 222\n");
+  logSerial.output.clear();
+  logSerial.input="D HEAP START\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag heap_ok started\n" && PiccoHeapProfile::running);
+  logSerial.output.clear();
+  logSerial.input="D HEAP STOP\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag heap_ok stopped\n" && !PiccoHeapProfile::running);
+  logSerial.output.clear();
+  logSerial.input="D HEAP GROUP 0\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag heap_group 0 42 2 123 0 0 0\n");
+  logSerial.output.clear();
+  logSerial.input="D HEAP GROUP -1\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag error heap_group\n");
+  logSerial.output.clear();
+  logSerial.input="D HEAP START\n";
+  for (int i=0; i<40 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(PiccoHeapProfile::running);
+  nowMs+=180000;
+  picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(!PiccoHeapProfile::running);
+  logSerial.output.clear();
   logSerial.input="D PERF ON\n";
   for (int i=0; i<30 && logSerial.output.find("@diag perf_status 1\n")==std::string::npos; ++i)
     picco_diagnostics::poll(activity, renderer, display, 0);
@@ -120,7 +181,13 @@ int main() {
   logSerial.input="D PERF GET 1\n";
   for (int i=0; i<100 && logSerial.output.find('\n')==std::string::npos; ++i)
     picco_diagnostics::poll(activity, renderer, display, 0);
-  assert(logSerial.output=="@diag perf 1 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+  assert(logSerial.output=="@diag perf 1 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+  logSerial.output.clear();
+  logSerial.input="D PERF GET 2\n";
+  for (int i=0; i<150 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output.find("@diag perf 4294967295 18446744073709551615 ")==0);
+  assert(logSerial.output.back()=='\n');
   logSerial.output.clear();
   logSerial.input="D PERF CLEAR\n";
   for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
