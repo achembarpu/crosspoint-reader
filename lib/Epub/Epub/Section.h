@@ -151,7 +151,7 @@ class Section {
   // (covers finalized sections and partials from a previous session).
   sectionCache::AnchorResult findAnchor(const std::string& anchor) const;
   // Select a TOC boundary without reopening the anchor map for every story.
-  int getTocIndexForPage(int page) const;
+  int getTocIndexForPage(int page, bool* fallbackAnchorAhead = nullptr) const;
 
   // True if this spine's unzipped HTML is already cached, so a build won't pay the (multi-second on a
   // giant spine) zip inflation. Lets the reader skip the indexing popup on a fast reopen/rebuild.

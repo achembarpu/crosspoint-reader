@@ -1463,9 +1463,10 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
   requestUpdate();
 }
 
-int EpubReaderActivity::currentTocIndex() const {
+int EpubReaderActivity::currentTocIndex(bool* fallbackAnchorAhead) const {
+  if (fallbackAnchorAhead) *fallbackAnchorAhead = false;
   if (!epub) return -1;
-  if (section) return section->getTocIndexForPage(section->currentPage);
+  if (section) return section->getTocIndexForPage(section->currentPage, fallbackAnchorAhead);
   // Child screens may have released the section; its saved anchor map remains readable.
   Section cachedSection(epub, currentSpineIndex, renderer);
   return cachedSection.getTocIndexForPage(nextPageNumber);
@@ -3885,8 +3886,10 @@ void EpubReaderActivity::handleOverlayInput() {
       gotoSpine(currentSpineIndex + direction);
       return;
     }
-    const int currentToc = currentTocIndex();
+    bool fallbackAnchorAhead = false;
+    const int currentToc = currentTocIndex(direction > 0 ? &fallbackAnchorAhead : nullptr);
     int first = currentToc >= 0 ? currentToc + direction : (direction > 0 ? 0 : count - 1);
+    if (fallbackAnchorAhead) first = currentToc;
     if (currentToc >= 0 && currentToc < count) {
       const auto currentItem = epub->getTocItem(currentToc);
       if (direction > 0 ? currentItem.spineIndex > currentSpineIndex : currentItem.spineIndex < currentSpineIndex)
