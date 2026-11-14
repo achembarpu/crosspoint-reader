@@ -411,7 +411,6 @@ int HalFile::read() {
 size_t HalFile::write(const uint8_t* buf, size_t count) { HAL_FILE_MEASURED_CALL(Write, write, buf, count); }
 size_t HalFile::write(const void* buf, size_t count) { HAL_FILE_MEASURED_CALL(Write, write, buf, count); }
 size_t HalFile::write(uint8_t b) { HAL_FILE_MEASURED_CALL(Write, write, b); }
-bool HalFile::rename(const char* newPath) { HAL_FILE_WRAPPED_CALL(rename, newPath); }
 bool HalFile::isDirectory() const { HAL_FILE_FORWARD_CALL(isDirectory, ); }  // already thread-safe, no need to wrap
 void HalFile::rewindDirectory() { HAL_FILE_WRAPPED_CALL(rewindDirectory, ); }
 bool HalFile::close() { HAL_FILE_WRAPPED_CALL(close, ); }
