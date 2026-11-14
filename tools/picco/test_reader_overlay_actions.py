@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Exercise reader overlay actions that replace the stored page snapshot."""
+
+import json
+import tempfile
+from pathlib import Path
+
+import smoke
+
+
+def main() -> None:
+    smoke.ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="overlay-actions-", dir=smoke.ARTIFACTS))
+    enter = ["0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+             "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/[0-9]+",
+             "300:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*Contents.*Text.*More"]
+
+    smoke.run_scenario(root, "contents", enter + ["500:TAP:80,740", "0:WAIT:SCREEN:.*Contents.*Long Chapter",
+                                                   "500:TAP:100,605", "0:WAIT:Progress saved: spine=1",
+                                                   "1200:QUIT"], [], [])
+    progress, = (root / "contents").rglob("progress.bin")
+    assert int.from_bytes(progress.read_bytes()[:2], "little") == 1
+
+    smoke.run_scenario(root, "focus", enter + ["500:TAP:240,740", "0:WAIT:SCREEN:.*Text.*Focus Reading",
+                                                "500:TAP:100,675", "2500:QUIT"], [], [])
+    settings = json.loads((root / "focus/sd/.crosspoint/settings.json").read_text())
+    assert settings["focusReadingEnabled"] == 1
+
+    smoke.run_scenario(root, "night", enter + ["500:TAP:400,740", "0:WAIT:SCREEN:.*More.*Night Mode",
+                                                "500:TAP:100,532", "2500:QUIT"], [], [])
+    settings = json.loads((root / "night/sd/.crosspoint/settings.json").read_text())
+    assert settings["screenInverted"] == 1
+
+    smoke.run_scenario(root, "orientation", enter + ["500:TAP:400,740",
+                                                      "0:WAIT:SCREEN:.*More.*Reading Orientation",
+                                                      "500:TAP:100,605", "0:WAIT:SCREEN:.*Landscape CW",
+                                                      "500:TAP:230,390", "2500:QUIT"], [], [])
+    settings = json.loads((root / "orientation/sd/.crosspoint/settings.json").read_text())
+    assert settings["orientation"] == 1
+    print(f"PASS reader overlay actions: {root}")
+
+
+if __name__ == "__main__":
+    main()
