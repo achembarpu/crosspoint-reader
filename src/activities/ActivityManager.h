@@ -88,6 +88,8 @@ class ActivityManager {
   void loop();
 #if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
   bool diagnosticsReady() const;
+  uint32_t diagnosticsCompletedRenders() const;
+  uint32_t diagnosticsRenderStackLowWater() const;
   bool diagnosticsCanRestart() const;
   bool diagnosticsClick(RemoteButton button);
   bool diagnosticsTouch(int x, int y, int endX, int endY);
