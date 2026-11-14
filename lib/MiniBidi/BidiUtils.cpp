@@ -201,7 +201,7 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
 }
 
 bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,
-                            std::vector<uint16_t>& visualOrder) {
+                            std::vector<uint16_t>& visualOrder, uint8_t* visualBoundaries) {
   visualOrder.clear();
   const size_t nWords = words.size();
   if (nWords <= 1 || nWords > BIDI_MAX_LINE) return false;
@@ -234,7 +234,7 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
         break;
       }
       line[count].origwc = line[count].wc = ' ';
-      line[count].index = static_cast<uint16_t>(nWords);
+      line[count].index = static_cast<uint16_t>(nWords + w + 1);
       line[count].joiners = 0;
       count++;
     }
@@ -260,6 +260,8 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
     visualOrder.reserve(nWords);
     for (int i = static_cast<int>(nWords) - 1; i >= 0; i--) {
       visualOrder.push_back(static_cast<uint16_t>(i));
+      if (visualBoundaries && i < static_cast<int>(nWords) - 1)
+        visualBoundaries[nWords - 1 - i] = static_cast<uint8_t>(i + 1);
     }
     return true;
   }
@@ -273,6 +275,7 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
     visualOrder.reserve(nWords);
     for (size_t i = 0; i < nWords; i++) {
       visualOrder.push_back(static_cast<uint16_t>(i));
+      if (visualBoundaries && i > 0) visualBoundaries[i] = static_cast<uint8_t>(i);
     }
     return true;
   }
@@ -300,9 +303,13 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
   }
 
   visualOrder.reserve(nWords);
+  size_t boundaryCount = 0;
   for (int i = 0; i < count; i++) {
     const uint16_t w = line[i].index;
-    if (w >= nWords) continue;
+    if (w >= nWords) {
+      if (visualBoundaries && w > nWords) visualBoundaries[++boundaryCount] = static_cast<uint8_t>(w - nWords);
+      continue;
+    }
 
     const uint16_t anchor = firstNatural[w] != UINT16_MAX ? firstNatural[w] : firstAny[w];
     if (anchor == UINT16_MAX) {
@@ -314,7 +321,7 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
     }
   }
 
-  if (visualOrder.size() != nWords) {
+  if (visualOrder.size() != nWords || (visualBoundaries && boundaryCount != nWords - 1)) {
     visualOrder.clear();
     return false;
   }

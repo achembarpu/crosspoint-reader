@@ -91,25 +91,8 @@ file in the same family folder takes priority over TTF/OTF/TTC files, so keep
 the two formats in separate folders. If both font roots contain the same family
 name, the copy in `/.fonts/` takes priority.
 
-Direct fonts use the standard reader sizes: 12, 14, 16, and 18 pt. On devices
-with external RAM, the **Fonts** tab in File Transfer accepts `.ttf` and `.otf`
-uploads as well as `.cpfont` files. To remove a loose font file, delete that
-file from the SD card. The Fonts page can delete families stored in subfolders.
-
-## Menu Fonts
-
-Choose a font under **Settings > Display > UI Font**, below **UI Theme**.
-A `.cpfont` family appears in the picker if it includes 8, 10, and 12 pt files.
-These sizes match the three menu font sizes. If an older install is missing
-a size, update the family in **Manage Fonts** or add the missing files manually.
-On devices that support vector fonts, installed TTF, OTF, and TTC families also
-appear in the picker.
-
-The selected font is used for menus, library titles, and other interface text.
-The reader uses the built-in font for any characters missing from the selected
-font. If neither font covers a character, the reader skips it. Choose
-**Default** to restore the built-in menu fonts. USB Drive uses built-in fonts.
-File Transfer switches to built-in fonts when the web server starts.
+Direct fonts offer whole-point sizes from 8 through 22 pt. The **Fonts** tab in File Transfer accepts `.ttf` and `.otf` uploads on devices with external RAM; copy `.ttc` files to the SD card instead. To remove a loose font file, delete that file from the SD card.
+The Fonts page can delete families stored in subfolders.
 
 ## Non-Latin Scripts Fallback in the User Interface
 

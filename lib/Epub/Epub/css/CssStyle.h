@@ -3,7 +3,10 @@
 #include <cstdint>
 
 // Matches order of PARAGRAPH_ALIGNMENT in CrossPointSettings
-enum class CssTextAlign : uint8_t { Justify = 0, Left = 1, Center = 2, Right = 3, None = 4 };
+enum class CssTextAlign : uint8_t { Justify = 0, Left = 1, Center = 2, Right = 3, None = 4, BalancedJustify = 5 };
+inline constexpr bool cssIsJustified(CssTextAlign alignment) {
+  return alignment == CssTextAlign::Justify || alignment == CssTextAlign::BalancedJustify;
+}
 enum class CssUnit : uint8_t { Pixels = 0, Em = 1, Rem = 2, Points = 3, Percent = 4 };
 enum class CssTextDirection : uint8_t { Ltr = 0, Rtl = 1 };
 

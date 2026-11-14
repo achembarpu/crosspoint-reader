@@ -14,18 +14,27 @@ int main() {
                            "unknown.user",
                            "book.bin",
                            "img_0_0.jpg",
+                           "img_0_0.jpg.tmp",
                            "book.bin.tmp",
                            "img_0_0.pxc",
                            "img_0_x123_0.gif",
                            "img_0_x123_0.pxc",
                            "img_0_x123_notes.gif",
                            "img_0_x123_0_v2.pxc",
+                           "img_0_x123_0_v2.pxc.tmp",
                            "thumb_120.bmp",
+                           "thumb_120.bmp.unsupported",
                            "thumb_gray_120.bmp",
                            "thumb_gray_120.bmp.tmp",
                            ".gray-cover.jpg",
                            ".gray-cover.png",
+                           ".dual-cover.jpg",
+                           ".dual-cover.jpg.tmp",
+                           ".cover.gif.tmp",
+                           ".dual-cover.png",
                            "cover_original_v2.bmp",
+                           "cover_original_v2.bmp.tmp",
+                           "cover.bmp.tmp",
                            "cover_legacy_v3_crop.bmp",
                            "css_rules.cache"})
     Storage.entries[root + "/" + name] = false;
@@ -42,10 +51,31 @@ int main() {
   for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif"})
     assert(Storage.entries.count(root + "/" + name));
   assert(Storage.entries.count(root + "/sections/notes.user"));
-  for (const char* name :
-       {"book.bin", "book.bin.tmp", "img_0_0.jpg", "img_0_0.pxc", "img_0_x123_0.gif", "img_0_x123_0.pxc",
-        "img_0_x123_0_v2.pxc", "thumb_120.bmp", "thumb_gray_120.bmp", "thumb_gray_120.bmp.tmp", ".gray-cover.jpg",
-        ".gray-cover.png", "cover_original_v2.bmp", "cover_legacy_v3_crop.bmp", "css_rules.cache", "sections/0.bin"})
+  for (const char* name : {"book.bin",
+                           "book.bin.tmp",
+                           "img_0_0.jpg",
+                           "img_0_0.jpg.tmp",
+                           "img_0_0.pxc",
+                           "img_0_x123_0.gif",
+                           "img_0_x123_0.pxc",
+                           "img_0_x123_0_v2.pxc",
+                           "img_0_x123_0_v2.pxc.tmp",
+                           "thumb_120.bmp",
+                           "thumb_120.bmp.unsupported",
+                           "thumb_gray_120.bmp",
+                           "thumb_gray_120.bmp.tmp",
+                           ".gray-cover.jpg",
+                           ".gray-cover.png",
+                           ".dual-cover.jpg",
+                           ".dual-cover.jpg.tmp",
+                           ".cover.gif.tmp",
+                           ".dual-cover.png",
+                           "cover_original_v2.bmp",
+                           "cover_original_v2.bmp.tmp",
+                           "cover.bmp.tmp",
+                           "cover_legacy_v3_crop.bmp",
+                           "css_rules.cache",
+                           "sections/0.bin"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;
@@ -81,7 +111,13 @@ int main() {
   }
   Storage.entries["/.crosspoint/epub_notes"] = true;
   Storage.entries["/.crosspoint/epub_notes/book.bin"] = false;
+  Storage.entries["/.crosspoint/sleep_123.bmp"] = false;
+  Storage.entries["/.crosspoint/sleep_123.bmp.tmp"] = false;
+  Storage.entries["/.crosspoint/sleep_notes.bmp"] = false;
   assert(invalidateAllBookDerivedCaches());
+  assert(!Storage.entries.count("/.crosspoint/sleep_123.bmp"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_123.bmp.tmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_notes.bmp"));
   for (const auto& cache : {root, other}) {
     assert(!Storage.entries.count(cache + "/book.bin"));
     for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown"})
@@ -92,4 +128,46 @@ int main() {
   Storage.failRemove = root + "/book.bin";
   assert(!invalidateAllBookDerivedCaches());
   assert(Storage.entries.count(root + "/progress.bin"));
+  // Image cache cleanup leaves metadata, section layouts and user data intact.
+  Storage.entries.clear();
+  Storage.failRemove.clear();
+  Storage.failScan = 0;
+  Storage.entries[root] = true;
+  Storage.entries[other] = true;
+  for (const auto& cache : {root, other}) {
+    for (const char* name : {"cover.bmp", "cover_original_v2.bmp", "thumb_120.bmp", "img_0_0.pxc",
+                             "img_0_x123_0_v2.pxc", "img_0_x123_0_v2.pxc.tmp", ".cover.jpg.tmp", "img_0_0.jpg",
+                             "img_0_0.jpg.tmp", "book.bin", "progress.bin", "unknown.user"})
+      Storage.entries[cache + "/" + name] = false;
+    Storage.entries[cache + "/sections"] = true;
+    Storage.entries[cache + "/sections/0.bin"] = false;
+  }
+  Storage.entries["/.crosspoint/sleep_123.bmp"] = false;
+  Storage.entries["/.crosspoint/sleep_123.bmp.tmp"] = false;
+  Storage.entries["/.crosspoint/sleep_notes.bmp"] = false;
+  Storage.entries["/.crosspoint/sleep_image_123_0.pxc"] = false;
+  Storage.entries["/.crosspoint/sleep_image_123_0.pxc.tmp"] = false;
+  Storage.entries["/.crosspoint/sleep_image_notes.pxc"] = false;
+  Storage.entries["/.crosspoint/epub_notes"] = true;
+  Storage.entries["/.crosspoint/epub_notes/cover.bmp"] = false;
+  Storage.failRemove = root + "/cover.bmp";
+  assert(!clearAllImageCaches());
+  assert(Storage.entries.count(root + "/progress.bin"));
+  Storage.failRemove.clear();
+  assert(clearAllImageCaches());
+  for (const auto& cache : {root, other}) {
+    for (const char* name :
+         {"cover.bmp", "cover_original_v2.bmp", "thumb_120.bmp", "img_0_0.pxc", "img_0_x123_0_v2.pxc",
+          "img_0_x123_0_v2.pxc.tmp", ".cover.jpg.tmp", "img_0_0.jpg", "img_0_0.jpg.tmp"})
+      assert(!Storage.entries.count(cache + "/" + name));
+    for (const char* name : {"book.bin", "progress.bin", "unknown.user", "sections/0.bin"})
+      assert(Storage.entries.count(cache + "/" + name));
+  }
+  assert(!Storage.entries.count("/.crosspoint/sleep_123.bmp"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_123.bmp.tmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_notes.bmp"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_image_123_0.pxc"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_image_123_0.pxc.tmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_image_notes.pxc"));
+  assert(Storage.entries.count("/.crosspoint/epub_notes/cover.bmp"));
 }

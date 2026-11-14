@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <BitmapHelpers.h>
+#include <CheckedImageFile.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -133,8 +134,12 @@ bool ScreenshotUtil::saveFramebufferAsBmp(const char* filename, const GfxRendere
     }
   }
 
-  HalFile file;
-  if (!Storage.openFileForWrite("SCR", filename, file)) {
+  if (!Storage.isPathDefinitelyAbsent(filename)) {
+    LOG_ERR("SCR", "Screenshot already exists: %s", filename);
+    return false;
+  }
+  CheckedImageFile file("SCR", filename);
+  if (!file.openPreservingTemporary()) {
     LOG_ERR("SCR", "Failed to save screenshot");
     return false;
   }
@@ -148,12 +153,7 @@ bool ScreenshotUtil::saveFramebufferAsBmp(const char* filename, const GfxRendere
     write_error = true;
   }
 
-  if (write_error) {
-    // Explicitly close() file before calling Storage.remove()
-    file.close();
-    Storage.remove(filename);
-    return false;
-  }
+  if (write_error) return false;
 
   for (int outY = 0; outY < height; outY++) {
     memset(rowBuffer.get(), 0, rowSizePadded);
@@ -191,13 +191,5 @@ bool ScreenshotUtil::saveFramebufferAsBmp(const char* filename, const GfxRendere
     }
   }
 
-  // Explicitly close() file before calling Storage.remove()
-  file.close();
-
-  if (write_error) {
-    Storage.remove(filename);
-    return false;
-  }
-
-  return true;
+  return !write_error && file.publish();
 }

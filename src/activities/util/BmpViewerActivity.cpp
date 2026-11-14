@@ -1,6 +1,7 @@
 #include "BmpViewerActivity.h"
 
 #include <Bitmap.h>
+#include <CheckedImageFile.h>
 #include <Epub/converters/JpegToFramebufferConverter.h>
 #include <Epub/converters/PngToFramebufferConverter.h>
 #include <FsHelpers.h>
@@ -21,8 +22,6 @@
 
 namespace {
 constexpr char CUSTOM_SLEEP_ROOT_BMP[] = "/sleep.bmp";
-constexpr char CUSTOM_SLEEP_TMP_BMP[] = "/sleep.bmp.tmp";
-constexpr char JPEG_SLEEP_TMP_PXC[] = "/sleep.bmp.pxc.tmp";
 constexpr char TRANSPARENT_SLEEP_ROOT_BMP[] = "/sleep-overlay.bmp";
 constexpr char TRANSPARENT_SLEEP_ROOT_PNG[] = "/sleep-overlay.png";
 constexpr size_t COPY_BUFFER_SIZE = 2048;
@@ -306,17 +305,22 @@ void BmpViewerActivity::onExit() {
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);
 }
 
-bool BmpViewerActivity::saveJpegSleepCover() {
-  if (Storage.exists(JPEG_SLEEP_TMP_PXC) && !Storage.remove(JPEG_SLEEP_TMP_PXC)) {
-    LOG_ERR("BMP", "Failed to remove previous sleep image pixels");
+bool BmpViewerActivity::saveJpegSleepCover(bool& recoveryPending) {
+  if (!clearSleepImageScratch()) return false;
+  std::string scratchPath;
+  for (unsigned attempt = 0; attempt < 8; ++attempt) {
+    const auto candidate =
+        "/.crosspoint/sleep_image_" + std::to_string(millis()) + "_" + std::to_string(attempt) + ".pxc";
+    if (Storage.isPathDefinitelyAbsent(candidate) && Storage.isPathDefinitelyAbsent(candidate + ".tmp")) {
+      scratchPath = candidate;
+      break;
+    }
+  }
+  if (scratchPath.empty()) {
+    LOG_ERR("BMP", "Cannot reserve sleep image scratch path");
     return false;
   }
-  bool keepBmpTemp = false;
-  const ScopedCleanup cleanup{[&keepBmpTemp]() {
-    Storage.remove(JPEG_SLEEP_TMP_PXC);
-    if (!keepBmpTemp) Storage.remove(CUSTOM_SLEEP_TMP_BMP);
-  }};
-
+  const ScopedCleanup cleanup{[&scratchPath]() { Storage.remove(scratchPath.c_str()); }};
   JpegToFramebufferConverter decoder;
   ImageDimensions dimensions;
   if (!decoder.getDimensions(filePath, dimensions)) return false;
@@ -334,7 +338,7 @@ bool BmpViewerActivity::saveJpegSleepCover() {
       config.sourceCropY = 1.0f - ratio / screenRatio;
     }
   }
-  config.cachePath = JPEG_SLEEP_TMP_PXC;
+  config.cachePath = scratchPath;
   renderer.clearScreen();
   bool cacheWritten;
   if (!decoder.decodeToFramebuffer(filePath, renderer, config, cacheWritten) || !cacheWritten) {
@@ -342,8 +346,8 @@ bool BmpViewerActivity::saveJpegSleepCover() {
     return false;
   }
 
-  HalFile input, output;
-  if (!Storage.openFileForRead("BMP", JPEG_SLEEP_TMP_PXC, input)) return false;
+  HalFile input;
+  if (!Storage.openFileForRead("BMP", scratchPath, input)) return false;
   uint16_t width, height;
   if (input.read(&width, sizeof(width)) != sizeof(width) || input.read(&height, sizeof(height)) != sizeof(height) ||
       width != config.maxWidth || height != config.maxHeight) {
@@ -361,7 +365,12 @@ bool BmpViewerActivity::saveJpegSleepCover() {
     LOG_ERR("BMP", "OOM: sleep image row");
     return false;
   }
-  if (!Storage.openFileForWrite("BMP", CUSTOM_SLEEP_TMP_BMP, output)) return false;
+  CheckedImageFile output("BMP", CUSTOM_SLEEP_ROOT_BMP);
+  if (!output.openPreservingTemporary()) {
+    recoveryPending = Storage.exists("/sleep.bmp.tmp");
+    LOG_ERR("BMP", "Sleep image temporary file exists or is unavailable");
+    return false;
+  }
   BmpHeader header;
   createBmpHeader(&header, width, height, BmpRowOrder::TopDown);
   header.infoHeader.biBitCount = 2;
@@ -369,7 +378,8 @@ bool BmpViewerActivity::saveJpegSleepCover() {
   header.infoHeader.biSizeImage = bmpRowBytes * height;
   header.fileHeader.bfOffBits = sizeof(header) - sizeof(header.colors) + sizeof(GRAYSCALE_PALETTE);
   header.fileHeader.bfSize = header.fileHeader.bfOffBits + header.infoHeader.biSizeImage;
-  if (output.write(&header, sizeof(header) - sizeof(header.colors)) != sizeof(header) - sizeof(header.colors) ||
+  if (output.write(reinterpret_cast<const uint8_t*>(&header), sizeof(header) - sizeof(header.colors)) !=
+          sizeof(header) - sizeof(header.colors) ||
       output.write(GRAYSCALE_PALETTE, sizeof(GRAYSCALE_PALETTE)) != sizeof(GRAYSCALE_PALETTE)) {
     LOG_ERR("BMP", "Failed to write sleep image header");
     return false;
@@ -380,17 +390,11 @@ bool BmpViewerActivity::saveJpegSleepCover() {
       return false;
     }
   }
-  if (!output.close()) {
-    LOG_ERR("BMP", "Failed to close sleep image");
-    return false;
-  }
-  if (!Storage.replaceFile(CUSTOM_SLEEP_TMP_BMP, CUSTOM_SLEEP_ROOT_BMP)) {
-    // ponytail: FAT replacement is not atomic; keep the complete temp for recovery.
-    keepBmpTemp = true;
-    LOG_ERR("BMP", "Failed to publish sleep image");
-    return false;
-  }
-  return true;
+  const bool sourceClosed = input.close();
+  const bool published = sourceClosed && output.publishReplacingKeepingTemporary();
+  recoveryPending = output.hasRetainedTemporary();
+  if (!published) LOG_ERR("BMP", "Failed to publish sleep image");
+  return published;
 }
 
 void BmpViewerActivity::doSetSleepCover() {
@@ -404,31 +408,35 @@ void BmpViewerActivity::doSetSleepCover() {
       transparentMode ? (FsHelpers::hasPngExtension(filePath) ? TRANSPARENT_SLEEP_ROOT_PNG : TRANSPARENT_SLEEP_ROOT_BMP)
                       : CUSTOM_SLEEP_ROOT_BMP;
   bool success = filePath == destination;
+  bool recoveryPending = false;
 
   if (jpeg) {
-    success = saveJpegSleepCover();
+    success = saveJpegSleepCover(recoveryPending);
   } else if (!success) {
     auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
     if (!buffer) {
       LOG_ERR("BMP", "OOM: sleep cover copy buffer");
     } else {
-      // Copy beside the target and swap in only a complete image, so a failed
-      // copy keeps the previous sleep cover instead of a truncated one.
-      const std::string tmp = std::string(destination) + ".tmp";
-      HalFile inFile, outFile;
-      if (Storage.openFileForRead("BMP", filePath, inFile) && Storage.openFileForWrite("BMP", tmp, outFile)) {
-        int bytesRead;
-        success = true;
-        while ((bytesRead = inFile.read(buffer.get(), COPY_BUFFER_SIZE)) > 0) {
-          if (outFile.write(buffer.get(), static_cast<size_t>(bytesRead)) != static_cast<size_t>(bytesRead)) {
-            success = false;
-            break;
+      HalFile input;
+      if (Storage.openFileForRead("BMP", filePath, input)) {
+        CheckedImageFile output("BMP", destination);
+        if (output.openPreservingTemporary()) {
+          int bytesRead;
+          success = true;
+          while ((bytesRead = input.read(buffer.get(), COPY_BUFFER_SIZE)) > 0) {
+            if (!output.writeAll(buffer.get(), static_cast<size_t>(bytesRead))) {
+              success = false;
+              break;
+            }
           }
+          if (bytesRead < 0) success = false;
+          const bool sourceClosed = input.close();
+          success = success && sourceClosed && output.publishReplacingKeepingTemporary();
+          recoveryPending = output.hasRetainedTemporary();
+        } else {
+          recoveryPending = Storage.exists((std::string(destination) + ".tmp").c_str());
+          LOG_ERR("BMP", "Sleep image temporary file exists or is unavailable");
         }
-        if (bytesRead < 0) success = false;
-        outFile.close();
-        success = success && Storage.replaceFile(tmp.c_str(), destination);
-        if (!success) Storage.remove(tmp.c_str());
       }
     }
   }
@@ -439,7 +447,7 @@ void BmpViewerActivity::doSetSleepCover() {
     SETTINGS.saveToFile();
     GUI.drawPopup(renderer, tr(STR_DONE));
   } else {
-    GUI.drawPopup(renderer, tr(STR_FAILED_LOWER));
+    GUI.drawPopup(renderer, recoveryPending ? tr(STR_SLEEP_IMAGE_TMP_ATTENTION) : tr(STR_FAILED_LOWER));
   }
 
   delay(1000);

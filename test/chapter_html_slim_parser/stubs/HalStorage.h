@@ -7,7 +7,9 @@
 
 namespace HalFileTest {
 inline bool failNextWrite = false;
+inline size_t maxNextWrite = SIZE_MAX;
 inline bool failNextClose = false;
+inline bool failNextRename = false;
 inline bool failNextSeek = false;
 inline bool failNextRead = false;
 inline int readsBeforeFailure = -1;
@@ -71,7 +73,9 @@ class HalFile {
       HalFileTest::failNextWrite = false;
       return 0;
     }
-    const size_t allowed = count < writeBytesLeft_ ? count : writeBytesLeft_;
+    const size_t capped = count < HalFileTest::maxNextWrite ? count : HalFileTest::maxNextWrite;
+    HalFileTest::maxNextWrite = SIZE_MAX;
+    const size_t allowed = capped < writeBytesLeft_ ? capped : writeBytesLeft_;
     const size_t written = file_ ? std::fwrite(buffer, 1, allowed, file_) : 0;
     writeBytesLeft_ -= written;
     return written;
@@ -172,7 +176,13 @@ class HalStorage {
     std::filesystem::remove_all(path, error);
     return !error;
   }
-  bool rename(const char* from, const char* to) { return std::rename(from, to) == 0; }
+  bool rename(const char* from, const char* to) {
+    if (HalFileTest::failNextRename) {
+      HalFileTest::failNextRename = false;
+      return false;
+    }
+    return std::rename(from, to) == 0;
+  }
   bool replaceFile(const char* from, const char* to) {
     if (HalFileTest::failNextReplaceAfterRemove) {
       HalFileTest::failNextReplaceAfterRemove = false;

@@ -26,6 +26,32 @@ TEST_F(PixelCacheTest, PublishesCompleteCache) {
   EXPECT_TRUE(Storage.exists(path.c_str()));
   EXPECT_EQ(std::filesystem::file_size(path), 5u);
 }
+TEST_F(PixelCacheTest, KeepsPreviousCacheWhenWriteFails) {
+  {
+    std::FILE* previous = std::fopen(path.c_str(), "wb");
+    ASSERT_NE(previous, nullptr);
+    ASSERT_EQ(std::fwrite("old", 1, 3, previous), 3u);
+    ASSERT_EQ(std::fclose(previous), 0);
+  }
+  PixelCache cache;
+  ASSERT_TRUE(cache.begin(path, 4, 1, 0, 0, 1));
+  HalFileTest::failNextWrite = true;
+  EXPECT_FALSE(cache.finalize());
+  EXPECT_EQ(std::filesystem::file_size(path), 3u);
+  EXPECT_FALSE(Storage.exists((path + ".tmp").c_str()));
+}
+TEST_F(PixelCacheTest, ReplacesPreviousCacheAfterSuccessfulWrite) {
+  {
+    std::FILE* previous = std::fopen(path.c_str(), "wb");
+    ASSERT_NE(previous, nullptr);
+    ASSERT_EQ(std::fwrite("old", 1, 3, previous), 3u);
+    ASSERT_EQ(std::fclose(previous), 0);
+  }
+  PixelCache cache;
+  ASSERT_TRUE(cache.begin(path, 4, 1, 0, 0, 1));
+  EXPECT_TRUE(cache.finalize());
+  EXPECT_EQ(std::filesystem::file_size(path), 5u);
+}
 TEST_F(PixelCacheTest, RejectsFinalWriteFailure) {
   PixelCache cache;
   ASSERT_TRUE(cache.begin(path, 4, 1, 0, 0, 1));

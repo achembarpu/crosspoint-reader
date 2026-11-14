@@ -8,6 +8,7 @@
 class Epub {
  public:
   static inline bool enableGifProbeForTest = false;
+  static inline size_t imageDecoderCalls = 0;
   std::vector<uint8_t> imageBytes;
   mutable size_t headerProbes = 0;
   mutable size_t fullExtractions = 0;

@@ -19,7 +19,7 @@ class BmpViewerActivity final : public Activity {
   void doSetSleepCover();
   bool canSetSleepCover() const;
   bool renderImage();
-  bool saveJpegSleepCover();
+  bool saveJpegSleepCover(bool& recoveryPending);
 
   std::string filePath;
   std::vector<std::string> siblingImages;
