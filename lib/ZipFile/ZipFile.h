@@ -5,7 +5,6 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include "SpillIndex.h"
@@ -106,7 +105,6 @@ class ZipFile {
   const std::string& filePath;
   HalFile file;
   ZipDetails zipDetails = {0, 0, 0, false};
-  std::unordered_map<std::string, FileStatSlim> fileStatSlimCache;
 
   // Cursor for sequential central-dir scanning optimization
   uint32_t lastCentralDirPos = 0;
@@ -137,7 +135,6 @@ class ZipFile {
   bool isOpen() const { return !!file; }
   bool open();
   bool close();
-  bool loadAllFileStatSlims();
   bool getInflatedFileSize(const char* filename, size_t* size);
   // The index and scratchDirectory must outlive this ZipFile's use of them.
   void enableSizeIndex(SizeIndex& index, const std::string& scratchDirectory) {
@@ -158,19 +155,11 @@ class ZipFile {
 
   template <typename F>
   bool enumerateFilePaths(F&& callback) {
-    if (!fileStatSlimCache.empty()) {
-      for (const auto& entry : fileStatSlimCache) {
-        callback(std::string_view{entry.first});
-      }
-      return true;
-    }
-
     return enumerateFileEntries([&callback](std::string_view path, uint32_t, uint32_t) { callback(path); });
   }
 
   // Callback receives (path, crc32, compressedSize) for each central-directory
-  // entry. Always scans the central directory: the slim-stat cache does not
-  // hold CRCs.
+  // entry.
   template <typename F>
   bool enumerateFileEntries(F&& callback) {
     const bool wasOpen = isOpen();

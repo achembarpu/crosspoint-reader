@@ -1061,19 +1061,6 @@ TEST_F(ZipFileTest, SkipsOversizedNamesAndEntriesWithExtraFieldsAndComments) {
   EXPECT_EQ(extract(zip, "plain"), "plain!");
 }
 
-TEST_F(ZipFileTest, PreloadedDirectoryServesLookupsWithoutOpeningTheArchive) {
-  ZipBuilder builder;
-  builder.addStored("a.txt", "aaaa").addStored("b.txt", "bb");
-  install(builder);
-
-  ZipFile zip(path);
-  ASSERT_TRUE(zip.loadAllFileStatSlims());
-  const int opensAfterPreload = Storage.openCount;
-  EXPECT_EQ(sizeOf(zip, "a.txt"), 4u);
-  EXPECT_EQ(sizeOf(zip, "b.txt"), 2u);
-  EXPECT_EQ(Storage.openCount, opensAfterPreload);
-}
-
 TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
   Storage.setFile(path, std::vector<uint8_t>(64, 0));
   ZipFile zip(path);
