@@ -55,8 +55,9 @@ uint8_t percentFromPermille(const int16_t permille) {
 }
 }  // namespace
 
-FrontlightPanelActivity::FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : Activity("FrontlightPanel", renderer, mappedInput), UiAppHost(renderer) {}
+FrontlightPanelActivity::FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                 const bool liveTextSettings)
+    : Activity("FrontlightPanel", renderer, mappedInput), UiAppHost(renderer), liveTextSettings(liveTextSettings) {}
 
 void FrontlightPanelActivity::onEnter() {
   Activity::onEnter();
@@ -160,7 +161,13 @@ void FrontlightPanelActivity::runTile(const int idx) {
       renderer.promoteNextRefresh(HalDisplay::FULL_REFRESH);
       close();
       break;
-    case 2:  // Cycle the reading orientation
+    case 2:
+      if (liveTextSettings) {
+        setResult(ControlCenterResult{.openReaderTextSettings = true});
+        close();
+        break;
+      }
+      // Cycle the reading orientation outside the EPUB reader.
       SETTINGS.orientation = static_cast<uint8_t>((SETTINGS.orientation + 1) % CrossPointSettings::ORIENTATION_COUNT);
       SETTINGS.saveToFile();
       // Only the setting changes: turning the renderer cropped the portrait-only
@@ -420,8 +427,8 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
                                kQuickIconSize};
       const fui::Paint foreground = fui::Paint::solid(enabled[id] ? fui::Color::White : fui::Color::Black);
       screen.target().bitmap(iconRect, icons[id], fui::BitmapMode::Center, foreground,
-                             id == 2 ? rotations[preview] : fui::Rotation::None);
-      if (id == 2) {
+                             id == 2 && !liveTextSettings ? rotations[preview] : fui::Rotation::None);
+      if (id == 2 && !liveTextSettings) {
         const auto& line = underlines[preview];
         screen.target().fill(fui::Rect{static_cast<int16_t>(iconRect.x + line.x),
                                        static_cast<int16_t>(iconRect.y + line.y), line.width, line.height},
