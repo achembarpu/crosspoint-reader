@@ -25,6 +25,11 @@ state, not necessarily a BOOX factory image.
 
 ## Prepare and identify
 
+On Picco, Settings → System → Prepare USB backup displays guidance before the
+host reset. It does not initiate or confirm download mode. The instruction
+image may remain visible after reset, but retention has not been verified;
+normal auto-sleep still applies while the reader is running.
+
 1. Finish any book or file operation and save the reading position. Record the
    currently displayed firmware version and a private device identifier. Have a
    known-good data cable, stable power and enough free space for at least two
