@@ -159,6 +159,9 @@ stops collection; enabling it again clears the old history. A sample marked
 input events are counted because rapid turns can be coalesced.
 `perf clear` resets the trace history and any in-flight sample without writing
 settings or other files.
+Automatic turns and chapter skips are also captured; samples do not label the
+input source or distinguish a skip from a one-page turn. Keep a measurement run
+to one kind of action when comparing its timings.
 
 The input timestamp is device uptime in microseconds, using the same clock as
 the stats response. The duration fields divide the time from the reader recognizing a page-turn
