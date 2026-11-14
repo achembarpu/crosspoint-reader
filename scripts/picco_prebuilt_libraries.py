@@ -1,0 +1,102 @@
+"""Prefer Picco's PSRAM-enabled libraries over shared custom-core outputs."""
+
+import hashlib
+import json
+from os import listdir
+from os.path import isfile, join
+from pathlib import Path
+
+Import("env")
+
+framework = env.PioPlatform().get_package_dir("framework-arduinoespressif32-libs")
+variant = join(framework, "esp32s3", "dio_opi")
+if not isfile(join(variant, "libesp_psram.a")):
+    raise RuntimeError("Picco build requires the prebuilt dio_opi PSRAM library")
+env.Prepend(LIBPATH=[variant])
+
+
+def check_prebuilt_libraries(target, source, env):
+    map_path = env.subst("$BUILD_DIR/${PROGNAME}.map")
+    with open(map_path, encoding="utf-8") as link_map:
+        content = link_map.read().replace("\\", "/")
+    if "/esp32s3/dio_opi/libesp_psram.a(esp_psram.c.obj)" not in content:
+        raise RuntimeError("Picco build did not link the dio_opi PSRAM library")
+    conflicts = sorted(
+        name for name in listdir(variant)
+        if name.endswith(".a") and f"/esp32s3/lib/{name}(" in content
+    )
+    if conflicts:
+        raise RuntimeError(f"Picco build linked generic libraries instead of dio_opi variants: {', '.join(conflicts)}")
+
+
+env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf", check_prebuilt_libraries)
+
+
+def write_install_manifest(target, source, env):
+    check_prebuilt_libraries(target, source, env)
+    allowed_environments = {"picco", "picco-gh_release", "picco-gh_release_rc"}
+    required_defines = {
+        "FREEINK_DEVICE_PICCO": "1",
+        "FREEINK_CAP_USB_MSC": "1",
+        "BOARD_HAS_PSRAM": "1",
+        "ARDUINO_USB_MODE": "1",
+        "ARDUINO_USB_CDC_ON_BOOT": "1",
+        "EINK_DISPLAY_SINGLE_BUFFER_MODE": "1",
+        "USE_BLOCK_DEVICE_INTERFACE": "1",
+        "DESTRUCTOR_CLOSES_FILE": "1",
+        "XML_GE": "0",
+    }
+    defines = {}
+    for item in env.get("CPPDEFINES", []):
+        name, value = item if isinstance(item, (tuple, list)) else (item, 1)
+        if (isinstance(name, str) and name.startswith("FREEINK_DEVICE_")
+                and name != "FREEINK_DEVICE_PICCO" and str(value) != "0"):
+            raise RuntimeError("Picco build enables another device profile")
+        if name in required_defines:
+            defines.setdefault(name, set()).add(str(value))
+    if env.subst("$PIOENV") not in allowed_environments or any(
+        defines.get(name) != {value} for name, value in required_defines.items()
+    ):
+        raise RuntimeError("Picco build has missing or conflicting device, memory, USB, storage, or XML flags")
+    board = env.BoardConfig()
+    if board.get("build.mcu") != "esp32s3" or board.get("build.arduino.memory_type") != "dio_opi":
+        raise RuntimeError("Picco build has the wrong MCU or flash/PSRAM memory type")
+    if (env.subst("$BOARD") != "esp32-s3-devkitc1-n16r8" or env.subst("$BOARD_FLASH_MODE") != "dio"
+            or env.subst("$BOARD_F_FLASH") != "80000000L" or env.subst("$BOARD_F_CPU") != "240000000L"):
+        raise RuntimeError("Picco build has the wrong board, flash mode, or clock settings")
+    partition_file = Path(env.subst("$PARTITIONS_TABLE_CSV"))
+    expected_partition_file = Path(env.subst("$PROJECT_DIR")) / "partitions_picco.csv"
+    if partition_file.resolve() != expected_partition_file.resolve():
+        raise RuntimeError("Picco build does not use the stock Picco partition table")
+    image = Path(str(target[0]))
+    image_bytes = image.read_bytes()
+    if (b"CrossPoint_Picco" not in image_bytes
+            or b"PSRAM enabled but initialization failed. Bailing out." not in image_bytes):
+        raise RuntimeError("Picco image is missing its device identity or PSRAM startup code")
+    manifest = {
+        "format": 1,
+        "sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "environment": env.subst("$PIOENV"),
+        "mcu": "esp32s3",
+        "memory_type": "dio_opi",
+        "board": "esp32-s3-devkitc1-n16r8",
+        "flash_mode": "dio",
+        "flash_frequency": "80000000L",
+        "cpu_frequency": "240000000L",
+        "partition_sha256": hashlib.sha256(partition_file.read_bytes()).hexdigest(),
+        "defines": {name: value for name, value in required_defines.items()},
+    }
+    Path(str(image) + ".picco.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", write_install_manifest)
+
+# SCons cache restores skip post-actions and do not restore the linker map or
+# manifest. Keep these two outputs local so the checks cannot be bypassed.
+elf = "$BUILD_DIR/${PROGNAME}.elf"
+binary = "$BUILD_DIR/${PROGNAME}.bin"
+env.NoCache(elf, binary)
+if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.map")):
+    env.AlwaysBuild(elf)
+if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.bin.picco.json")):
+    env.AlwaysBuild(binary)
