@@ -15,6 +15,9 @@
 #include "ChapterPosition.h"
 #include "ClipSelectionActivity.h"
 #include "EpubReaderMenuActivity.h"
+#if FREEINK_DEVICE_PICCO
+#include "PageRasterCache.h"
+#endif
 #include "LinkNoteTitle.h"
 #include "ProgressFile.h"
 #include "ProgressMapper.h"
@@ -82,6 +85,31 @@ class EpubReaderActivity final : public ReaderActivity {
   int idlePrewarmOffset = 0;
   bool idlePrewarmBackward = false;
   unsigned long lastRenderCompleteMs = 0;
+#if FREEINK_DEVICE_PICCO
+  // One in-progress idle render and five PSRAM-only completed pages.
+  enum class RasterStage { None, Bw, GrayLsb, GrayMsb };
+  static constexpr size_t RASTER_IDLE_MIN_FREE = 128 * 1024;
+  static constexpr size_t RASTER_PREPARED_FREE_RESERVE = 80 * 1024;
+  static constexpr size_t RASTER_PREPARED_BLOCK_RESERVE = 32 * 1024;
+  PageRasterCache rasterCache;
+  PageRasterCache::Entry* rasterPendingEntry = nullptr;
+  std::unique_ptr<Page> rasterPendingPage;
+  std::unique_ptr<Page> rasterPreparedPage;
+  int rasterPreparedPageNumber = -1;
+  RasterStage rasterStage = RasterStage::None;
+  int rasterBasePage = -1;
+  int rasterSpine = -1;
+  uint32_t rasterLayoutSignature = 0;
+  uint8_t rasterOrientation = 0;
+  uint8_t rasterParagraphIndent = 0;
+  uint8_t rasterAntiAliasing = 0;
+  uint8_t rasterInverted = 0;
+  bool rasterAttemptedNext = false;
+  bool rasterAttemptedCurrent = false;
+  void invalidateRasterCache();
+  void synchronizeRasterSettings();
+  void idleRasterTick();
+#endif
   bool bookmarkRemoved = false;
   std::vector<BookmarkEntry> cachedBookmarks;
   bool recentsEntryRemoved = false;
@@ -295,6 +323,10 @@ class EpubReaderActivity final : public ReaderActivity {
                               bool allowFastInitialRefresh)
       : ReaderActivity("EpubReader", renderer, mappedInput, std::move(bookPath), allowFastInitialRefresh) {}
   ~EpubReaderActivity() override;
+#if FREEINK_DEVICE_PICCO
+  void onExit() override;
+  void releaseRebuildableResources() override;
+#endif
 
   void loop() override;
   void prepareForSleep() override;

@@ -31,8 +31,10 @@ def main() -> None:
     progress.write_bytes(bytes(10))
     mode = section.stat().st_mode & 0o777
     env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSPOINT_SIM_")}
+    # Constrained contiguous heap prevents speculative preparation. This test
+    # checks a real foreground read failure rather than a previously loaded page.
     env.update(SDL_VIDEODRIVER="dummy", CROSSPOINT_SIM_SD=str(sd), CROSSPOINT_SIM_SCREEN_TEXT="1",
-               CROSSPOINT_SIM_WAIT_TIMEOUT_MS="15000",
+               CROSSPOINT_SIM_MAX_ALLOC_HEAP="15000", CROSSPOINT_SIM_WAIT_TIMEOUT_MS="15000",
                CROSSPOINT_SIM_INPUT_SCRIPT=";".join(enter + ["0:WAIT:SCREEN:.*1/5", "4000:DOWN",
                                                              "0:WAIT:SCREEN:.*Page load error", "400:QUIT"]))
     logfile = output / "page-turn-failure.log"
