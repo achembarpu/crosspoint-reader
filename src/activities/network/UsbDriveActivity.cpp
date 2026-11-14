@@ -1,8 +1,13 @@
 #include "UsbDriveActivity.h"
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 #include <HalStorage.h>
 #include <I18n.h>
+
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPiccoRecovery.h>
+#endif
 
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
@@ -19,6 +24,15 @@ void UsbDriveActivity::onEnter() {
     resetUi();
     app.setScreen(&UsbDriveActivity::driveScreen, this);
   }
+
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPiccoRecovery::selectionUncertain()) {
+    recoveryBlocked = true;
+    preparing = false;
+    requestUpdate();
+    return;
+  }
+#endif
 
   // Show the safety instructions before giving the raw SD card to the USB host.
   requestUpdateAndWait();
@@ -39,11 +53,18 @@ void UsbDriveActivity::onEnter() {
 }
 
 void UsbDriveActivity::onExit() {
-  if (!restartRequested) Storage.endUsbDrive();
+  if (!restartRequested && !recoveryBlocked) Storage.endUsbDrive();
   Activity::onExit();
 }
 
 void UsbDriveActivity::loop() {
+  if (recoveryBlocked) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Power)) {
+      onGoHome();
+    }
+    return;
+  }
   if (!startFailed) {
     const State nextState = Storage.usbDriveState();
     if (nextState != state) {
@@ -117,7 +138,7 @@ void UsbDriveActivity::render(RenderLock&&) {
 
   renderUi();
 
-  if (state == State::WaitingForHost || startFailed) {
+  if (recoveryBlocked || state == State::WaitingForHost || startFailed) {
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
@@ -132,7 +153,9 @@ void UsbDriveActivity::buildDriveScreen(UiScreen& screen) const {
   const char* message = nullptr;
   const char* detail = nullptr;
   const char* secondaryDetail = nullptr;
-  if (preparing) {
+  if (recoveryBlocked) {
+    message = tr(STR_USB_DRIVE_RECOVERY_BLOCKED);
+  } else if (preparing) {
     message = tr(STR_USB_DRIVE_PREPARING);
     detail = tr(STR_USB_DRIVE_EJECT_HINT);
   } else {
@@ -163,7 +186,7 @@ void UsbDriveActivity::buildDriveScreen(UiScreen& screen) const {
   auto messageStyle = screen.theme().smallText;
   messageStyle.align = fui::TextAlign::Center;
   messageStyle.bold = true;
-  messageStyle.maxLines = 2;
+  messageStyle.maxLines = recoveryBlocked ? 5 : 2;
   auto detailStyle = screen.theme().smallText;
   detailStyle.align = fui::TextAlign::Center;
   detailStyle.maxLines = 3;
