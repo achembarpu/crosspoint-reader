@@ -58,6 +58,8 @@ class Activity {
   virtual bool handleHomeGesture() { return false; }
   virtual bool usesBottomSwipeForReaderMenu() const { return false; }
   virtual bool allowsGlobalLightPanel() const { return true; }
+  virtual void prepareForQuickSettings() {}
+  virtual void openReaderMenuFromQuickSettings() {}
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one

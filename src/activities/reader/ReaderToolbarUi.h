@@ -9,8 +9,7 @@
 class GfxRenderer;
 class MappedInputManager;
 
-// FreeInkUI chrome for the toolbar reader menu (Settings -> Reader -> Reader
-// Menu Style -> Toolbar), painted over the page that is already on screen:
+// FreeInkUI chrome for the toolbar reader menu, painted over the current page:
 //
 //  - Toolbar: a bottom sheet holding a chapter scrub row (< capsule >) and a
 //    Contents / Text / More tile row; the page above it stays untouched.
@@ -24,7 +23,17 @@ class MappedInputManager;
 // clears the screen: the page stays visible around the chrome.
 class ReaderToolbarUi : public UiAppHost {
  public:
-  enum class Event { None = 0, Dismiss = 1, Tool = 2, PrevChapter = 3, NextChapter = 4, Scrub = 5, Row = 6 };
+  enum class Event {
+    None = 0,
+    Dismiss = 1,
+    Tool = 2,
+    PrevChapter = 3,
+    NextChapter = 4,
+    Scrub = 5,
+    Row = 6,
+    PrevListPage = 7,
+    NextListPage = 8
+  };
 
   struct Model {
     bool panel = false;  // false = toolbar, true = a Contents/Text/More panel
@@ -52,8 +61,6 @@ class ReaderToolbarUi : public UiAppHost {
     int value = 0;        // Tool: tool index; Row: row index
     int permille = -1;    // Scrub: 0..1000 along the track
     bool routed = false;  // the gate was open and a touch frame was routed
-    int x = 0;            // touch position of the routed frame (logical px)
-    int y = 0;
   };
 
   explicit ReaderToolbarUi(GfxRenderer& renderer);

@@ -238,6 +238,10 @@ void FrontlightPanelActivity::toggleLight() {
 void FrontlightPanelActivity::close() { finish(); }
 
 bool FrontlightPanelActivity::handleHomeGesture() {
+  if (draggingSlider) return true;
+  ActivityResult result;
+  result.isCancelled = true;
+  setResult(std::move(result));
   close();
   return true;
 }
@@ -310,6 +314,7 @@ int FrontlightPanelActivity::computePanelBottom() const {
   // Icons are touch targets, so a buttons-only board gets no row and the
   // sheet is exactly the frontlight controls.
   if (mappedInput.hasTouch()) y += kQuickControlSize;
+  if (BoardConfig::isPicco()) y += lineHeight + tokens.spaceSm;
   // The sheet's grabber band: content margin + grabber + air to the edge.
   // buildPanelScreen() feeds the same theme spacings into SheetProps.
   y += 2 * (tokens.spaceLg + tokens.spaceMd) + kGrabberHeight;
@@ -432,6 +437,16 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
                                (id == 3 && slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_TOUCH_CONTROLS));
       if (!switchOwned) screen.frame().hit(slot, ACTION_TILE, static_cast<int16_t>(id), fui::InputTouch);
     }
+  }
+  if (BoardConfig::isPicco()) {
+    const StrId owned = SETTINGS.slideSwitchAction == CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE
+                            ? StrId::STR_NIGHT_MODE
+                        : SETTINGS.slideSwitchAction == CrossPointSettings::SLIDE_SWITCH_TOUCH_CONTROLS
+                            ? StrId::STR_TOUCH_READER_CONTROLS
+                            : StrId::STR_FRONTLIGHT;
+    const std::string label = std::string(tr(STR_SLIDE_SWITCH)) + ": " + I18N.get(owned);
+    screen.spacer(theme.spaceSm);
+    screen.centeredText(label.c_str(), theme.smallText);
   }
 }
 

@@ -138,20 +138,18 @@ def main() -> None:
     shutil.rmtree(page_cache / "sections")
     smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"], [], [])
 
-    # The list menu can return from chapter selection with no live section.
+    # Cancelling Contents before clearing must preserve progress and exit metadata.
     sd = root / name / "sd"
     (sd / ".crosspoint/settings.json").write_text('{"readerMenuStyle":0,"pluginsEnabled":1}')
     plugin = sd / ".crosspoint/plugins/exit-test"
     plugin.mkdir(parents=True)
     (plugin / "device.json").write_text('{"events":{"reader.exit":{"url":"https://example.invalid/"}}}')
     before = progress.read_bytes()
-    steps = enter + ["0:WAIT:SCREEN:.*2/5", "400:TAP:240,400",
-                     "0:WAIT:Entering activity: EpubReaderMenu", "600:ENTER",
-                     "0:WAIT:Entering activity: EpubReaderChapterSelection", "600:TAP:30,60",
-                     "0:WAIT:Entering activity: EpubReaderMenu", "600:UP", "1100:UP", "1600:ENTER",
+    steps = enter + ["0:WAIT:SCREEN:.*2/5", "400:TAP:240,400", "1200:TAP:80,740",
+                     "0:WAIT:SCREEN:.*Contents.*Long Chapter.*Closing", "600:TAP:100,100", "1200:TAP:400,740",
+                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP", "1200:ENTER",
                      "0:WAIT:Entering activity: Home", "800:QUIT"]
-    smoke.run_scenario(root, name, steps,
-                       [r"Entering activity: EpubReaderChapterSelection", r"Exiting activity: EpubReader"], [])
+    smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
     if progress.read_bytes() != before or (cache / "sections/0.bin").exists():
         raise RuntimeError("cache clear after cancelling chapter selection lost progress or did nothing")
     events = [json.loads(line) for line in (plugin / "events.jsonl").read_text().splitlines()]
