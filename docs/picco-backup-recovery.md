@@ -1,8 +1,12 @@
 # Picco backup and recovery procedure
 
-Status: **read-only capture verified on the connected Picco; recovery has not
-been validated**. The two current 16 MiB flash reads match, and the captured
-partition-table checksum verifies. A complete backup also requires a separately
+Status: **one recovery round trip verified on the connected Picco**. Two 16 MiB
+flash reads match, and the captured partition-table checksum verifies. After
+verifying the live bootloader, partition table, recovery image, reader image,
+and two fresh copies of boot selection against the backup, the OTA selection
+region was erased. The device displayed the BOOX Recovery screen, and its
+Restart action returned to CrossPoint. This single test does not validate other
+devices, interrupted writes, or restoration from backup. A complete backup also requires a separately
 verified microSD copy and independent storage. Do not flash the device merely
 because this document exists. The device was previously
 observed running CrossPoint; a flash dump taken now is a backup of its current
@@ -11,7 +15,7 @@ state, not necessarily a BOOX factory image.
 The capture contains a checksum-valid `safeboot` application with BOOX-style
 Recovery and SD-update strings. The captured bootloader differs from this
 checkout's PlatformIO bootloader, but that comparison alone does not prove its
-origin or that recovery will boot. CrossPoint explicitly excludes Picco from
+origin. CrossPoint explicitly excludes Picco from
 its Power + Up SD-recovery shortcut. The ESP32 ROM download mode is separate
 from the vendor recovery application and cannot draw the BOOX screen itself.
 
@@ -26,13 +30,14 @@ The captured `safeboot` application and the ESP32 ROM downloader are separate
 programs. BOOX's browser installer can use the ROM transport when installing an
 image; it does not follow that the ROM itself renders the recovery screen. An
 e-ink panel may retain an earlier image without power, so the screen alone does
-not identify which program is running. It remains unverified whether this unit's
-BOOX recovery can be entered and can return to CrossPoint without reflashing.
+not identify which program is running. On this unit, the observed recovery and
+Restart round trip did not reflash either firmware image; it did change boot
+selection metadata.
 
 The captured factory app contains `Recovery v1.0` and app/recovery boot-selection
 messages. This is evidence that a BOOX-style recovery image remains in flash,
-not proof of its origin, entry mechanism, or successful operation with the
-current bootloader. Replacing the stock reader app removes its app-side behavior;
+not proof of its origin. The live test confirmed successful operation with this
+unit's current bootloader. Replacing the stock reader app removes its app-side behavior;
 an earlier PlatformIO upload may also have replaced the bootloader as described
 in issue #4248. The capture does not establish which happened on this device.
 
@@ -42,16 +47,49 @@ is one checksum-valid ESP application image, not a complete flash image with
 separate bootloader and `safeboot` partitions. The application contains the text
 “Enter System Recovery Mode” and messages for verifying and selecting a
 recovery partition. The captured `safeboot` image contains messages for selecting
-and restarting the main app. These strings support the intended design but do
-not establish that either transition works on this unit. Reinstalling the public
+and restarting the main app. The live test confirmed that transition on this
+unit. Reinstalling the public
 app update would replace CrossPoint and would not by itself restore a missing
 bootloader or recovery partition. BOOX may be able to supply a suitable full
 image; its availability and compatibility are not established.
 
-For a future implementation, validate the actual partition layout and both app
-images, then establish BOOX recovery's return-to-app and interrupted-selection
-behavior before exposing a settings action or Power + Up shortcut. A foreground
-shortcut alone is insufficient: short-power sleep can start before Up arrives,
+The captured recovery image contains an SD update flow that scans `/update`
+for `.bin` files. Installing a CrossPoint image through that flow has not been
+tested. No flash-backup action was found in the recovery image. A computer can
+reset the device from that screen into the ESP32 ROM interface; a full 16 MiB
+ROM-only read from that interface was completed and checksummed on this Picco.
+That snapshot differs from the earlier capture in the boot-selection region and
+one NVS sector; the cause of the NVS change has not been identified.
+
+The current [CrossPoint browser flasher](https://github.com/crosspoint-reader/crosspoint-tools/blob/master/src/lib/flasher.js)
+has an app-only Picco path that preserves boot-selection data. If recovery is
+selected when an app image is installed this way, the next boot can return to
+BOOX Recovery; its Restart action selects the app on the tested recovery image.
+The browser's debug page also has a full-flash save action, but leaves the
+device in its download session after saving. Neither browser flow was exercised
+on this Picco during the recovery test. The owner confirmed that holding Power
+for about ten seconds exited ROM mode and returned to a responsive BOOX Recovery
+screen; selecting Restart there returned to CrossPoint. The e-ink screen retained
+the Recovery image during ROM mode, even though Recovery was not running.
+
+On this host and Picco, esptool 5.3's default RAM helper reproducibly lost its
+serial stream at particular flash ranges, including `0x9a000` and `0xa3000`.
+The ROM-only read worked for the entire flash. The legacy helper read the
+problem ranges at the default rate, but higher-rate tests also failed; it has
+not been verified for a full backup. See [Espressif's related report](https://github.com/espressif/esptool/issues/1155).
+
+The Developer menu's BOOX Recovery action checks the partition layout, verifies
+the running reader image, and limits recovery to the exact bootloader and
+recovery images used in the successful test above. It changes boot selection
+only after confirmation. A selection error can still leave boot metadata partly
+changed. In that case CrossPoint pauses software sleep, automatic silent restarts,
+USB Drive and further recovery selection attempts until it restarts. Explicit restarts,
+hardware resets, and power loss are still possible; do not assume that restarting
+is safe. The on-device
+action itself has not yet been tested on hardware. Supporting other bootloader or
+recovery versions requires separate validation and an updated allowlist.
+
+A foreground Power + Up shortcut alone is insufficient: short-power sleep can start before Up arrives,
 and the USB charging sleep path blocks the normal input loop. The chord must
 also handle startup-held buttons and avoid triggering a screenshot or page turn.
 
@@ -81,10 +119,12 @@ firmware is unresponsive; a power cut can interrupt unsaved operations.
 
 ## Prepare and identify
 
-CrossPoint currently has no verified on-device action for entering BOOX recovery.
-The ROM download procedure below is a separate computer-controlled path; it does
-not display the BOOX recovery screen. If no ROM port appears, stop and seek
-model-specific help; do not attempt an erase or flash as a fallback.
+The Developer menu also offers USB download mode. It draws a CrossPoint USB
+instruction screen before requesting the ESP32 ROM; that image can remain on
+the e-ink panel after the ROM takes over. The on-device action itself has not
+yet been tested on hardware. The computer-controlled procedure below is an
+alternative. If no ROM port appears, stop and seek model-specific help; do not
+attempt an erase or flash as a fallback.
 
 1. Finish any book or file operation and save the reading position. Record the
    currently displayed firmware version and a private device identifier. Have a
@@ -99,16 +139,17 @@ model-specific help; do not attempt an erase or flash as a fallback.
    the original. Do not expose private filenames or contents in shared logs.
 3. BOOX's [firmware page](https://www.booxtiles.com/firmware) instructs users
    to hold Power and Up together for at least 10 seconds until its Recovery
-   screen appears. On this Picco, that sequence restarted CrossPoint normally;
-   a BOOX recovery screen has not been observed. Do not assume BOOX Recovery
-   and the ESP32-S3 ROM USB download mode are the same thing.
+   screen appears. On this Picco, that sequence restarted CrossPoint normally.
+   Selecting the factory recovery partition manually did show BOOX Recovery;
+   its Restart action returned to CrossPoint. The Developer menu action has not
+   yet been tested on hardware. BOOX Recovery and ESP32-S3 ROM USB download
+   mode are separate modes.
 4. On this Picco, the native USB Serial/JTAG port was identified as Espressif
    VID `303a`, PID `1001`. One deliberate esptool `--before usb-reset` probe
    successfully entered ROM download mode and identified the ESP32-S3. The
    screen was blank; a blank screen alone does not prove the mode. This reset
    restarts the running reader and could interrupt work, so save first. Port
-   paths and USB hardware vary; verify the target and method each time. BOOX
-   Recovery entry and exit have not been established on this firmware.
+   paths and USB hardware vary; verify the target and method each time.
 5. Confirm the serial port belongs to the intended Picco and a read-only ROM
    probe succeeds. Stop if the target, mode or security state is uncertain. Do
    not try arbitrary reset sequences, unlock, eFuse operations or flash writes

@@ -40,6 +40,8 @@ enum class SettingAction {
   ControlsTouch,
   Restart,
   Developer,
+  BooxRecovery,
+  UsbDownload,
   About,
 #if FREEINK_DEVICE_EEGO_A4
   CalibrateDisplay,
@@ -206,7 +208,10 @@ class SettingsActivity final : public UiListActivity {
   bool quickResumeTimeoutAutoEnabled = false;
 
   OptionPopup optionPopup;
-  bool redrawPopupBackground = false;
+  bool redrawFontPopupBackground = false;
+#if FREEINK_DEVICE_PICCO
+  bool recoveryRequested = false;
+#endif
 
   // Row structure (label/actionValue), rebuilt only when the setting list
   // changes; rowValues_ holds the live value text, refreshed every

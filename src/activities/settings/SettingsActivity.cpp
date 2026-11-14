@@ -6,6 +6,9 @@
 #include <HalClock.h>
 #include <HalDisplay.h>
 #include <LibraryBuilder.h>
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPiccoRecovery.h>
+#endif
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -28,6 +31,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
+#include "PiccoUsbDownloadActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
@@ -216,6 +220,8 @@ void SettingsActivity::rebuildSettings() {
   if (BoardConfig::isPicco()) {
     addAction(SettingsSection::General, StrId::STR_DEVELOPER_SETTINGS, SettingAction::Developer);
     addAction(SettingsSection::Developer, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
+    addAction(SettingsSection::Developer, StrId::STR_BOOX_RECOVERY, SettingAction::BooxRecovery);
+    addAction(SettingsSection::Developer, StrId::STR_USB_DOWNLOAD_MODE, SettingAction::UsbDownload);
   } else {
     addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
   }
@@ -293,7 +299,30 @@ void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valueP
 }
 
 bool SettingsActivity::handleCustomInput() {
-  return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+  const bool handled = optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+#if FREEINK_DEVICE_PICCO
+  if (recoveryRequested) {
+    recoveryRequested = false;
+    // The popup paints over the list; clear it before any failure dialog.
+    requestUpdateAndWait();
+    bool selectionUncertain = false;
+#if defined(SIMULATOR)
+    LOG_INF("SETTINGS", "Simulated BOOX Recovery request");
+#else
+    const auto result = HalPiccoRecovery::select();
+    if (result == HalPiccoRecovery::SelectionResult::Selected) {
+      RenderLock lock;
+      ESP.restart();
+    }
+    selectionUncertain = result == HalPiccoRecovery::SelectionResult::SelectionUncertain;
+#endif
+    static constexpr StrId OPTIONS[] = {StrId::STR_CONFIRM};
+    optionPopup.show(selectionUncertain ? StrId::STR_BOOX_RECOVERY_UNCERTAIN : StrId::STR_BOOX_RECOVERY_UNAVAILABLE,
+                     OPTIONS, 1, 0, [](int) {});
+    requestUpdate();
+  }
+#endif
+  return handled;
 }
 
 void SettingsActivity::toggleSelectedSetting() {
@@ -603,7 +632,7 @@ void SettingsActivity::toggleSelectedSetting() {
           // The popup runs on the loop task; serialize the restart overlay
           // with the shared render task before rebooting to Home.
           RenderLock lock;
-          silentRestart();
+          silentRestartByUser();
         });
         requestUpdate();
         return;
@@ -615,6 +644,35 @@ void SettingsActivity::toggleSelectedSetting() {
           LOG_ERR("SETTINGS", "OOM: developer settings");
         }
         break;
+      case SettingAction::BooxRecovery: {
+#if FREEINK_DEVICE_PICCO
+        static constexpr StrId OPTIONS[] = {StrId::STR_CANCEL, StrId::STR_BOOX_RECOVERY};
+        optionPopup.show(StrId::STR_BOOX_RECOVERY_CONFIRM, OPTIONS, 2, 0, [this](int idx) {
+          if (idx == 1) recoveryRequested = true;
+        });
+        requestUpdate();
+        return;
+#else
+        break;
+#endif
+      }
+      case SettingAction::UsbDownload: {
+#if FREEINK_DEVICE_PICCO
+        static constexpr StrId OPTIONS[] = {StrId::STR_CANCEL, StrId::STR_USB_DOWNLOAD_MODE};
+        optionPopup.show(StrId::STR_USB_DOWNLOAD_CONFIRM, OPTIONS, 2, 0, [this](int idx) {
+          if (idx != 1) return;
+          if (auto activity = makeUniqueNoThrow<PiccoUsbDownloadActivity>(renderer, mappedInput)) {
+            startActivityForResult(std::move(activity), nullptr);
+          } else {
+            LOG_ERR("SETTINGS", "OOM: USB download screen");
+          }
+        });
+        requestUpdate();
+        return;
+#else
+        break;
+#endif
+      }
       case SettingAction::About:
         if (auto activity = makeUniqueNoThrow<AboutActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(activity), nullptr);
