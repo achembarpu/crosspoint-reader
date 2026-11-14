@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <HalMemory.h>
+#include <HalPerformanceTrace.h>
 #include <HalSystem.h>
 #include <Logging.h>
 #include <esp_timer.h>
@@ -80,8 +81,56 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
     reply.format("@diag status %u\n", SETTINGS.diagnosticsEnabled != 0);
     return false;
   }
+  if (strcmp(command, "D PERF ON") == 0 || strcmp(command, "D PERF OFF") == 0) {
+    const uint8_t previous = SETTINGS.performanceTraceEnabled;
+    SETTINGS.performanceTraceEnabled = strcmp(command, "D PERF ON") == 0;
+    if (previous != SETTINGS.performanceTraceEnabled && !SETTINGS.saveToFile()) {
+      SETTINGS.performanceTraceEnabled = previous;
+      reply.format("@diag error save\n");
+      return false;
+    }
+    syncEnabled();
+    reply.format("@diag perf_status %u\n", SETTINGS.performanceTraceEnabled != 0);
+    return false;
+  }
+  if (strcmp(command, "D PERF STATUS") == 0) {
+    reply.format("@diag perf_status %u\n", SETTINGS.performanceTraceEnabled != 0);
+    return false;
+  }
+  if (strcmp(command, "D PERF CLEAR") == 0) {
+    HalPerformanceTrace::clear();
+    reply.format("@diag perf_cleared\n");
+    return false;
+  }
   if (!SETTINGS.diagnosticsEnabled) {
     reply.format("@diag error disabled\n");
+    return false;
+  }
+  if (strncmp(command, "D PERF GET ", 11) == 0) {
+    const char* value = command + 11;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long sequence = strtoull(value, &end, 10);
+    if (*value < '0' || *value > '9' || *end || errno == ERANGE || sequence > UINT32_MAX) {
+      reply.format("@diag error invalid_sequence\n");
+      return false;
+    }
+    HalPerformanceTrace::Sample sample;
+    if (!HalPerformanceTrace::get(static_cast<uint32_t>(sequence), sample)) {
+      reply.format("@diag perf none\n");
+    } else {
+      reply.format("@diag perf %lu %llu %u %u %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
+                   static_cast<unsigned long>(sample.sequence), static_cast<unsigned long long>(sample.inputTimeUs),
+                   static_cast<unsigned>(sample.forward), static_cast<unsigned>(sample.rendered),
+                   static_cast<unsigned long>(sample.inputToAcceptUs),
+                   static_cast<unsigned long>(sample.acceptToRenderUs), static_cast<unsigned long>(sample.renderUs),
+                   static_cast<unsigned long>(sample.readUs), static_cast<unsigned long>(sample.readBytes),
+                   static_cast<unsigned long>(sample.reads), static_cast<unsigned long>(sample.seekUs),
+                   static_cast<unsigned long>(sample.seeks), static_cast<unsigned long>(sample.writeUs),
+                   static_cast<unsigned long>(sample.writeBytes), static_cast<unsigned long>(sample.writes),
+                   static_cast<unsigned long>(sample.displayUs), static_cast<unsigned long>(sample.displayCalls),
+                   static_cast<unsigned long>(sample.replacedInputs));
+    }
     return false;
   }
   if (strcmp(command, "D STATE") == 0) {
@@ -214,6 +263,7 @@ bool execute(const char* command, ActivityManager& activity, GfxRenderer& render
 
 void syncEnabled() {
   setSerialDiagnosticsEnabled(SETTINGS.diagnosticsEnabled != 0);
+  HalPerformanceTrace::setEnabled(SETTINGS.performanceTraceEnabled != 0);
   if (!SETTINGS.diagnosticsEnabled) releaseFrame();
 }
 

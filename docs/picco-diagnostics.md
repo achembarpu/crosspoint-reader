@@ -133,3 +133,58 @@ lines when a port is opened or closed; reset-free attach is not guaranteed.
 Opening the monitor once on the connected device produced a USB serial reset
 before this precaution was added. Do not assume attach is non-disruptive until
 it has been verified on the target host and firmware.
+
+## Page-turn tracing
+
+Enable **Settings → System → Developer → Page-turn tracing**, or use
+`perf on` below. This saved setting is independent of USB diagnostics; turn on
+USB diagnostics to retrieve the results. Both settings default to off.
+
+```sh
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" perf on
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" perf status
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" perf clear
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" perf get
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" --trace /private/tmp/turns.jsonl perf watch --seconds 60
+.venv/bin/python tools/picco/device.py analyze /private/tmp/turns.jsonl
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" measure key next --page-trace
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" perf off
+```
+
+The firmware retains the latest 16 turn samples in fixed RAM; no file is
+created on the reader. `perf get --sequence N` reads a retained sample and zero
+selects the newest. `watch` reports gaps if it falls behind. Turning tracing off
+stops collection; enabling it again clears the old history. A sample marked
+`rendered: false` means the render did not report a completed page. Replaced
+input events are counted because rapid turns can be coalesced.
+`perf clear` resets the trace history and any in-flight sample without writing
+settings or other files.
+
+The input timestamp is device uptime in microseconds, using the same clock as
+the stats response. The duration fields divide the time from the reader recognizing a page-turn
+input into input-to-accept, accept-to-render, and render duration. The latter
+includes file reads, seeks, writes, display calls, scheduling and other work;
+these subtotals overlap the render duration and must not be added to it. File
+calls are the reader's instrumented `HalFile` reads, seeks, and writes. They
+include lock waits and filesystem caching, not just physical SD transfer.
+Call counts include failed attempts; byte counts include only bytes returned by
+the calls. Only the render task's calls during that page are counted. Other
+tasks, file operations and operations that bypass `HalFile` are not counted.
+Display-call time includes data transfer and any driver wait, but a driver can
+return before the panel finishes a waveform. This is not a measurement of
+physical switch contact, Bluetooth transmission, or visible ink settling.
+Individual duration and counter fields wrap at 2³²; an operation lasting
+approximately 71 minutes cannot be represented faithfully.
+
+When tracing is off, Picco file calls check whether a trace is active but do
+not read the timer or allocate buffers. When on, timed calls read the clock and
+update counters, which adds overhead; compare runs with identical settings.
+The separately available `measure` command samples heap and CPU through a
+completed render, and its polling adds further overhead and can miss brief peaks.
+With `--page-trace`, it also returns the newest turn sample recorded during the
+measurement, if one is available. Other input during the same window can produce
+that sample; avoid concurrent input when attributing it to the injected action.
+`analyze` summarizes completed turns with minimum, median, nearest-rank p95 and
+maximum values, and counts unsuccessful renders, coalesced input and known
+history gaps separately. A percentile from only a few turns is not a reliable
+estimate of a device's typical behavior.

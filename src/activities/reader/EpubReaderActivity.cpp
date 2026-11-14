@@ -974,6 +974,9 @@ void EpubReaderActivity::loop() {
     }
 
     if ((millis() - lastPageTurnTime) >= pageTurnDuration) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+      HalPerformanceTrace::input(true);
+#endif
       const bool succeeded = pageTurn(true);
       notePageTurn(true, succeeded);
       requestUpdate();
@@ -1186,6 +1189,9 @@ void EpubReaderActivity::loop() {
   const unsigned long heldMs = (touch.prev || touch.next) ? touch.heldMs : mappedInput.getHeldTime();
   const bool longPress = !fromTilt && heldMs >= ReaderUtils::SKIP_HOLD_MS;
   if (longPress && SETTINGS.longPressButtonBehavior == SETTINGS.CHAPTER_SKIP) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+    HalPerformanceTrace::input(nextTriggered);
+#endif
     const bool succeeded = skipPages(nextTriggered ? 1 : -1);
     notePageTurn(false, succeeded);
     if (succeeded && (touch.prev || touch.next)) haptic_feedback::touchAction(true);
