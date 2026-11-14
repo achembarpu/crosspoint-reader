@@ -40,6 +40,8 @@ enum class SettingAction {
   ControlsTouch,
   Restart,
   Developer,
+  BooxRecovery,
+  UsbDownload,
   About,
 };
 
@@ -204,6 +206,9 @@ class SettingsActivity final : public UiListActivity {
 
   OptionPopup optionPopup;
   bool redrawFontPopupBackground = false;
+#if FREEINK_DEVICE_PICCO
+  bool recoveryRequested = false;
+#endif
 
   // Row structure (label/actionValue), rebuilt only when the setting list
   // changes; rowValues_ holds the live value text, refreshed every
