@@ -838,28 +838,8 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
     return nullptr;
   }
 
-  const size_t fileSize = f.size();
-  uint32_t lutOffset = 0;
-  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 5) || !serialization::tryReadPod(f, lutOffset)) return nullptr;
-  const uint64_t pageEntry = static_cast<uint64_t>(lutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
-  uint32_t pagePos = 0;
-  if (lutOffset < HEADER_SIZE || pageEntry + sizeof(uint32_t) > fileSize || !f.seek(pageEntry) ||
-      !serialization::tryReadPod(f, pagePos))
-    return nullptr;
-
-  // Read this page's visible-codepoint start offset from the visible-offset LUT (last header slot)
-  // in the same open handle, so the reader can persist progress without reopening the section file
-  // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
-  uint32_t visibleLutOffset = 0;
-  if (!f.seek(HEADER_SIZE - sizeof(uint32_t)) || !serialization::tryReadPod(f, visibleLutOffset)) return nullptr;
   uint32_t visibleTextOffset = 0;
-  const uint64_t visibleEntry =
-      static_cast<uint64_t>(visibleLutOffset) + sizeof(uint32_t) * static_cast<uint64_t>(page);
-  if (visibleLutOffset < HEADER_SIZE || visibleEntry + sizeof(uint32_t) > fileSize || !f.seek(visibleEntry) ||
-      !serialization::tryReadPod(f, visibleTextOffset) || pagePos < HEADER_SIZE || pagePos >= fileSize)
-    return nullptr;
-
-  if (!f.seek(pagePos)) return nullptr;
+  if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset)) return nullptr;
   auto p = Page::deserialize(f);
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
