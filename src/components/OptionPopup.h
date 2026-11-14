@@ -5,6 +5,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "GfxRenderer.h"
@@ -26,6 +27,20 @@
 // publication so a release cannot be dropped during a highlight repaint.
 class OptionPopup {
  public:
+  struct DeferredSelection {
+    std::function<void(int)> callback;
+    int index = 0;
+    bool selected = false;
+
+    void run() {
+      if (callback) {
+        auto action = std::move(callback);
+        callback = nullptr;
+        action(index);
+      }
+    }
+  };
+
   void show(StrId titleId, const StrId* optionIds, int optionCount, int currentIndex,
             std::function<void(int)> onSelect) {
     title = I18N.get(titleId);
@@ -128,6 +143,26 @@ class OptionPopup {
                          input.wasPressed(MappedInputManager::Button::NavNext),
                          input.wasReleased(MappedInputManager::Button::Confirm),
                          input.wasReleased(MappedInputManager::Button::Back), requestUpdate);
+  }
+
+  // Defer the callback until the caller unlocks; requestUpdate must not change this popup.
+  bool handleInputDeferred(MappedInputManager& input, const std::function<void()>& requestUpdate,
+                           DeferredSelection& deferred) {
+    deferred.callback = nullptr;
+    deferred.selected = false;
+    auto action = std::move(onSelectCallback);
+    onSelectCallback = [&deferred](const int index) {
+      deferred.index = index;
+      deferred.selected = true;
+    };
+    const bool handled = handleInput(input, requestUpdate);
+    if (deferred.selected) {
+      onSelectCallback = nullptr;
+      deferred.callback = std::move(action);
+    } else {
+      onSelectCallback = std::move(action);
+    }
+    return handled;
   }
 
   bool handleButtons(const bool previous, const bool next, const bool confirm, const bool back,

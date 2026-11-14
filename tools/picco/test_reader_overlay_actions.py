@@ -26,6 +26,17 @@ def main() -> None:
     settings = json.loads((root / "focus/sd/.crosspoint/settings.json").read_text())
     assert settings["focusReadingEnabled"] == 1
 
+    size_popup = enter + ["500:TAP:240,740", "0:WAIT:SCREEN:.*Text.*Reader Font Size", "500:TAP:100,460",
+                          "0:WAIT:SCREEN:.*Reader Font Size.*16 pt"]
+    smoke.run_scenario(root, "size", size_popup + ["500:TAP:230,454", "2500:QUIT"], [], [])
+    settings = json.loads((root / "size/sd/.crosspoint/settings.json").read_text())
+    assert settings["fontSize"] == 16
+
+    smoke.run_scenario(root, "size-cancel", size_popup + ["500:TAP:10,10", "2500:QUIT"], [], [])
+    settings_file = root / "size-cancel/sd/.crosspoint/settings.json"
+    if settings_file.exists():
+        assert json.loads(settings_file.read_text()).get("fontSize", 14) == 14
+
     smoke.run_scenario(root, "night", enter + ["500:TAP:400,740", "0:WAIT:SCREEN:.*More.*Night Mode",
                                                 "500:TAP:100,532", "2500:QUIT"], [], [])
     settings = json.loads((root / "night/sd/.crosspoint/settings.json").read_text())
