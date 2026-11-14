@@ -4,10 +4,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
+#include "SectionAnchorMap.h"
 #include "SectionCacheHeader.h"
 #include "blocks/ImageBlock.h"
 
@@ -85,7 +87,7 @@ class Section {
   // Read a page already laid out by the in-progress build (page < build LUT size), from
   // the partially-written tmp .bin without disturbing the build's write cursor.
   std::unique_ptr<Page> loadPageDuringBuild(int page);
-  bool openAnchorMap(HalFile& anchorFile, uint16_t& count) const;
+  bool openAnchorMap(HalFile& anchorFile, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const;
 
  public:
   uint16_t pageCount = 0;
@@ -147,7 +149,7 @@ class Section {
 
   // Resolve an anchor from the in-progress build first, then the on-disk anchor map
   // (covers finalized sections and partials from a previous session).
-  std::optional<uint16_t> findAnchor(const std::string& anchor) const;
+  sectionCache::AnchorResult findAnchor(const std::string& anchor) const;
   // Select a TOC boundary without reopening the anchor map for every story.
   int getTocIndexForPage(int page) const;
 
@@ -156,12 +158,12 @@ class Section {
   bool hasHtmlCache() const;
 
   // Look up the page number for an anchor id from the section cache file.
-  std::optional<uint16_t> getPageForAnchor(const std::string& anchor) const;
+  sectionCache::AnchorResult getPageForAnchor(const std::string& anchor) const;
 
   // Look up an anchor among the pages built so far by the in-progress build, so an anchor jump
   // (TOC / chapter select, usually the chapter top = page 0) can resolve without laying out the
   // whole chapter. Returns nullopt if the anchor hasn't been reached yet (build more) or no build.
-  std::optional<uint16_t> findAnchorDuringBuild(const std::string& anchor) const;
+  std::optional<uint16_t> findAnchorDuringBuild(std::string_view anchor) const;
 
   // Get the page count from the section cache file without fully loading it.
   std::optional<uint16_t> getCachedPageCount() const;
