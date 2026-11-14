@@ -17,6 +17,8 @@ class FontCacheManager {
   void setFontDecompressor(FontDecompressor* d);
 
   void clearCache();
+  void beginRenderFrame();
+  uint32_t fontRetryGeneration() const { return fontRetryGeneration_; }
   // Release every rebuildable font cache while keeping the fonts loaded:
   //   * SD (.cpfont): mini glyph/kern arenas, ligature tables, overflow
   //     rings, advance tables (SdCardFont::releaseResidentCaches).
@@ -59,6 +61,7 @@ class FontCacheManager {
   PrewarmScope createPrewarmScope();
 
  private:
+  void clearCache(bool retainTtf);
   ReleaseCallback releaseCb_ = nullptr;
   void* releaseCtx_ = nullptr;
   const std::map<int, EpdFontFamily>& fontMap_;
@@ -66,6 +69,7 @@ class FontCacheManager {
   // Read only when CROSSPOINT_VECTOR_FONTS is on (PSRAM boards).
   [[maybe_unused]] const std::map<int, TtfEpdFont*>& ttfFonts_;
   FontDecompressor* fontDecompressor_ = nullptr;
+  uint32_t fontRetryGeneration_ = 0;
 
   enum class ScanMode : uint8_t { None, Scanning };
   ScanMode scanMode_ = ScanMode::None;

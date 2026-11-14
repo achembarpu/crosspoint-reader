@@ -7,6 +7,7 @@
 #include "FontCacheManager.h"
 #include "FontDecompressor.h"
 #include "SdCardFont.h"
+#include "TtfEpdFont.h"
 #include "Utf8.h"
 
 namespace {
@@ -14,8 +15,6 @@ namespace {
 bool countHeapAllocations = false;
 size_t heapAllocationCount = 0;
 
-// TTF fonts are PSRAM-gated and stubbed out on the host (see stubs/TtfEpdFont.h);
-// every manager gets an empty map for that slot.
 const std::map<int, TtfEpdFont*> kNoTtfFonts;
 
 const SdCardFont::PrewarmCall* findCall(const SdCardFont& font, const uint8_t styleMask) {
@@ -180,4 +179,35 @@ TEST(FontCacheManagerTest, ReleaseCallbackFiresOnReleaseSdFontCaches) {
 
   manager.releaseSdFontCaches();
   EXPECT_EQ(1, callbackCallCount);
+}
+
+TEST(FontCacheManagerTest, TtfScopeRetainsGlyphsButExplicitClearAndReleaseStillWork) {
+  TtfEpdFont ttf;
+  EpdFontData regularData{};
+  EpdFontData boldData{};
+  const EpdFontFamily family(&regularData, &boldData, nullptr, nullptr);
+  const std::map<int, EpdFontFamily> fonts{{5, family}};
+  const std::map<int, SdCardFont*> noSdFonts;
+  const std::map<int, TtfEpdFont*> ttfFonts{{5, &ttf}};
+  FontCacheManager manager(fonts, noSdFonts, ttfFonts);
+  EXPECT_EQ(manager.fontRetryGeneration(), 0U);
+  ttf.retryNextFrame = true;
+  manager.beginRenderFrame();
+  EXPECT_EQ(manager.fontRetryGeneration(), 1U);
+  ttf.retryNextFrame = false;
+  manager.beginRenderFrame();
+  EXPECT_EQ(manager.fontRetryGeneration(), 1U);
+  {
+    auto scope = manager.createPrewarmScope();
+    manager.recordText("A", 5, EpdFontFamily::BOLD);
+    scope.endScanAndPrewarm();
+    EXPECT_EQ(ttf.prewarms, 1U);
+    EXPECT_EQ(ttf.lastStyle, 1);
+    EXPECT_EQ(ttf.clears, 0U);
+  }
+  EXPECT_EQ(ttf.scopeFinishes, 2U);
+  manager.clearCache();
+  manager.releaseSdFontCaches();
+  EXPECT_EQ(ttf.clears, 1U);
+  EXPECT_EQ(ttf.releases, 1U);
 }

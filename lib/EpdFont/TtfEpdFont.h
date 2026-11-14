@@ -75,12 +75,15 @@ class TtfEpdFont {
 
   EpdFontFamily family() const;
 
-  // Per-scope reset (mirrors SdCardFont::clearCache): drop every face's cached
-  // page glyphs but KEEP the allocations (byte arena + vector capacity), so a
-  // page turn re-faults into buffers already sized to the book and stops touching
-  // the allocator once converged. Driven by FontCacheManager::clearCache() /
-  // PrewarmScope, symmetrically with the SD fonts.
+  // Drop cached glyphs while keeping their allocations for reuse.
   void clearCache();
+
+  // Retry failures at a frame boundary, before text is measured and drawn.
+  bool beginRenderFrame();
+
+  // Retain complete glyphs across render scopes without growing their buffers
+  // just to hold old pages. Failed glyphs are retried at a later frame.
+  void finishRenderScope();
 
   // Heap-critical teardown (mirrors SdCardFont::releaseResidentCaches): free
   // every rebuildable cache — the byte arenas, glyph tables, and the lazy bold/
@@ -99,6 +102,7 @@ class TtfEpdFont {
   struct Source {
     bool present = false;
     bool streamed = false;
+    bool readFailed = false;
     const uint8_t* data = nullptr;  // resident form
     uint32_t len = 0;
     freeink::font::FtFont::ReadFn read = nullptr;  // streamed form
@@ -121,7 +125,11 @@ class TtfEpdFont {
     bool wantItalic = false;   // request italic from the source (axis or oblique)
     bool inited = false;       // init attempted (lazy)
     bool ready = false;        // FreeType face live
+    bool retained = false;     // entries from a previous render scope
+    bool incomplete = false;   // a cached glyph needs a retry next scope
     uint8_t initFailures = 0;  // consecutive failed initFace attempts
+    uint8_t initRetryDelay = 0;
+    uint8_t initRetryWait = 0;
     // GSUB 'liga' resolution (fi fl ff ffi ffl), resolved once at initFace():
     // ligGid[i] is the raw glyph ID for U+FB00+i (0 = none), and ligPairs is
     // the EpdFont pair table (sorted by key) that routes applyLigatures() to
@@ -147,6 +155,7 @@ class TtfEpdFont {
   static const uint8_t* bitmapThunk(void* ctx, const EpdGlyph* glyph);
   static bool coverageThunk(void* ctx, uint32_t codepoint);
   static int8_t kernThunk(void* ctx, uint32_t leftCp, uint32_t rightCp);
+  static unsigned long sourceRead(void* ctx, unsigned long offset, unsigned char* buffer, unsigned long count);
 
   void resolveFaces();             // map the 4 faces onto the configured sources
   void initFace(Face& f);          // lazy: create the FT face on first use
@@ -155,6 +164,7 @@ class TtfEpdFont {
   const EpdGlyph* faultGlyph(Face& f, uint32_t codepoint);
   int8_t faultKern(Face& f, uint32_t leftCp, uint32_t rightCp);
   static void flushFace(Face& f);
+  static bool advanceInitRetry(Face& f);
 
   struct FaceLock {
     FaceLock(TtfEpdFont* font, const size_t idx) : font_(font), idx_(idx) {
@@ -179,6 +189,10 @@ class TtfEpdFont {
   uint32_t size26_6_ = 0;                // exact 26.6 ppem (pt @150DPI), no whole-pixel rounding
   uint16_t pointSize_ = 0;
   bool loaded_ = false;
+  bool pendingFrameRetry_ = false;
+  bool retryDeferred_ = false;
+  uint8_t glyphRetryDelay_ = 0;
+  uint8_t glyphRetryWait_ = 0;
   // Set while a glyph fault runs MemoryManager::ensureFree(): the eviction
   // sink calls releaseResidentCaches() on every TTF font, and tearing down
   // the very faces mid-fault would be use-after-free.

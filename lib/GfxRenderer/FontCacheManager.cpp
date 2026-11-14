@@ -20,15 +20,34 @@ FontCacheManager::FontCacheManager(const std::map<int, EpdFontFamily>& fontMap,
 
 void FontCacheManager::setFontDecompressor(FontDecompressor* d) { fontDecompressor_ = d; }
 
-void FontCacheManager::clearCache() {
+void FontCacheManager::clearCache() { clearCache(false); }
+
+void FontCacheManager::beginRenderFrame() {
+#if CROSSPOINT_VECTOR_FONTS
+  bool retry = false;
+  for (auto& [id, font] : ttfFonts_) {
+    if (font) retry |= font->beginRenderFrame();
+  }
+  if (retry) ++fontRetryGeneration_;
+#endif
+}
+
+void FontCacheManager::clearCache(const bool retainTtf) {
   if (fontDecompressor_) fontDecompressor_->clearCache();
   for (auto& [id, font] : sdCardFonts_) {
     font->clearCache();
   }
 #if CROSSPOINT_VECTOR_FONTS
   for (auto& [id, font] : ttfFonts_) {
-    if (font) font->clearCache();
+    if (font) {
+      if (retainTtf)
+        font->finishRenderScope();
+      else
+        font->clearCache();
+    }
   }
+#else
+  (void)retainTtf;
 #endif
 }
 
@@ -51,18 +70,13 @@ void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
 #endif
   // TTF (vector) font prewarm path. This is the single dispatch every draw path
   // funnels through (reader endScanAndPrewarm, the settings preview, UI text),
-  // so building here covers them all. accumulate=false means "this is the whole
-  // glyph set for this render" → replace; accumulate=true → add incrementally.
+  // so building here covers them all. TTF keeps reusable glyphs between scopes.
 #if CROSSPOINT_VECTOR_FONTS
   auto tit = ttfFonts_.find(fontId);
   if (tit != ttfFonts_.end() && tit->second) {
     for (uint8_t i = 0; i < 4; ++i) {
       if (styleMask & (1 << i)) {
-        if (accumulate) {
-          tit->second->addCoverage(utf8Text, i);
-        } else {
-          tit->second->build(utf8Text, i);
-        }
+        tit->second->addCoverage(utf8Text, i);
       }
     }
     return;
@@ -176,7 +190,7 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
 
 FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manager_(&manager) {
   manager_->scanMode_ = ScanMode::Scanning;
-  manager_->clearCache();
+  manager_->clearCache(true);
   manager_->resetStats();
   manager_->scanCodepointCount_ = 0;
   manager_->scanFontCount_ = 0;
@@ -223,7 +237,7 @@ void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
 FontCacheManager::PrewarmScope::~PrewarmScope() {
   if (active_) {
     endScanAndPrewarm();  // no-op if already called
-    manager_->clearCache();
+    manager_->clearCache(true);
   }
 }
 

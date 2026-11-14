@@ -2699,6 +2699,13 @@ TEST(ParagraphIndentation, PreviewKeyTracksOffAndWidths) {
   EXPECT_NE(off, on);
 }
 
+TEST(ParagraphIndentation, PreviewKeyInvalidatesAfterFontRetry) {
+  textsettings::PreviewKey before;
+  auto after = before;
+  ++after.fontRetryGeneration;
+  EXPECT_NE(before, after);
+}
+
 TEST(ParagraphIndentation, MigratesLegacySettingsAndClampsWidths) {
   EXPECT_EQ(migrateParagraphIndentSpaces(false, 0, true), 0);
   EXPECT_EQ(migrateParagraphIndentSpaces(false, 0, false), 2);
