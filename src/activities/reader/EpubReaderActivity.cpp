@@ -840,11 +840,16 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       RenderLock lock;
       const int clippingIndex = clippingAtPoint(*page, initialX, initialY);
       if (clippingIndex >= 0) {
-        const bool removed = CLIPPINGS.removeClippingAt(static_cast<size_t>(clippingIndex));
-        if (!removed) LOG_ERR("CLIP", "Failed to delete highlighted clipping %d", clippingIndex);
-        clippingMessage = removed ? StrId::STR_CLIPPING_REMOVED : StrId::STR_CLIPPING_DELETE_FAILED;
-        showClippingMessage = true;
-        clippingMessageTime = millis();
+        const StrId options[] = {StrId::STR_CANCEL, StrId::STR_DELETE};
+        loadFailurePopup.show(StrId::STR_DELETE_CLIPPING_CONFIRM, options, 2, 0, [this, clippingIndex](int choice) {
+          if (choice != 1) return;
+          RenderLock lock;
+          const bool removed = CLIPPINGS.removeClippingAt(static_cast<size_t>(clippingIndex));
+          if (!removed) LOG_ERR("CLIP", "Failed to delete highlighted clipping %d", clippingIndex);
+          clippingMessage = removed ? StrId::STR_CLIPPING_REMOVED : StrId::STR_CLIPPING_DELETE_FAILED;
+          showClippingMessage = true;
+          clippingMessageTime = millis();
+        });
         requestUpdate();
         return;
       }
@@ -1175,22 +1180,23 @@ void EpubReaderActivity::loop() {
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back) || touchStopsAutoTurn) {
       automaticPageTurnActive = false;
-      if (touchStopsAutoTurn) haptic_feedback::touchAction();
+      if (!touchStopsAutoTurn) {
+        requestUpdate();
+        return;
+      }
+    }
+
+    if (automaticPageTurnActive && !section) {
       requestUpdate();
       return;
     }
 
-    if (!section) {
-      requestUpdate();
-      return;
-    }
-
-    if (RenderLock::peek()) {
+    if (automaticPageTurnActive && RenderLock::peek()) {
       lastPageTurnTime = millis();
       return;
     }
 
-    if ((millis() - lastPageTurnTime) >= pageTurnDuration) {
+    if (automaticPageTurnActive && (millis() - lastPageTurnTime) >= pageTurnDuration) {
 #if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
       HalPerformanceTrace::input(true);
 #endif
@@ -1760,6 +1766,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::TOGGLE_BOOKMARK: {
       addBookmark();
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::RETURN_TO_POSITION: {
+      restoreSavedPosition();
       break;
     }
   }
@@ -3576,7 +3586,7 @@ static_assert(std::size(kAlignIds) == CrossPointSettings::PARAGRAPH_ALIGNMENT_CO
 bool EpubReaderActivity::usesToolbarMenu() const {
   // Both board classes drive the same chrome: touch through the FreeInkUI tap
   // targets, buttons through the focused-tool pill and the panel cursor.
-  return SETTINGS.readerMenuStyle == CrossPointSettings::READER_MENU_TOOLBAR;
+  return BoardConfig::isPicco() || SETTINGS.readerMenuStyle == CrossPointSettings::READER_MENU_TOOLBAR;
 }
 
 std::string EpubReaderActivity::currentChapterTitle() const {
@@ -3838,25 +3848,34 @@ void EpubReaderActivity::openOverlay(Overlay target) {
 }
 
 // Grayscale panels re-render to restore AA; other boards restore the B/W snapshot.
-void EpubReaderActivity::closeOverlayToPage() {
+bool EpubReaderActivity::closeOverlayToPage() {
   mappedInput.resetHomeButtonInput();
-  overlay = Overlay::None;
-  overlayPopup.dismiss();  // an option picker cannot outlive its panel
-  toolbarUi.reset();       // ~1 KB of interaction table + props, only needed while open
-  if (BoardConfig::isEegoA4()) pagesUntilFullRefresh = 1;
-  if (!xteinkClassPanel() && overlayPageStored) {
-    RenderLock lock;  // the render task shares the framebuffer
-    settleOverlayRefresh();
-    // No baseline resync: the glass shows the chrome, and erasing it needs
-    // the differential to keep diffing against the last pushed frame.
-    renderer.restoreBwBuffer(/*resyncPanelBaseline=*/false);
-    overlayPageStored = false;
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
-    return;
+  {
+    RenderLock lock;
+    overlay = Overlay::None;
+    overlayPopup.dismiss();  // an option picker cannot outlive its panel
+    toolbarUi.reset();       // ~1 KB of interaction table + props, only needed while open
+    if (BoardConfig::isEegoA4()) pagesUntilFullRefresh = 1;
+    if (!xteinkClassPanel() && overlayPageStored) {
+      settleOverlayRefresh();
+      // Keep diffing against the chrome still visible on the panel.
+      renderer.restoreBwBuffer(/*resyncPanelBaseline=*/false);
+      overlayPageStored = false;
+      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      return true;
+    }
+    discardOverlayPage();
   }
-  discardOverlayPage();
   requestUpdate();  // redraw the clean page
+  return false;
 }
+
+void EpubReaderActivity::prepareForQuickSettings() {
+  if (overlay == Overlay::None) return;
+  if (!closeOverlayToPage()) requestUpdateAndWait();
+}
+
+void EpubReaderActivity::openReaderMenuFromQuickSettings() { openReaderMenu(); }
 
 void EpubReaderActivity::renderOverlay() {
   if (!epub || !section || !toolbarUi) return;
@@ -4002,6 +4021,33 @@ void EpubReaderActivity::handleOverlayInput() {
     }
     requestUpdate();
   };
+  const auto stepChapter = [this, &gotoSpine](int direction) {
+    const int count = epub->getTocItemsCount();
+    if (count == 0) {
+      gotoSpine(currentSpineIndex + direction);
+      return;
+    }
+    for (int index = currentTocIndex() + direction; index >= 0 && index < count; index += direction) {
+      const auto item = epub->getTocItem(index);
+      if (item.spineIndex < 0 || item.spineIndex >= epub->getSpineItemsCount()) continue;
+      {
+        RenderLock lock;
+        clearDeferredReposition();
+        currentSpineIndex = item.spineIndex;
+        pendingAnchor = item.anchor;
+        nextPageNumber = 0;
+        section.reset();
+        discardOverlayPage();
+      }
+      requestUpdate();
+      return;
+    }
+    for (int index = 0; index < count; ++index) {
+      const auto item = epub->getTocItem(index);
+      if (item.spineIndex >= 0 && item.spineIndex < epub->getSpineItemsCount()) return;
+    }
+    gotoSpine(currentSpineIndex + direction);
+  };
   const auto toolOverlay = [](int tool) {
     return tool == 0 ? Overlay::Contents : (tool == 1 ? Overlay::Text : Overlay::More);
   };
@@ -4021,15 +4067,14 @@ void EpubReaderActivity::handleOverlayInput() {
         openOverlay(toolOverlay(focusedTool));
         return;
       case ReaderToolbarUi::Event::PrevChapter:
-        gotoSpine(currentSpineIndex - 1);
+        stepChapter(-1);
         return;
       case ReaderToolbarUi::Event::NextChapter:
-        gotoSpine(currentSpineIndex + 1);
+        stepChapter(1);
         return;
       case ReaderToolbarUi::Event::Scrub:
-        gotoSpine(static_cast<int>((static_cast<float>(routed.permille) / 1000.0f) *
-                                       static_cast<float>(epub->getSpineItemsCount() - 1) +
-                                   0.5f));
+        discardOverlayPage();
+        jumpToPercent((routed.permille + 5) / 10);
         return;
       default:
         break;
@@ -4059,7 +4104,7 @@ void EpubReaderActivity::handleOverlayInput() {
     const bool prev = mappedInput.wasReleased(MappedInputManager::Button::Up);
     const bool next = mappedInput.wasReleased(MappedInputManager::Button::Down);
     if (prev || next) {
-      gotoSpine(currentSpineIndex + (next ? 1 : -1));
+      stepChapter(next ? 1 : -1);
     }
     return;
   }
@@ -4192,16 +4237,15 @@ void EpubReaderActivity::handleOverlayInput() {
       return;
     }
     case ReaderToolbarUi::Event::Row:
-      // A tap on the right-edge strip pages the sheet instead (upper half =
-      // previous page, lower half = next): swipes are unreliable on etched
-      // glass, and a long contents list needs a fast way through.
-      if (routed.x >= renderer.getScreenWidth() - 44) {
-        pageList(routed.y >= renderer.getScreenHeight() - (renderer.getScreenHeight() * 62) / 200 ? 1 : -1);
-        return;
-      }
       panelIndex = routed.value;
       panelCursorShown = false;
       activateRow();
+      return;
+    case ReaderToolbarUi::Event::PrevListPage:
+      pageList(-1);
+      return;
+    case ReaderToolbarUi::Event::NextListPage:
+      pageList(1);
       return;
     default:
       break;
@@ -4307,6 +4351,7 @@ void EpubReaderActivity::buildMoreActions() {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;
                                  }),
                   moreItems.end());
+  if (footnoteDepth > 0) moreItems.insert(moreItems.begin(), {MA::RETURN_TO_POSITION, StrId::STR_RETURN_TO_POSITION});
 }
 
 std::string EpubReaderActivity::moreRowName(int row) const {
@@ -4323,7 +4368,8 @@ std::string EpubReaderActivity::moreRowValue(int row) const {
     case MA::ROTATE_SCREEN:
       return I18N.get(kOrient[SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT]);
     case MA::AUTO_PAGE_TURN:
-      return (autoTurnOption == 0 || autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
+      return (!automaticPageTurnActive || autoTurnOption == 0 ||
+              autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
                  ? std::string(tr(STR_STATE_OFF))
                  : std::to_string(PAGE_TURN_RATES[autoTurnOption]);
     default:
@@ -4361,10 +4407,11 @@ void EpubReaderActivity::activateMoreRow(int row) {
       labels.reserve(std::size(PAGE_TURN_RATES));
       labels.emplace_back(tr(STR_STATE_OFF));
       for (size_t i = 1; i < std::size(PAGE_TURN_RATES); ++i) labels.push_back(std::to_string(PAGE_TURN_RATES[i]));
-      overlayPopup.show(StrId::STR_AUTO_TURN_PAGES_PER_MIN, labels, autoTurnOption, [this](int idx) {
-        autoTurnOption = idx;
-        toggleAutoPageTurn(static_cast<uint8_t>(idx));
-      });
+      overlayPopup.show(StrId::STR_AUTO_TURN_PAGES_PER_MIN, labels, automaticPageTurnActive ? autoTurnOption : 0,
+                        [this](int idx) {
+                          autoTurnOption = idx;
+                          toggleAutoPageTurn(static_cast<uint8_t>(idx));
+                        });
       paintOverlayPopup();
       return;
     }

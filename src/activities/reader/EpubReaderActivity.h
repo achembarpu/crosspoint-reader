@@ -116,8 +116,7 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long bookmarkMessageTime = 0UL;
   bool pendingReadFolderMove = false;
 
-  // Toolbar reader menu (SETTINGS.readerMenuStyle == READER_MENU_TOOLBAR): drawn
-  // over the page instead of pushing the full-screen list menu. Select opens the
+  // Toolbar reader menu: drawn over the page instead of the full-screen list. Select opens the
   // Toolbar; its tools open the Contents/Text/More bottom-sheet panels.
   enum class Overlay { None, Toolbar, Contents, Text, FontFamily, More };
   // Written by the loop task and read by the render task, which paints the
@@ -241,7 +240,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // Toolbar reader menu (see Overlay above).
   bool usesToolbarMenu() const;
   void openOverlay(Overlay target);
-  void closeOverlayToPage();
+  bool closeOverlayToPage();
   void discardOverlayPage();
   void handleOverlayInput();
   void renderOverlay();
@@ -329,6 +328,8 @@ class EpubReaderActivity final : public ReaderActivity {
   void loop() override;
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;
+  void prepareForQuickSettings() override;
+  void openReaderMenuFromQuickSettings() override;
 
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;

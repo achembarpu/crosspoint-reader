@@ -21,6 +21,8 @@ constexpr fui::ActionId ACTION_PREV = 3;     // scrub row: previous chapter
 constexpr fui::ActionId ACTION_NEXT = 4;     // scrub row: next chapter
 constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille along the book
 constexpr fui::ActionId ACTION_ROW = 6;      // panel list row, value = row index
+constexpr int16_t PREV_LIST_PAGE = -1;
+constexpr int16_t NEXT_LIST_PAGE = -2;
 
 // Scrub row: two small round-cornered chapter buttons flanking a thin progress
 // track with a round knob -- the reading page's chrome is light, so the
@@ -67,8 +69,6 @@ ReaderToolbarUi::Routed ReaderToolbarUi::route(const MappedInputManager& input) 
   // routeHeld: the scrub track is a drag target, so held frames must reach it.
   const auto touch = routeTouch(input, false, /*routeHeld=*/true);
   pending_.routed = touch.routed;
-  pending_.x = touch.snap.touchX;
-  pending_.y = touch.snap.touchY;
   // Only the release commits a scrub: every held frame dispatches too
   // (dragPermille set), and re-paginating a chapter per frame would be seconds
   // of work per swipe.
@@ -82,6 +82,8 @@ void ReaderToolbarUi::onAction(const fui::ActionEvent& event, void* user) {
   out.value = event.value;
   out.permille = event.dragPermille;
   if (event.action >= ACTION_DISMISS && event.action <= ACTION_ROW) out.event = static_cast<Event>(event.action);
+  if (event.action == ACTION_ROW && event.value == PREV_LIST_PAGE) out.event = Event::PrevListPage;
+  if (event.action == ACTION_ROW && event.value == NEXT_LIST_PAGE) out.event = Event::NextListPage;
   if (out.event == Event::Scrub && event.dragPermille < 0) out.event = Event::None;
   // A handled action repaints through the reader's own fast path, not through
   // app.invalidate(): the page underneath is the reader's to draw.
@@ -99,13 +101,13 @@ void ReaderToolbarUi::screenFn(UiScreen& screen, void* user) {
 
 // The Contents / Text / More row: three equal slots, an icon centred in each,
 // the active one inside an outline pill (the theme's control radius). Each
-// slot is registered as one tap target, so the row stays light (no filled
-// tiles, no labels -- the glyphs carry the meaning).
+// slot is registered as one tap target and has a label under its glyph.
 void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anchor, const int16_t sideInset) {
   const auto& tokens = screen.theme();
   const fui::BitmapRef icons[kToolCount] = {fui::bitmapFromIcon(icon_reader_contents_24),
                                             fui::bitmapFromIcon(icon_reader_text_24),
                                             fui::bitmapFromIcon(icon_reader_more_24)};
+  const StrId labels[kToolCount] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TEXT, StrId::STR_TOOL_MORE};
   // sideInset absorbs the difference between the two hosts' content bands
   // (the toolbar's is spaceLg-inset, the panel's is full width): the slots
   // must land on the same x either way, or the icons jump when a tap swaps
@@ -121,9 +123,14 @@ void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anc
       screen.target().stroke(slot.inset(fui::Insets{4, kToolPillInset, 4, kToolPillInset}),
                              fui::Paint::solid(fui::Color::Black), 2, pillRadius);
     }
-    const fui::Rect iconRect{static_cast<int16_t>(slot.x + (slot.width - 24) / 2),
-                             static_cast<int16_t>(slot.y + (slot.height - 24) / 2), 24, 24};
+    const fui::Rect iconRect{static_cast<int16_t>(slot.x + (slot.width - 24) / 2), static_cast<int16_t>(slot.y + 12),
+                             24, 24};
     screen.target().bitmap(iconRect, icons[i], fui::BitmapMode::Center);
+    fui::TextStyle labelStyle = tokens.smallText;
+    labelStyle.align = fui::TextAlign::Center;
+    const fui::Rect labelRect{slot.x, static_cast<int16_t>(slot.y + 41), slot.width,
+                              static_cast<int16_t>(screen.target().lineHeight(labelStyle.font))};
+    screen.target().text(labelRect, I18N.get(labels[i]), labelStyle);
     screen.frame().hit(slot, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
   }
 }
@@ -322,9 +329,16 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     // partly-advanced top is already the next page (7 rows, 5 per page: top 2
     // is page 2/2, not 1/2).
     const int page = std::min(totalPages, (nav_.top + pageRows - 1) / pageRows + 1);
-    snprintf(buf, sizeof(buf), "%d/%d", page, totalPages);
+    snprintf(buf, sizeof(buf), "<  %d/%d  >", page, totalPages);
     fui::TextStyle pageStyle = tokens.smallText;
     pageStyle.align = fui::TextAlign::Right;
     screen.target().text(pageIndicatorRect_, buf, pageStyle);
+    const int16_t width = std::min<int16_t>(pageIndicatorRect_.width / 2, 160);
+    const int16_t x = static_cast<int16_t>(pageIndicatorRect_.right() - width);
+    screen.frame().hit(fui::Rect{x, pageIndicatorRect_.y, static_cast<int16_t>(width / 2), pageIndicatorRect_.height},
+                       ACTION_ROW, PREV_LIST_PAGE, fui::InputTouch);
+    screen.frame().hit(fui::Rect{static_cast<int16_t>(x + width / 2), pageIndicatorRect_.y,
+                                 static_cast<int16_t>(width - width / 2), pageIndicatorRect_.height},
+                       ACTION_ROW, NEXT_LIST_PAGE, fui::InputTouch);
   }
 }

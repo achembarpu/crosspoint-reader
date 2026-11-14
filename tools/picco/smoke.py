@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from PIL import Image, ImageChops
 
@@ -73,6 +74,66 @@ def main() -> None:
         ["page-1.bmp", "page-2.bmp"])
     if "Idle prewarm:" in (root / "reading/simulator.log").read_text():
         raise RuntimeError("built-in fonts unexpectedly prewarmed a discarded next page")
+    # The middle chapter is much longer than either neighbor. Halfway through
+    # the book must land within that chapter, not at its first page.
+    run_scenario(root, "reader-progress-scrub", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*Contents.*Text.*More",
+        "500:TAP:240,650", "0:WAIT:SCREEN:.*Long Chapter.*50%", "1000:QUIT",
+    ], [r"Progress saved: spine=1 offset=[1-9][0-9]* page=[1-9][0-9]*"], [])
+    run_scenario(root, "reader-chapter-arrows", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*Contents.*Text.*More",
+        "500:TAP:442,650", "0:WAIT:SCREEN:.*Long Chapter", "500:TAP:37,650",
+        "0:WAIT:SCREEN:.*Short Chapter.*1/5", "500:QUIT",
+    ], [], [])
+    run_scenario(root, "reader-highlight-delete", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:TAP:40,95,800", "0:WAIT:SCREEN:.*Clip.*Bookmark", "500:TAP:80,50",
+        "0:WAIT:SCREEN:.*Clipping Saved", "3000:TAP:40,95,800",
+        "0:WAIT:SCREEN:.*Delete This Clipping", "400:TAP:10,10", "0:WAIT:SCREEN:.*Short Chapter.*1/5",
+        "1000:TAP:40,95,800",
+        "0:WAIT:SCREEN:.*Delete This Clipping", "400:DOWN", "800:ENTER",
+        "0:WAIT:SCREEN:.*Clipping Removed", "500:QUIT",
+    ], [], [])
+    link_fixture = root / "link-return.epub"
+    with zipfile.ZipFile(FIXTURE) as source, zipfile.ZipFile(link_fixture, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry.filename)
+            if entry.filename == "OEBPS/chapter0.xhtml":
+                data = data.replace(b"<body>", b'<body><p><a href="#note">Test Link</a></p>')
+                data = data.replace(b"</body>", b'<p id="note">Link target</p></body>')
+            target.writestr(entry, data)
+    run_scenario(root, "reader-link-return", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*Test.*Link",
+        "500:TAP:80,35", "0:WAIT:SCREEN:.*5/6", "1000:SWIPE:240,790,240,570,300",
+        "1500:TAP:400,740", "0:WAIT:SCREEN:.*Return to previous position",
+        "500:TAP:150,390", "0:WAIT:SCREEN:.*Test.*Link.*1/6", "500:QUIT",
+    ], [r"Restoring position .*page 0"], [], link_fixture)
+    run_scenario(root, "reader-auto-turn-menu", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:SWIPE:240,790,240,570,300", "1300:TAP:400,740",
+        "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "500:TAP:200,675",
+        "0:WAIT:SCREEN:.*Auto Turn.*Off.*1.*3.*6.*12", "500:TAP:240,375",
+        "1200:SHOT:{output}/active.bmp", "2500:TAP:100,100", "3500:TAP:100,100",
+        "4500:SWIPE:240,790,240,570,300", "6000:SHOT:{output}/toolbar.bmp",
+        "7000:TAP:400,740", "8500:SHOT:{output}/stopped.bmp", "9500:QUIT",
+    ], [], ["active.bmp", "toolbar.bmp", "stopped.bmp"])
+    auto = root / "reader-auto-turn-menu"
+    active = Image.open(auto / "active.png").convert("L").crop((410, 660, 465, 700))
+    stopped = Image.open(auto / "stopped.png").convert("L").crop((410, 660, 465, 700))
+    if ImageChops.difference(active, stopped).getbbox() is None:
+        raise RuntimeError("automatic turning did not stop when the reader menu opened")
     run_scenario(root, "reader-text-shortcut", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
@@ -103,7 +164,7 @@ def main() -> None:
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
-        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:445,675",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:450,332",
         "0:WAIT:SCREEN:.*Word Spacing.*Character Spacing", "300:TAP:150,390",
         "0:WAIT:SCREEN:.*Word Spacing.*125%", "300:TAP:235,425",
         "0:WAIT:SCREEN:.*Word Spacing.*125%.*Character Spacing", "500:QUIT",
@@ -117,7 +178,7 @@ def main() -> None:
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*1/5", "300:SHOT:{output}/before.bmp",
         "700:SWIPE:240,790,240,570,300", "1700:TAP:240,740",
-        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:445,675",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:SWIPE:220,670,220,420,300",
         "0:WAIT:SCREEN:.*Word Spacing.*Screen Margin", "300:TAP:150,675",
         "0:WAIT:SCREEN:.*Screen Margin.*40", "400:TAP:240,638",
         "1800:SHOT:{output}/after.bmp", "2400:QUIT",
@@ -140,7 +201,7 @@ def main() -> None:
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300",
-        "0:WAIT:Entering activity: EpubReaderMenu", "500:BACK", "1200:QUIT",
+        "0:WAIT:SCREEN:.*Contents.*Text.*More", "500:BACK", "1200:QUIT",
     ], [], [])
     run_scenario(root, "reader-home-shortcut", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
@@ -156,14 +217,46 @@ def main() -> None:
     ], [r"Progress saved:.*page=1", r"Exiting activity: EpubReader"], [])
     disabled_settings = root / "reader-menu-touch-disabled/sd/.crosspoint/settings.json"
     disabled_settings.parent.mkdir(parents=True)
-    disabled_settings.write_text('{"touchReaderControls": 0, "tapForReaderMenu": 0}')
+    disabled_settings.write_text('{"touchReaderControls": 0, "tapForReaderMenu": 1}')
     run_scenario(root, "reader-menu-touch-disabled", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
+        "0:WAIT:SCREEN:.*1/5", "300:SHOT:{output}/before.bmp", "500:TAP:240,400",
+        "1000:SHOT:{output}/after.bmp", "1300:SWIPE:240,790,240,570,300", "2300:TAP:240,740",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:QUIT",
+    ], [], ["before.bmp", "after.bmp"])
+    locked = root / "reader-menu-touch-disabled"
+    if ImageChops.difference(Image.open(locked / "before.png").convert("L"),
+                             Image.open(locked / "after.png").convert("L")).getbbox():
+        raise RuntimeError("center tap opened the reader menu while reader touch was disabled")
+    run_scenario(root, "reader-switch-sheets", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*Contents.*Text.*More",
+        "400:SWIPE:220,4,220,230,300", "0:WAIT:Entering activity: FrontlightPanel",
+        "500:SWIPE:240,790,240,570,300", "0:WAIT:Exiting activity: FrontlightPanel",
+        "0:WAIT:SCREEN:.*Contents.*Text.*More", "500:TAP:240,740",
         "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:QUIT",
     ], [], [])
+    run_scenario(root, "reader-switch-after-reflow", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
+        "300:SWIPE:240,790,240,570,300", "1300:TAP:240,740",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:TAP:160,677",
+        "1800:SWIPE:220,4,220,230,300", "0:WAIT:Entering activity: FrontlightPanel",
+        "0:WAIT:SCREEN:.*Brightness.*Warmth", "500:SHOT:{output}/quick.bmp", "1000:TAP:240,740",
+        "0:WAIT:Exiting activity: FrontlightPanel", "1000:SHOT:{output}/page.bmp", "2000:QUIT",
+    ], [], ["quick.bmp", "page.bmp"])
+    reflow = root / "reader-switch-after-reflow"
+    # The restored snapshot is monochrome while the later page repaint is
+    # antialiased. Compare their ink masks below the quick-settings sheet.
+    mask = lambda image: Image.open(image).convert("L").crop((0, 410, 480, 760)).point(
+        lambda value: 255 if value >= 254 else 0)
+    if ImageChops.difference(mask(reflow / "quick.png"), mask(reflow / "page.png")).getbbox():
+        raise RuntimeError("reader text panel remained visible beneath quick settings after reflow")
     run_scenario(root, "browser-home-swipe", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "300:SWIPE:240,790,240,570,300",
@@ -178,7 +271,11 @@ def main() -> None:
             "0:WAIT:Entering activity: Home", "200:TAP:180,345",
             "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
             "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
-            "0:WAIT:Rendered page in", "500:SWIPE:0.5,0.98,0.5,0.70,300", "1700:TAP:0.5,0.94",
+            "0:WAIT:Rendered page in", "500:SWIPE:0.5,0.98,0.5,0.70,300",
+            "0:WAIT:SCREEN:.*Contents.*Text.*More", "400:SWIPE:0.5,0.01,0.5,0.30,300",
+            "0:WAIT:Entering activity: FrontlightPanel", "400:SWIPE:0.5,0.98,0.5,0.70,300",
+            "0:WAIT:Exiting activity: FrontlightPanel", "0:WAIT:SCREEN:.*Contents.*Text.*More",
+            "1000:TAP:0.5,0.94",
             "0:WAIT:SCREEN:.*Reader Font Size", "500:QUIT",
         ], [], [])
         if "Exiting activity: EpubReader" in (root / name / "simulator.log").read_text():

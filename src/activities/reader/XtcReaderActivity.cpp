@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "CrossPointSettings.h"
+#include "EpubReaderPercentSelectionActivity.h"
 #include "ProgressFile.h"
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
@@ -70,6 +71,10 @@ void XtcReaderActivity::loop() {
     }
     return;
   }
+  if (readerMenuPopup && readerMenuPopup->isActive()) {
+    readerMenuPopup->handleInput(mappedInput, [this] { requestUpdate(); });
+    return;
+  }
   ReaderActivity::loop();
 }
 
@@ -79,7 +84,54 @@ void XtcReaderActivity::render(RenderLock&& lock) {
     progressErrorPopup->processRender(renderer, mappedInput);
     return;
   }
+  if (readerMenuPopup && readerMenuPopup->isActive()) {
+    renderer.clearScreen();
+    readerMenuPopup->processRender(renderer, mappedInput);
+    return;
+  }
   ReaderActivity::render(std::move(lock));
+}
+
+void XtcReaderActivity::prepareForQuickSettings() {
+  if (readerMenuPopup && readerMenuPopup->isActive()) {
+    {
+      RenderLock lock;
+      readerMenuPopup->dismiss();
+    }
+    requestUpdateAndWait();
+  }
+}
+
+void XtcReaderActivity::openReaderMenuFromQuickSettings() { openReaderMenu(); }
+
+void XtcReaderActivity::openReaderMenu() {
+  if (!xtc) return;
+  if (!readerMenuPopup) readerMenuPopup = makeUniqueNoThrow<OptionPopup>();
+  if (!readerMenuPopup) return;
+  const StrId options[] = {
+      xtc->hasChapters() && !xtc->getChapters().empty() ? StrId::STR_SELECT_CHAPTER : StrId::STR_NO_CHAPTERS,
+      StrId::STR_GO_TO_PERCENT, StrId::STR_GO_HOME_BUTTON};
+  readerMenuPopup->show(StrId::STR_READER_MENU, options, 3, 0, [this](int choice) {
+    if (choice == 0) {
+      openChapterSelection();
+    } else if (choice == 1 && xtc && xtc->getPageCount() > 0) {
+      const int initial = static_cast<int>((100ULL * currentPage) / xtc->getPageCount());
+      startActivityForResult(
+          std::make_unique<EpubReaderPercentSelectionActivity>(renderer, mappedInput, initial),
+          [this](const ActivityResult& result) {
+            if (!result.isCancelled && xtc && xtc->getPageCount() > 0) {
+              const auto percent = std::get<PercentResult>(result.data).percent;
+              currentPage = std::min<uint32_t>(
+                  xtc->getPageCount() - 1,
+                  static_cast<uint32_t>((static_cast<uint64_t>(percent) * xtc->getPageCount()) / 100));
+            }
+            requestUpdate();
+          });
+    } else if (choice == 2) {
+      onGoHome();
+    }
+  });
+  requestUpdate();
 }
 
 void XtcReaderActivity::openChapterSelection() {
@@ -103,7 +155,10 @@ bool XtcReaderActivity::handleFormatInput() {
   const bool touchMenu = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || touchMenu) {
     if (touchMenu && xtc->hasChapters() && !xtc->getChapters().empty()) haptic_feedback::touchAction();
-    openChapterSelection();
+    if (BoardConfig::isPicco())
+      openReaderMenu();
+    else
+      openChapterSelection();
     return true;
   }
   return false;

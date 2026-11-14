@@ -92,11 +92,12 @@ def main() -> None:
     (linked_sd / ".crosspoint/settings.json").write_text(json.dumps({"readerMenuStyle": 0}))
     link_steps = enter[:-1] + ["0:WAIT:Rendered page in", "0:WAIT:Page raster: ready page=1", "600:DOWN",
                                "0:WAIT:Page raster: reused prepared page=1", "1100:TAP:240,400",
+                               "1800:TAP:400,740",
                                "0:WAIT:SCREEN:.*Footnotes", "400:QUIT"]
     smoke.run_scenario(root, "linked", link_steps, [r"SCREEN:.*Footnotes"], [], linked)
     linked_log = (root / "linked/simulator.log").read_text()
-    if "Page raster: released for child activity" not in linked_log:
-        raise RuntimeError("reader retained its raster cache when opening the menu")
+    if "Page raster: reused prepared page=1" not in linked_log:
+        raise RuntimeError("reader did not reuse the prepared page containing the footnotes")
 
     # With little internal heap, skip raster prefetch.
     # The requested turn must use the ordinary foreground path.

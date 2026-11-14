@@ -70,10 +70,14 @@ the version displayed in CrossPoint. Picco builds require Git and readable
 firmware and SDK commits, and check the descriptor before writing their install
 manifest.
 
-While reading an EPUB on Picco, swipe up from the bottom edge to open the book
-menu, or tap the center of the page when that gesture is enabled. Swipe down
-from the top to open quick settings; its Home icon returns to the home screen.
-Most other screens still use the bottom-edge swipe for Home.
+While reading an EPUB on Picco, swipe up from the bottom edge for the reader
+menu. Its Contents, Text, and More panels provide chapter navigation, live
+text settings, and book actions. The center tap also opens the reader menu
+when reader touch controls are enabled. Swipe down from the top for quick
+settings; its Home icon returns to the home screen. Either edge gesture
+replaces the other sheet when it is open. Most other screens still use the
+bottom-edge swipe for Home. XTC books use a simpler menu for their supported
+actions because their pages cannot be reflowed.
 
 For an explicitly authorized app-only install over native USB Serial/JTAG, use:
 
