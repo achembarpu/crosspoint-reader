@@ -1,13 +1,17 @@
 #include "HttpDownloader.h"
 
 #include <Arduino.h>
+#include <Epub.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <ResumableFetch.h>
 
 #include <algorithm>
 #include <functional>
 #include <string>
 
+#include "EpubSignature.h"
+#include "SafeDownloadFile.h"
 #include "WifiPowerSaveGuard.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
@@ -24,6 +28,14 @@ constexpr int MAX_REDIRECTS = 5;
 // must not balloon the heap.
 constexpr size_t MAX_RESPONSE_BYTES = 4096;
 
+// Inspect the private stage without creating a cache or touching book progress.
+bool validateStagedEpub(const char* path, void*) {
+  auto book = makeUniqueNoThrow<Epub>(std::string(path), "/.crosspoint");
+  if (!book) return false;
+  Epub::SyncMetadata metadata;
+  return book->loadSyncMetadata(metadata);
+}
+
 void applyCommonClientSetup(freeink::SecureHttpClient& http) {
   http.setTimeout(HTTP_TIMEOUT_MS);
   http.setInsecure();
@@ -37,6 +49,7 @@ void applyCommonClientSetup(freeink::SecureHttpClient& http) {
 int g_lastStatus = 0;
 // Whether the last answer came from another origin than the request started at.
 bool g_lastRedirected = false;
+uint32_t g_lastTransportMillis = 0;
 
 // All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
 // speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
@@ -51,6 +64,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
   bool answeredBySameOrigin = true;
+  const uint32_t started = millis();
   const freeink::FetchResult result = freeink::fetchResumable(
       url, options,
       [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
@@ -66,6 +80,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
                 (unsigned)ESP.getMaxAllocHeap());
       },
       sink, [cancelFlag] { return cancelFlag && *cancelFlag; });
+  g_lastTransportMillis = static_cast<uint32_t>(millis() - started);
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   g_lastStatus = result.status < 0 ? 0 : result.status;
@@ -91,6 +106,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 }  // namespace
 
 int HttpDownloader::lastStatus() { return g_lastStatus; }
+uint32_t HttpDownloader::lastTransportMillis() { return g_lastTransportMillis; }
 
 bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 
@@ -190,68 +206,68 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
 
 HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url, const std::string& body,
                                                          const std::string& contentType, const std::string& destPath,
-                                                         ProgressCallback progress, const bool* cancelFlag) {
+                                                         ProgressCallback progress, const bool* cancelFlag,
+                                                         bool requireEpub, bool requireAbsent) {
   LOG_DBG("HTTP", "POST download: %s -> %s", url.c_str(), destPath.c_str());
   WifiPowerSaveGuard psGuard;
 
-  const std::string partPath = destPath + ".part";
-  Storage.remove(partPath.c_str());
-  HalFile file;
-  if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
+  SafeDownloadFile output;
+  if (!output.begin(destPath, requireAbsent)) {
     LOG_ERR("HTTP", "Failed to open file for writing");
     return FILE_ERROR;
   }
 
-  freeink::SecureHttpClient http;
-  if (!http.begin(url)) {
-    LOG_ERR("HTTP", "bad URL: %s", url.c_str());
-    return HTTP_ERROR;
-  }
-  applyCommonClientSetup(http);
-  http.addHeader("Content-Type", contentType);
-
   size_t downloaded = 0;
   bool writeFailed = false;
-  const int status = http.sendRequest(
-      "POST", reinterpret_cast<const uint8_t*>(body.data()), body.size(),
-      [&](const uint8_t* data, size_t len) {
-        const int st = http.getStatus();
-        if (st < 200 || st >= 300) return true;  // drain the error body
-        if (file.write(data, len) != len) {
-          writeFailed = true;
-          return false;
-        }
-        downloaded += len;
-        if (progress && http.hasContentLength()) progress(downloaded, http.getContentLength());
-        return true;
-      },
-      [cancelFlag] { return cancelFlag && *cancelFlag; });
-  // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
-  // otherwise close only after the remove.
-  if (file.isOpen()) file.close();
-
+  EpubSignature signature;
   DownloadError result = OK;
-  if (http.aborted()) {
-    result = ABORTED;
-  } else if (writeFailed) {
-    result = FILE_ERROR;
-  } else if (status < 200 || status >= 300) {
-    LOG_ERR("HTTP", "POST failed: status %d: %s", status, url.c_str());
-    result = HTTP_ERROR;
-  } else if (downloaded == 0) {
-    LOG_ERR("HTTP", "no data received");
-    result = HTTP_ERROR;
-  } else if (http.hasContentLength() && downloaded != http.getContentLength()) {
-    LOG_ERR("HTTP", "POST response incomplete: %zu of %zu bytes", downloaded, (size_t)http.getContentLength());
-    result = HTTP_ERROR;
+  {
+    freeink::SecureHttpClient http;
+    if (!http.begin(url)) {
+      LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+      return HTTP_ERROR;
+    }
+    applyCommonClientSetup(http);
+    http.addHeader("Content-Type", contentType);
+    const int status = http.sendRequest(
+        "POST", reinterpret_cast<const uint8_t*>(body.data()), body.size(),
+        [&](const uint8_t* data, size_t len) {
+          const int st = http.getStatus();
+          if (st < 200 || st >= 300) return true;  // drain the error body
+          if (output.file().write(data, len) != len) {
+            writeFailed = true;
+            return false;
+          }
+          if (requireEpub) signature.add(data, len);
+          downloaded += len;
+          if (progress && http.hasContentLength()) progress(downloaded, http.getContentLength());
+          return true;
+        },
+        [cancelFlag] { return cancelFlag && *cancelFlag; });
+    if (http.aborted()) {
+      result = ABORTED;
+    } else if (writeFailed) {
+      result = FILE_ERROR;
+    } else if (status < 200 || status >= 300) {
+      LOG_ERR("HTTP", "POST failed: status %d: %s", status, url.c_str());
+      result = HTTP_ERROR;
+    } else if (downloaded == 0) {
+      LOG_ERR("HTTP", "no data received");
+      result = HTTP_ERROR;
+    } else if (http.hasContentLength() && downloaded != http.getContentLength()) {
+      LOG_ERR("HTTP", "POST response incomplete: %zu of %zu bytes", downloaded, (size_t)http.getContentLength());
+      result = HTTP_ERROR;
+    } else if (!http.responseComplete()) {
+      result = HTTP_ERROR;
+    } else if (requireEpub && !signature.valid()) {
+      result = INVALID_CONTENT;
+    }
   }
-  if (result != OK) {
-    Storage.remove(partPath.c_str());
-    return result;
-  }
-  if (!Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
+  if (result != OK) return result;
+  if (output.file().fileSize64() != downloaded) return FILE_ERROR;
+  if (requireEpub && !output.validate(validateStagedEpub, nullptr)) return INVALID_CONTENT;
+  if (!output.finish()) {
     LOG_ERR("HTTP", "Failed to move download into place: %s", destPath.c_str());
-    Storage.remove(partPath.c_str());
     return FILE_ERROR;
   }
   LOG_DBG("HTTP", "Downloaded %zu bytes", downloaded);
@@ -262,47 +278,43 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
                                                              ProgressCallback progress, const bool* cancelFlag,
                                                              const std::string& username, const std::string& password,
                                                              const std::vector<Header>& headers,
-                                                             bool downgradeRedirectsToHttp) {
+                                                             bool downgradeRedirectsToHttp, bool requireEpub,
+                                                             StageValidator validator, void* validatorContext) {
   LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
 
-  // Stage in <dest>.part: a failed or cancelled download never replaces an
-  // existing copy, and a partial file never sits under the real name.
-  const std::string partPath = destPath + ".part";
-  Storage.remove(partPath.c_str());
-  HalFile file;
-  if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
+  SafeDownloadFile output;
+  if (!output.begin(destPath)) {
     LOG_ERR("HTTP", "Failed to open file for writing");
     return FILE_ERROR;
   }
 
+  EpubSignature signature;
   freeink::FetchSink sink;
-  sink.write = [&file](const uint8_t* data, size_t len) { return file.write(data, len) == len; };
-  // Reopening for write truncates: the server restarted the body from byte 0.
-  sink.rewind = [&file, &partPath] {
-    file.close();
-    return Storage.openFileForWrite("HTTP", partPath.c_str(), file);
+  sink.write = [&](const uint8_t* data, size_t len) {
+    if (output.file().write(data, len) != len) return false;
+    if (requireEpub) signature.add(data, len);
+    return true;
+  };
+  sink.rewind = [&] {
+    signature = {};
+    return output.rewind();
   };
   sink.progress = progress;
 
   size_t downloaded = 0;
   const DownloadError result =
       runGetSecure(url, username, password, headers, sink, cancelFlag, &downloaded, downgradeRedirectsToHttp);
-  // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
-  // otherwise close only after the remove. A failed rewind leaves no open handle.
-  if (file.isOpen()) file.close();
-
-  if (result != OK) {
-    Storage.remove(partPath.c_str());
-    return result;
-  }
+  if (result != OK) return result;
   if (downloaded == 0) {
     LOG_ERR("HTTP", "no data received");
-    Storage.remove(partPath.c_str());
     return HTTP_ERROR;
   }
-  if (!Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
+  if (requireEpub && !signature.valid()) return INVALID_CONTENT;
+  if (output.file().fileSize64() != downloaded) return FILE_ERROR;
+  if (requireEpub && !output.validate(validateStagedEpub, nullptr)) return INVALID_CONTENT;
+  if (validator && !output.validate(validator, validatorContext)) return INVALID_CONTENT;
+  if (!output.finish()) {
     LOG_ERR("HTTP", "Failed to move download into place: %s", destPath.c_str());
-    Storage.remove(partPath.c_str());
     return FILE_ERROR;
   }
   LOG_DBG("HTTP", "Downloaded %zu bytes", downloaded);

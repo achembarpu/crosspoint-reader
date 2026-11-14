@@ -69,6 +69,15 @@ calibration, physical memory limits, SDMMC, USB, charging or power behavior.
 Those need hardware testing. The simulator profile and SDK driver tests exercise
 their host models rather than the physical device.
 
+LCP downloads refuse a destination when the book or its `.key`, `.key.tmp`,
+`.rights`, or `.rights.tmp` sidecar already exists or cannot be checked. This
+preserves an existing book and its key, but means a renewal cannot replace it
+in place. If a new download reports that its key could not be saved, keep the
+new book and any sidecars: use USB Drive or an SD-card reader to move them
+together to a safe location, then retry the download. The web interface does
+not move standalone protected sidecars. A failed or cancelled passphrase
+prompt happens before the new book is saved and can be retried normally.
+
 In a restricted macOS sandbox, `mise` may need its state directory redirected
 to a writable location and `MISE_TRUSTED_CONFIG_PATHS` set for this checkout.
 The installed Xcode compiler can be placed ahead of the system compiler shims

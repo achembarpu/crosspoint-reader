@@ -5,6 +5,14 @@
 using protectedpaths::isPluginPath;
 using protectedpaths::isSensitivePath;
 
+TEST(ProtectedPaths, BookProtectionSidecarsIncludeTemporaryFiles) {
+  for (const char* name :
+       {"/books/a.epub.key", "/books/a.epub.RIGHTS", "/books/a.epub.KEY.TMP", "/books/a.epub.rights.tmp"})
+    EXPECT_TRUE(protectedpaths::isBookProtectionSidecar(name));
+  EXPECT_FALSE(protectedpaths::isBookProtectionSidecar("/books/a.epub"));
+  EXPECT_FALSE(protectedpaths::isBookProtectionSidecar("/books/keys.txt"));
+}
+
 TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/opds.json"));

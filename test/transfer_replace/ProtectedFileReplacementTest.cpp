@@ -2,7 +2,14 @@
 #include <gtest/gtest.h>
 #include <nvs.h>
 
+#include "BundleStaging.h"
+#include "EpubSignature.h"
 #include "ProtectedFileReplacement.h"
+#include "SafeDownloadFile.h"
+#include "network/ProtectedBookMove.h"
+
+bool invalidateBookDerivedCache(const std::string&) { return true; }
+bool isPathDefinitelyAbsent(const std::string& path) { return !fake::files.count(path); }
 
 namespace {
 constexpr const char* DEST = "/books/book.epub";
@@ -33,6 +40,8 @@ class ProtectedFileReplacementTest : public ::testing::Test {
   void SetUp() override {
     fake::reset();
     fake_nvs::reset();
+    transferadmission::clearAfterRecovery();
+    protectedbookmove::pending = false;
     invalidateOk = true;
     invalidations = 0;
     fake::add(DEST, std::string(9000, 'o'));
@@ -51,12 +60,143 @@ class ProtectedFileReplacementTest : public ::testing::Test {
     EXPECT_EQ(fake::files.at(STATE_TMP)->bytes, "unfinished progress");
   }
 };
+
+TEST_F(ProtectedFileReplacementTest, BundleRetryKeepsInterruptedAndUserFiles) {
+  fake::add("/.crosspoint/.bundle-stage-0", "", true);
+  fake::add("/.crosspoint/.bundle-stage-0/0", "interrupted download");
+  fake::add("/plugins/plugin.js.new", "user file");
+  {
+    BundleStaging staging;
+    ASSERT_TRUE(staging.begin());
+    const auto path = staging.next();
+    EXPECT_EQ(path, "/.crosspoint/.bundle-stage-1/0");
+    fake::add(path, "current attempt");
+  }
+  EXPECT_EQ(fake::files.at("/.crosspoint/.bundle-stage-0/0")->bytes, "interrupted download");
+  EXPECT_EQ(fake::files.at("/plugins/plugin.js.new")->bytes, "user file");
+  EXPECT_FALSE(fake::files.count("/.crosspoint/.bundle-stage-1/0"));
+  EXPECT_FALSE(fake::files.count("/.crosspoint/.bundle-stage-1"));
+}
 TEST_F(ProtectedFileReplacementTest, NormalReplacementPreservesState) {
   Tx tx;
   stage(tx);
   EXPECT_EQ(tx.finish(invalidate), Tx::Result::Installed);
   EXPECT_EQ(fake::files.at(DEST)->bytes, "new");
   EXPECT_EQ(Tx::recover(invalidate), Tx::RecoveryResult::NoPending);
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, PendingMoveBlocksReplacement) {
+  protectedbookmove::pending = true;
+  Tx tx;
+  EXPECT_EQ(tx.begin(DEST, true), Tx::BeginResult::RecoveryRequired);
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, DownloadAbortAndRangeRestartKeepOldBookUntilComplete) {
+  fake::add(std::string(DEST) + ".part", "unrelated user file");
+  {
+    SafeDownloadFile download;
+    ASSERT_TRUE(download.begin(DEST));
+    const uint8_t partial[] = {'o', 'l', 'd'};
+    ASSERT_EQ(download.file().write(partial, sizeof(partial)), sizeof(partial));
+    ASSERT_TRUE(download.rewind());
+    const uint8_t replacement[] = {'n', 'e', 'w'};
+    ASSERT_EQ(download.file().write(replacement, sizeof(replacement)), sizeof(replacement));
+    EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  }
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  EXPECT_EQ(fake::files.at(std::string(DEST) + ".part")->bytes, "unrelated user file");
+  EXPECT_FALSE(transferadmission::isBusy());
+  stateIntact();
+  SafeDownloadFile download;
+  ASSERT_TRUE(download.begin(DEST));
+  const uint8_t body[] = {'n', 'e', 'w'};
+  ASSERT_EQ(download.file().write(body, sizeof(body)), sizeof(body));
+  ASSERT_TRUE(download.finish());
+  EXPECT_EQ(fake::files.at(DEST)->bytes, "new");
+  EXPECT_EQ(fake::files.at(std::string(DEST) + ".part")->bytes, "unrelated user file");
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, RejectedDownloadAndStagingFailureKeepBookAndReadingState) {
+  {
+    SafeDownloadFile download;
+    ASSERT_TRUE(download.begin(DEST));
+    const uint8_t html[] = {'<', 'h', 't', 'm', 'l', '>'};
+    EpubSignature signature;
+    signature.add(html, 2);
+    signature.add(html + 2, sizeof(html) - 2);
+    ASSERT_EQ(download.file().write(html, sizeof(html)), sizeof(html));
+    EXPECT_FALSE(signature.valid());
+    // The caller rejects before finish; destruction abandons the private stage.
+  }
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  stateIntact();
+  SafeDownloadFile download;
+  ASSERT_TRUE(download.begin(DEST));
+  const std::string stage = stagePath();
+  fake::failWritePath = stage;
+  fake::writesUntilFailure = 0;
+  const uint8_t zip[] = {'P', 'K', 3, 4};
+  ASSERT_EQ(download.file().write(zip, sizeof(zip)), 0u);
+  download.abort();
+  EXPECT_FALSE(transferadmission::isBusy());
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, PublishingDownloadedFilePreservesSourceAndRejectsAliases) {
+  const std::string staged = std::string(DEST) + ".new";
+  fake::files[staged] = fake::files.at(DEST);  // A failed FAT rename can alias chains.
+  EXPECT_FALSE(SafeDownloadFile::publishFile(staged, DEST));
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  fake::files.erase(staged);
+  fake::add(staged, "new bundle");
+  fake::failReadPath = staged;
+  fake::readsUntilFailure = 0;
+  EXPECT_FALSE(SafeDownloadFile::publishFile(staged, DEST));
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  EXPECT_EQ(fake::files.at(staged)->bytes, "new bundle");
+  fake::failReadPath.clear();
+  EXPECT_TRUE(SafeDownloadFile::publishFile(staged, DEST));
+  EXPECT_EQ(fake::files.at(DEST)->bytes, "new bundle");
+  EXPECT_EQ(fake::files.at(staged)->bytes, "new bundle");
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, FontValidatorRunsBeforePublicationAndFailedValidationKeepsOriginal) {
+  const auto validate = [](const char* path, void* context) {
+    return fake::files.at(path)->bytes == *static_cast<std::string*>(context);
+  };
+  std::string expected = "valid font";
+  {
+    SafeDownloadFile download;
+    ASSERT_TRUE(download.begin(DEST));
+    const uint8_t bytes[] = {'b', 'a', 'd'};
+    ASSERT_EQ(download.file().write(bytes, sizeof(bytes)), sizeof(bytes));
+    EXPECT_FALSE(download.validate(validate, &expected));
+  }
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  stateIntact();
+  SafeDownloadFile download;
+  ASSERT_TRUE(download.begin(DEST));
+  ASSERT_EQ(download.file().write(reinterpret_cast<const uint8_t*>(expected.data()), expected.size()), expected.size());
+  ASSERT_TRUE(download.validate(validate, &expected));
+  ASSERT_TRUE(download.finish());
+  EXPECT_EQ(fake::files.at(DEST)->bytes, expected);
+  stateIntact();
+}
+TEST_F(ProtectedFileReplacementTest, DownloadPublicationReportsProgressAndPreservesReadingState) {
+  SafeDownloadFile download;
+  ASSERT_TRUE(download.begin(DEST));
+  const std::string body(9000, 'n');
+  ASSERT_EQ(download.file().write(reinterpret_cast<const uint8_t*>(body.data()), body.size()), body.size());
+  size_t calls = 0;
+  ASSERT_TRUE(download.finish([](void* context) { ++*static_cast<size_t*>(context); }, &calls));
+  EXPECT_GE(calls, 6u);
+  EXPECT_EQ(fake::files.at(DEST)->bytes, body);
   stateIntact();
 }
 TEST_F(ProtectedFileReplacementTest, RejectsChangedPathSpellingBeforePublicationAndRecovery) {

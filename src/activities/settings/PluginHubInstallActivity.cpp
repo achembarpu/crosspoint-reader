@@ -9,6 +9,8 @@
 
 #include "activities/util/ConfirmationActivity.h"
 #include "components/CatalogScreens.h"
+#include "network/BundleStaging.h"
+#include "network/SafeDownloadFile.h"
 #include "util/PluginLocations.h"
 
 namespace {
@@ -80,31 +82,29 @@ HttpDownloader::DownloadError PluginHubInstallActivity::installPluginHub() {
     return HttpDownloader::FILE_ERROR;
   }
 
-  cleanupStagedFiles();
+  BundleStaging staging;
+  if (!staging.begin()) return HttpDownloader::FILE_ERROR;
 
   for (const char* filename : PLUGIN_HUB_FILES) {
-    const std::string dest = pluginHubPath(filename);
-    const std::string staged = dest + ".new";
+    const std::string staged = staging.next();
     const std::string url = std::string(PLUGIN_HUB_BASE_URL) + filename;
     const auto result = downloadFile(url, staged);
     if (result != HttpDownloader::OK) {
-      cleanupStagedFiles();
       if (!installDirExisted) Storage.rmdir(PLUGIN_HUB_DIR);
       return result;
     }
   }
 
   if (!Storage.writeFile(PLUGIN_HUB_INSTALL_MARKER, String("installing"))) {
-    cleanupStagedFiles();
     return HttpDownloader::FILE_ERROR;
   }
 
+  size_t index = 0;
   for (const char* filename : PLUGIN_HUB_FILES) {
     const std::string dest = pluginHubPath(filename);
-    const std::string staged = dest + ".new";
-    if (!Storage.replaceFile(staged.c_str(), dest.c_str())) {
+    const std::string staged = staging.path(index++);
+    if (!SafeDownloadFile::publishFile(staged, dest)) {
       LOG_ERR("PHUB", "Install swap failed: %s", dest.c_str());
-      cleanupStagedFiles();
       return HttpDownloader::FILE_ERROR;
     }
   }
@@ -114,13 +114,6 @@ HttpDownloader::DownloadError PluginHubInstallActivity::installPluginHub() {
     return HttpDownloader::FILE_ERROR;
   }
   return HttpDownloader::OK;
-}
-
-void PluginHubInstallActivity::cleanupStagedFiles() {
-  for (const char* filename : PLUGIN_HUB_FILES) {
-    const std::string staged = pluginHubPath(filename) + ".new";
-    Storage.remove(staged.c_str());
-  }
 }
 
 void PluginHubInstallActivity::wifiSelectionCancelled() {

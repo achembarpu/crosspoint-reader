@@ -15,3 +15,12 @@ target_link_libraries(ProtectedFileReplacementTest PRIVATE
 )
 
 gtest_discover_tests(ProtectedFileReplacementTest)
+
+add_executable(HttpDownloaderSafetyTest HttpDownloaderSafetyTest.cpp
+  ${REPO_ROOT}/src/network/HttpDownloader.cpp
+  ${REPO_ROOT}/src/network/ProtectedFileReplacement.cpp)
+target_include_directories(HttpDownloaderSafetyTest PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${REPO_ROOT}/src/network ${REPO_ROOT}/lib/Memory)
+target_compile_definitions(HttpDownloaderSafetyTest PRIVATE CROSSPOINT_VERSION="test")
+target_link_libraries(HttpDownloaderSafetyTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(HttpDownloaderSafetyTest)

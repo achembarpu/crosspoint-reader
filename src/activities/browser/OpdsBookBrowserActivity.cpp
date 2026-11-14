@@ -33,12 +33,23 @@
 #include "util/BookCacheUtils.h"
 #include "util/OpdsFeedError.h"
 #include "util/OpdsFilename.h"
+#include "util/StoragePathUtils.h"
 #include "util/UrlUtils.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
+void clearSecret(void* data, size_t size) {
+  volatile uint8_t* bytes = static_cast<volatile uint8_t*>(data);
+  while (size--) *bytes++ = 0;
+}
+
+bool lcpDestinationAvailable(const std::string& path) {
+  return isPathDefinitelyAbsent(path) && isPathDefinitelyAbsent(path + ".key") &&
+         isPathDefinitelyAbsent(path + ".key.tmp") && isPathDefinitelyAbsent(path + ".rights") &&
+         isPathDefinitelyAbsent(path + ".rights.tmp");
+}
 // ACTION_PAGE values: which pagination link a tab follows.
 constexpr int16_t PAGE_FIRST = 0;
 constexpr int16_t PAGE_PREV = 1;
@@ -517,11 +528,9 @@ bool OpdsBookBrowserActivity::verifyAndRegisterEpub(const std::string& filename)
   }
   if (!(magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)) {
     LOG_ERR("OPDS", "Downloaded file is not an EPUB (magic %02x%02x%02x%02x)", magic[0], magic[1], magic[2], magic[3]);
-    Storage.remove(filename.c_str());
     fail(StrId::STR_OPDS_NOT_A_BOOK);
     return false;
   }
-  clearBookCache(filename);
   library::markLibraryIndexDirty();
   return true;
 }
@@ -566,18 +575,20 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   if (!dlAuth.bearer.empty()) headers.push_back({"Authorization", "Bearer " + dlAuth.bearer});
   // downloadFile() (CatalogActivity) releases font caches, checks the TLS heap
   // floor, and pumps cancel input during the transfer.
-  const auto result = downloadFile(downloadUrl, filename, dlAuth.username, dlAuth.password, headers);
+  const auto result =
+      downloadFile(downloadUrl, filename, dlAuth.username, dlAuth.password, headers, nullptr, nullptr, true);
+
+  if (result == HttpDownloader::INVALID_CONTENT) {
+    fail(StrId::STR_OPDS_NOT_A_BOOK);
+    return;
+  }
 
   if (result == HttpDownloader::OK && !verifyAndRegisterEpub(filename)) return;
   finishDownload(result);
 }
 
-// LCP acquisition: the href is a small license document (.lcpl), not the
-// book. Fetch it with the catalog's credentials, have the fulfillment
-// service embed it into the encrypted EPUB, then ask for the passphrase and
-// store the unwrapped content key as the book's device-wrapped .key sidecar.
-// From there the standard protected-read path opens it; the reader itself
-// carries no LCP knowledge.
+// LCP acquisition: fetch the license, unlock it, then fulfill the book and
+// store its device-wrapped key. Existing books and key sidecars are preserved.
 void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   beginDownload(book.title);
 
@@ -624,29 +635,54 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   const std::string filename = downloadDestination(book);
   LOG_DBG("OPDS", "LCP fulfill: %s -> %s", licenseUrl.c_str(), filename.c_str());
 
-  // Reclaim the catalog while TLS owns its record buffers, as for a plain
-  // download; downloadFile() gates the heap and pumps cancel input.
+  if (!lcpDestinationAvailable(filename)) {
+    fail(StrId::STR_LCP_DESTINATION_EXISTS);
+    return;
+  }
+  pendingLcpTitle = book.title;
   {
     RenderLock lock;
     releaseEntries();
   }
-  const auto result = downloadFile(freeink::content::LCP_FULFILL_URL, filename, "", "", {}, &licenseText,
-                                   "application/vnd.readium.lcp.license.v1.0+json");
-  if (result != HttpDownloader::OK) {
-    finishDownload(result);
-    return;
-  }
-  if (!verifyAndRegisterEpub(filename)) return;
-
   pendingLcpLicense = std::move(license);
   pendingLcpLicenseText = std::move(licenseText);
   pendingLcpPath = filename;
   startLcpUnlock();
 }
 
+bool OpdsBookBrowserActivity::fulfillLcpBook(const uint8_t* contentKey, size_t keySize, int64_t expiresAt) {
+  if (!lcpDestinationAvailable(pendingLcpPath)) {
+    fail(StrId::STR_LCP_DESTINATION_EXISTS);
+    return false;
+  }
+  beginDownload(pendingLcpTitle);
+  requestUpdateAndWait();
+  const auto result = downloadFile(freeink::content::LCP_FULFILL_URL, pendingLcpPath, "", "", {},
+                                   &pendingLcpLicenseText, "application/vnd.readium.lcp.license.v1.0+json", true, true);
+  if (result == HttpDownloader::INVALID_CONTENT) {
+    fail(StrId::STR_OPDS_NOT_A_BOOK);
+    return false;
+  }
+  if (result != HttpDownloader::OK) {
+    finishDownload(result);
+    return false;
+  }
+  if (!verifyAndRegisterEpub(pendingLcpPath)) return false;
+  // The key writer uses a temporary sidecar. Check both names while holding
+  // the storage lock so it cannot overwrite a different file.
+  HalStorage::ExclusiveStorage lock;
+  if (!isPathDefinitelyAbsent(pendingLcpPath + ".key") || !isPathDefinitelyAbsent(pendingLcpPath + ".key.tmp") ||
+      !isPathDefinitelyAbsent(pendingLcpPath + ".rights") || !isPathDefinitelyAbsent(pendingLcpPath + ".rights.tmp") ||
+      !bookkey::write(pendingLcpPath, contentKey, keySize, expiresAt)) {
+    fail(StrId::STR_LCP_KEY_SAVE_FAILED);
+    return false;
+  }
+  return true;
+}
+
 // One /unlock round trip with an already-derived user-key hash. Terminal
 // failures (unsupported profile, network, key store) call fail() themselves.
-OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(const std::string& userKeyHex) {
+OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(const char* userKeyHex) {
   statusMessage = tr(STR_LOADING);
   requestUpdate(true);
 
@@ -673,6 +709,7 @@ OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(con
     std::string response;
     int status = 0;
     const bool ok = HttpDownloader::postForm(freeink::content::LCP_UNLOCK_URL, request, response, &status);
+    clearSecret(request.data(), request.size());
     if (status == 401 && attempt == 0) {
       lcpdevice::forget();
       if (!lcpdevice::ensureEnrolled(deviceId, notEnrollable)) break;
@@ -688,11 +725,13 @@ OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(con
     uint8_t contentKey[32];
     if (!ok || !parseUnlockResponse(response, &wrapped, &expiresAt) ||
         !lcpdevice::unwrapContentKey(wrapped.epk, wrapped.iv, wrapped.ct, wrapped.tag, contentKey)) {
+      clearSecret(contentKey, sizeof(contentKey));
       LOG_ERR("OPDS", "LCP unlock failed (status %d)", status);
       break;
     }
-    if (!bookkey::write(pendingLcpPath, contentKey, sizeof(contentKey), expiresAt)) break;
-    return LcpUnlock::Ok;
+    const bool installed = fulfillLcpBook(contentKey, sizeof(contentKey), expiresAt);
+    clearSecret(contentKey, sizeof(contentKey));
+    return installed ? LcpUnlock::Ok : LcpUnlock::Failed;
   }
   fail(StrId::STR_DOWNLOAD_FAILED);
   return LcpUnlock::Failed;
@@ -702,9 +741,11 @@ OpdsBookBrowserActivity::LcpUnlock OpdsBookBrowserActivity::requestLcpUnlock(con
 // prompt entirely; only a stale one (403) falls through to the keyboard.
 void OpdsBookBrowserActivity::startLcpUnlock() {
   if (!pendingLcpLicense.provider.empty()) {
-    const std::string saved = LCP_PASSPHRASES.get(pendingLcpLicense.provider);
+    std::string saved = LCP_PASSPHRASES.get(pendingLcpLicense.provider);
     if (!saved.empty()) {
-      switch (requestLcpUnlock(saved)) {
+      const LcpUnlock unlock = requestLcpUnlock(saved.c_str());
+      clearSecret(saved.data(), saved.size());
+      switch (unlock) {
         case LcpUnlock::Ok:
           downloadFinished(false);
           return;
@@ -733,12 +774,11 @@ void OpdsBookBrowserActivity::promptLcpPassphrase(const bool retry) {
   }
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     if (result.isCancelled) {
-      // Keep the book: without its key the reader shows the DRM message, and
-      // re-downloading the title re-offers the passphrase prompt.
+      // No book has been published yet; the download can be retried.
       downloadFinished(false);
       return;
     }
-    const std::string pass = std::get<KeyboardResult>(result.data).text;
+    std::string pass = std::get<KeyboardResult>(result.data).text;
     // The device only hashes the passphrase; profile key derivation (and the
     // production profile's confidential transform, once certified) lives in
     // the LCP service. The hash travels over TLS to our own endpoint — the
@@ -746,15 +786,18 @@ void OpdsBookBrowserActivity::promptLcpPassphrase(const bool retry) {
     freeink::content::WolfsslCrypto crypto;
     uint8_t userKey[32];
     freeink::content::lcpUserKey(crypto, pass.data(), pass.size(), userKey);
+    clearSecret(pass.data(), pass.size());
     char userKeyHex[65];
     for (int i = 0; i < 32; i++) snprintf(userKeyHex + i * 2, 3, "%02x", userKey[i]);
+    clearSecret(userKey, sizeof(userKey));
 
-    switch (requestLcpUnlock(userKeyHex)) {
+    const LcpUnlock unlock = requestLcpUnlock(userKeyHex);
+    if (unlock == LcpUnlock::Ok && !pendingLcpLicense.provider.empty()) {
+      LCP_PASSPHRASES.put(pendingLcpLicense.provider, userKeyHex);
+    }
+    clearSecret(userKeyHex, sizeof(userKeyHex));
+    switch (unlock) {
       case LcpUnlock::Ok:
-        // Remember the working hash per provider so the next borrow from
-        // this library skips the prompt. Best-effort: on failure the reader
-        // just types it again next time.
-        if (!pendingLcpLicense.provider.empty()) LCP_PASSPHRASES.put(pendingLcpLicense.provider, userKeyHex);
         downloadFinished(false);
         return;
       case LcpUnlock::WrongPassphrase:

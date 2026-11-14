@@ -25,6 +25,7 @@
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookOwnerAccess.h"
 
 int HomeActivity::getMenuItemCount() const {
   int count = 4;  // File Browser, Library, File transfer, Settings
@@ -99,6 +100,10 @@ void HomeActivity::fillCoverGridFromLibrary() {
 
 void HomeActivity::resolveGridCoverPaths() {
   for (auto& book : recentBooks) {
+    if (!bookowneraccess::mayUseLegacyState(book.path)) {
+      book.coverBmpPath.clear();
+      continue;
+    }
     if (!book.coverBmpPath.empty()) continue;
     // Constructors only derive cache paths; no metadata parsing or image generation.
     // Keep these large objects off the task stack and release each before the next book.
@@ -121,6 +126,10 @@ void HomeActivity::resolveGridCoverPaths() {
 }
 
 void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
+  if (!bookowneraccess::mayUseLegacyState(book.path)) {
+    book.coverBmpPath.clear();
+    return;
+  }
   if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
     return;
   // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
@@ -167,6 +176,11 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 
   int progress = 0;
   for (RecentBook& book : recentBooks) {
+    if (!bookowneraccess::mayUseLegacyState(book.path)) {
+      book.coverBmpPath.clear();
+      ++progress;
+      continue;
+    }
     // The cover grid shares one slot size; generating at any other height
     // would rescale the dithered thumb at draw time and alias badly.
     const int thumbHeight = coverGridUi ? coverGridUi->thumbHeightFor() : coverHeight;
@@ -245,6 +259,9 @@ void HomeActivity::onEnter() {
     if (!coverGridUi) LOG_ERR("HOME", "OOM: cover grid UI; using standard home");
   }
   loadRecentBooks(coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount);
+  for (auto& book : recentBooks) {
+    if (!bookowneraccess::mayUseLegacyState(book.path)) book.coverBmpPath.clear();
+  }
   hasContinueReading = !recentBooks.empty();
   if (coverGridUi) {
     fillCoverGridFromLibrary();

@@ -3,6 +3,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include <initializer_list>
 #include <string>
 
 // Credential stores no web request (file manager, plugin endpoints) or plugin
@@ -11,6 +12,16 @@
 // WifiCredentialStore, OpdsServerStore and KOReaderCredentialStore. Prefix
 // match, so the stores' temp/backup siblings are covered too.
 namespace protectedpaths {
+
+inline bool isBookProtectionSidecar(const char* path) {
+  if (!path) return false;
+  const size_t pathLength = strlen(path);
+  for (const char* suffix : {".key", ".rights", ".key.tmp", ".rights.tmp"}) {
+    const size_t suffixLength = strlen(suffix);
+    if (pathLength >= suffixLength && !strcasecmp(path + pathLength - suffixLength, suffix)) return true;
+  }
+  return false;
+}
 
 inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/wifi.json", "/.crosspoint/opds.json",
                                                   "/.crosspoint/koreader.json", "/.crosspoint/.transfer"};

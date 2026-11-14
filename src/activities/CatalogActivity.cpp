@@ -173,7 +173,8 @@ void CatalogActivity::onDownloadProgress(const size_t downloaded, const size_t t
 HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& url, const std::string& dest,
                                                             const std::string& user, const std::string& password,
                                                             const std::vector<HttpDownloader::Header>& headers,
-                                                            const std::string* postBody, const char* postContentType) {
+                                                            const std::string* postBody, const char* postContentType,
+                                                            bool requireEpub, bool requireAbsent) {
   downloadProgress = downloadTotal = 0;
   lastRenderedPercent = -1;
   lastProgressUpdateMs = 0;
@@ -190,11 +191,12 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
   if (postBody) {
     return HttpDownloader::postToFile(
         url, *postBody, postContentType ? postContentType : "application/octet-stream", dest,
-        [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload);
+        [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
+        requireEpub, requireAbsent);
   }
   return HttpDownloader::downloadToFile(
       url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
-      user, password, headers);
+      user, password, headers, false, requireEpub);
 }
 
 void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result) {

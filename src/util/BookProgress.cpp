@@ -1,5 +1,7 @@
 #include "BookProgress.h"
 
+#include "BookOwnerAccess.h"
+
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -16,6 +18,7 @@ uint32_t readLe32(const uint8_t* p) {
 }  // namespace
 
 int loadBookProgress(const std::string& path) {
+  if (!bookowneraccess::mayUseLegacyState(path)) return -1;
   uint8_t data[10]{};
   if (FsHelpers::hasReflowableBookExtension(path)) {
     // Metadata objects exceed the stack budget; only the featured book is loaded, once per entry.

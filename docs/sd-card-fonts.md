@@ -23,6 +23,12 @@ the manual SD card copy method below.
 3. Browse available font families and tap to download
 4. Downloaded fonts appear immediately in **Settings > Reader > Font Family**
 
+Each downloaded font file is checked for its declared size, checksum, and
+format before it replaces an installed file. A cancelled or failed download
+keeps existing files. A family containing multiple files is updated one file
+at a time, so an interrupted update can leave a mix of old and new versions;
+retry the family download to complete it.
+
 ### Option 2: Upload via web browser
 
 1. Start **File Transfer** and connect through **Join Network** or **Create Hotspot**

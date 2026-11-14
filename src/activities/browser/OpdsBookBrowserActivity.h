@@ -107,15 +107,15 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   void buildBrowsingScreen(UiScreen& screen);
   static void onPageEvent(const freeink::ui::ActionEvent& event, void* user);
 
-  // LCP acquisition: fetch the license, fulfill through the LCP service,
-  // then prompt for the passphrase and store the device-wrapped book key.
+  // Unlock first; only then publish a new book and its device-wrapped key.
   void downloadLcpBook(const OpdsEntry& book);
   enum class LcpUnlock { Ok, WrongPassphrase, Failed };
   // Content key wrapped to this device's enrolled X25519 key (base64 fields).
   struct LcpWrappedKey {
     std::string epk, iv, ct, tag;
   };
-  LcpUnlock requestLcpUnlock(const std::string& userKeyHex);
+  LcpUnlock requestLcpUnlock(const char* userKeyHex);
+  bool fulfillLcpBook(const uint8_t* contentKey, size_t keySize, int64_t expiresAt);
   // Saved per-provider hash first; the keyboard only on a miss or a 403.
   void startLcpUnlock();
   void promptLcpPassphrase(bool retry);
@@ -128,6 +128,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   // Raw license JSON, kept verbatim for the /unlock request body.
   std::string pendingLcpLicenseText;
   std::string pendingLcpPath;
+  std::string pendingLcpTitle;
 
   void fetchFeed(const std::string& path);
   void releaseEntries();

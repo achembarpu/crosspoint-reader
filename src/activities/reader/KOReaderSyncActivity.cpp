@@ -26,6 +26,7 @@
 #include "components/UiAppHelpers.h"  // list icons for the compare rows
 #include "fontIds.h"
 #include "network/WifiPowerSaveGuard.h"
+#include "util/BookOwnerAccess.h"
 #include "util/PluginEvents.h"
 #include "util/PluginHttp.h"
 
@@ -67,6 +68,7 @@ KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputMan
       pluginEventsOnly(pluginEventsOnly) {}
 
 void KOReaderSyncActivity::ensureEpubLoaded() {
+  if (!bookowneraccess::mayUseLegacyState(epubPath)) return;
   if (!epub) {
     LOG_DBG("KOSync", "Loading epub for progress mapping (heap: %u)", (unsigned)ESP.getFreeHeap());
     epub = std::make_shared<Epub>(epubPath, "/.crosspoint");

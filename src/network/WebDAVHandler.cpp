@@ -585,11 +585,9 @@ bool referencedByReadingState(const std::string& path, HalFile& source) {
 }
 
 bool sourceWithoutState(const std::string& path) {
-  const auto dot = path.find_last_of('.');
-  if (dot != std::string::npos &&
-      (!strcasecmp(path.c_str() + dot, ".key") || !strcasecmp(path.c_str() + dot, ".rights")))
-    return false;
-  if (!isPathDefinitelyAbsent(path + ".key") || !isPathDefinitelyAbsent(path + ".rights")) return false;
+  if (protectedpaths::isBookProtectionSidecar(path.c_str())) return false;
+  for (const char* suffix : {".key", ".rights", ".key.tmp", ".rights.tmp"})
+    if (!isPathDefinitelyAbsent(path + suffix)) return false;
   if (isPathDefinitelyAbsent("/.crosspoint")) return true;
   HalFile root = Storage.open("/.crosspoint");
   if (!root || !root.isDirectory() || !root.close()) return false;
@@ -630,6 +628,11 @@ void WebDAVHandler::copyOrMove(WebServer& s, bool move) {
   }
   if (dstPath.isEmpty()) {
     s.send(400, "text/plain", "Missing Destination header");
+    return;
+  }
+  if (move && (protectedpaths::isBookProtectionSidecar(srcPath.c_str()) ||
+               protectedpaths::isBookProtectionSidecar(dstPath.c_str()))) {
+    s.send(403, "text/plain", "Protection sidecars must stay with their book");
     return;
   }
   HalStorage::ExclusiveStorage storage;

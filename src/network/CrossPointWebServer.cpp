@@ -35,12 +35,14 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
+#include "ProtectedBookMove.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
@@ -275,7 +277,8 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
   bool handle(WebServer& server, const HTTPMethod method, const String& uri) override {
     const Route* route = find(method, uri);
     if (!route) return false;
-    if (transferadmission::needsRecovery() || transferadmission::isBusy()) {
+    const bool continuingFetch = method == HTTP_POST && uri == "/api/fetch" && owner_.pluginFetch.isActive();
+    if (transferadmission::needsRecovery() || (transferadmission::isBusy() && !continuingFetch)) {
       server.send(503, "text/plain", "Transfer recovery required or upload in progress");
       return true;
     }
@@ -537,6 +540,12 @@ void CrossPointWebServer::abortWsUpload(const char* tag) {
 }
 
 void CrossPointWebServer::stop() {
+  pluginFetch.abort();
+  pluginFetchUrlHash.fill(0);
+  pluginFetchHeadersHash.fill(0);
+  pluginFetchResourceHash.fill(0);
+  pluginFetchValidator.clear();
+  pluginFsUpload.output.abort();
   if (upload.transaction || upload.admission) cancelUpload(upload);
   if (transferadmission::needsRecovery()) {
     ESP.restart();
@@ -602,6 +611,20 @@ void CrossPointWebServer::handleClient() {
   if (!server) {
     LOG_DBG("WEB", "WARNING: handleClient called with null server!");
     return;
+  }
+
+  if (pluginFetch.isActive() && millis() - pluginFetchLastActivity >= 120000UL) {
+    pluginFetch.abort();
+    pluginFetchDestination.clear();
+    pluginFetchUrlHash.fill(0);
+    pluginFetchHeadersHash.fill(0);
+    pluginFetchResourceHash.fill(0);
+    pluginFetchValidator.clear();
+    pluginFetchBytes = 0;
+    if (transferadmission::needsRecovery()) {
+      ESP.restart();
+      return;
+    }
   }
 
   // Print debug every 10 seconds to confirm handleClient is being called
@@ -1285,9 +1308,24 @@ void CrossPointWebServer::handleRename() const {
     return;
   }
 
-  clearBookCache(itemPath.c_str());
-  file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  if (!file.close() || !transferadmission::tryBegin(false)) {
+    server->send(503, "text/plain", "Storage unavailable or transfer in progress");
+    return;
+  }
+  const auto result = protectedbookmove::move(itemPath.c_str(), newPath.c_str());
+  if (result == protectedbookmove::Result::RecoveryRequired) {
+    transferadmission::setRecoveryRequired();
+    server->send(503, "text/plain", "Move recovery required");
+    return;
+  }
+  transferadmission::end();
+  if (result == protectedbookmove::Result::NotStarted) {
+    server->send(409, "text/plain", "Move blocked: reading state or destination cannot be checked safely");
+    return;
+  }
+  const bool success = result == protectedbookmove::Result::Moved;
+  if (success && (library::isLibraryBookFile(itemPath.c_str()) || library::isLibraryBookFile(newPath.c_str())))
+    library::markLibraryIndexDirty();
 
   if (success) {
     LOG_DBG("WEB", "Renamed file: %s -> %s", itemPath.c_str(), newPath.c_str());
@@ -1383,9 +1421,24 @@ void CrossPointWebServer::handleMove() const {
     return;
   }
 
-  clearBookCache(itemPath.c_str());
-  file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  if (!file.close() || !transferadmission::tryBegin(false)) {
+    server->send(503, "text/plain", "Storage unavailable or transfer in progress");
+    return;
+  }
+  const auto result = protectedbookmove::move(itemPath.c_str(), newPath.c_str());
+  if (result == protectedbookmove::Result::RecoveryRequired) {
+    transferadmission::setRecoveryRequired();
+    server->send(503, "text/plain", "Move recovery required");
+    return;
+  }
+  transferadmission::end();
+  if (result == protectedbookmove::Result::NotStarted) {
+    server->send(409, "text/plain", "Move blocked: reading state or destination cannot be checked safely");
+    return;
+  }
+  const bool success = result == protectedbookmove::Result::Moved;
+  if (success && (library::isLibraryBookFile(itemPath.c_str()) || library::isLibraryBookFile(newPath.c_str())))
+    library::markLibraryIndexDirty();
 
   if (success) {
     LOG_DBG("WEB", "Moved file: %s -> %s", itemPath.c_str(), newPath.c_str());
@@ -2434,6 +2487,12 @@ void CrossPointWebServer::handleFetch() {
     server->send(400, "application/json", "{\"error\":\"bad url/dest\"}");
     return;
   }
+  std::array<uint8_t, 32> urlHash{};
+  if (url.size() > std::numeric_limits<word32>::max() ||
+      wc_Sha256Hash(reinterpret_cast<const byte*>(url.data()), static_cast<word32>(url.size()), urlHash.data()) != 0) {
+    server->send(500, "application/json", "{\"error\":\"cannot check fetch source\"}");
+    return;
+  }
   const JsonVariantConst methodField = req["method"];
   if (!methodField.isNull() && !methodField.is<const char*>()) {
     server->send(400, "application/json", "{\"error\":\"method must be a string\"}");
@@ -2473,15 +2532,39 @@ void CrossPointWebServer::handleFetch() {
 
   pluginhttp::Headers requestHeaders;
   pluginhttp::readHeaders(req["headers"], requestHeaders);
+  // Bind continuation to the same request headers without retaining tokens.
+  std::array<uint8_t, 32> headersHash{};
+  for (const auto& header : requestHeaders) {
+    std::array<uint8_t, 96> parts{};
+    std::copy(headersHash.begin(), headersHash.end(), parts.begin());
+    if (header.first.size() > std::numeric_limits<word32>::max() ||
+        header.second.size() > std::numeric_limits<word32>::max() ||
+        wc_Sha256Hash(reinterpret_cast<const byte*>(header.first.data()), static_cast<word32>(header.first.size()),
+                      parts.data() + 32) != 0 ||
+        wc_Sha256Hash(reinterpret_cast<const byte*>(header.second.data()), static_cast<word32>(header.second.size()),
+                      parts.data() + 64) != 0 ||
+        wc_Sha256Hash(parts.data(), parts.size(), headersHash.data()) != 0) {
+      server->send(500, "application/json", "{\"error\":\"cannot check fetch headers\"}");
+      return;
+    }
+  }
   req.clear();
   req.shrinkToFit();
   releaseRequestArguments(server.get());
 
-  // Stage in <dest>.part so an interrupted or abandoned download never sits
-  // under the real name, and an existing dest survives until the new copy is complete.
-  const std::string part = dest + ".part";
-  HalFile file;
   if (requestedOffset == 0) {
+    // Restarting abandons only our private stage, never a user's .part file.
+    pluginFetch.abort();
+    pluginFetchDestination.clear();
+    pluginFetchUrlHash.fill(0);
+    pluginFetchHeadersHash.fill(0);
+    pluginFetchResourceHash.fill(0);
+    pluginFetchValidator.clear();
+    pluginFetchBytes = 0;
+    if (transferadmission::needsRecovery()) {
+      server->send(503, "application/json", "{\"error\":\"recovery required\"}");
+      return;
+    }
     // Mirror handlePluginFs(): create missing parents so a plugin's first fetch
     // into a fresh subfolder (e.g. /.crosspoint/plugins/<name>/) doesn't fail
     // before anything has a chance to create it.
@@ -2489,22 +2572,25 @@ void CrossPointWebServer::handleFetch() {
     if (lastSlash != std::string::npos && lastSlash > 0) {
       Storage.ensureDirectoryExists(dest.substr(0, lastSlash).c_str());
     }
-    Storage.remove(part.c_str());
-    if (!Storage.openFileForWrite("PLG", part, file)) {
+    if (!pluginFetch.begin(dest)) {
       server->send(500, "application/json", "{\"error\":\"cannot create file\"}");
       return;
     }
+    pluginFetchDestination = dest;
+    pluginFetchUrlHash = urlHash;
+    pluginFetchHeadersHash = headersHash;
+    pluginFetchLastActivity = millis();
   } else {
-    file = Storage.open(part.c_str(), O_RDWR | O_AT_END);
-    const size_t existingSize = file ? file.size() : 0;
-    if (!file || existingSize != requestedOffset) {
-      if (file) file.close();
+    if (!pluginFetch.isActive() || pluginFetchDestination != dest || pluginFetchUrlHash != urlHash ||
+        pluginFetchHeadersHash != headersHash || pluginFetchBytes != requestedOffset ||
+        pluginFetch.file().fileSize64() != requestedOffset) {
       char msg[96];
-      snprintf(msg, sizeof(msg), "{\"error\":\"offset mismatch\",\"bytes\":%u}", (unsigned)existingSize);
+      snprintf(msg, sizeof(msg), "{\"error\":\"offset mismatch\",\"bytes\":%u}", (unsigned)pluginFetchBytes);
       server->send(409, "application/json", msg);
       return;
     }
   }
+  HalFile& file = pluginFetch.file();
 
   // Resume and Range-restart handling live in fetchResumable (ResumableFetch.h).
   suspendTransferServices();
@@ -2524,7 +2610,7 @@ void CrossPointWebServer::handleFetch() {
   // minutes even while the device is actively downloading upstream. Start a
   // chunked JSON response only once the operation becomes long-running, then
   // send JSON whitespace to keep that browser-facing connection active.
-  const auto keepBrowserAlive = [this, &browserResponseStarted, &lastBrowserHeartbeat]() {
+  auto keepBrowserAlive = [this, &browserResponseStarted, &lastBrowserHeartbeat]() {
     const unsigned long now = millis();
     if (now - lastBrowserHeartbeat < 5000) return;
     lastBrowserHeartbeat = now;
@@ -2549,10 +2635,24 @@ void CrossPointWebServer::handleFetch() {
 
   freeink::FetchOptions options;
   options.startOffset = requestedOffset;
+  options.validator = pluginFetchValidator;
   freeink::FetchSink sink;
+  bool segmentAllowed = false;
+  sink.response = [&](std::string_view responseUrl, std::string_view validator) {
+    std::array<uint8_t, 32> resourceHash{};
+    if (responseUrl.size() > std::numeric_limits<word32>::max() ||
+        wc_Sha256Hash(reinterpret_cast<const byte*>(responseUrl.data()), static_cast<word32>(responseUrl.size()),
+                      resourceHash.data()) != 0)
+      return false;
+    if (requestedOffset && resourceHash != pluginFetchResourceHash) return false;
+    if (!requestedOffset) pluginFetchResourceHash = resourceHash;
+    segmentAllowed = !validator.empty();
+    return true;
+  };
   sink.write = [&](const uint8_t* data, size_t len) {
     resetTaskWatchdogIfSubscribed();
-    const size_t writeLen = segmentLimit > 0 ? std::min(len, requestedOffset + segmentLimit - written) : len;
+    const size_t writeLen =
+        segmentAllowed && segmentLimit > 0 ? std::min(len, requestedOffset + segmentLimit - written) : len;
     if (file.write(data, writeLen) != writeLen) {
       sdFull = true;
       return false;
@@ -2567,7 +2667,7 @@ void CrossPointWebServer::handleFetch() {
     keepBrowserAlive();
     // A bounded segment stops here; the next browser request resumes from
     // `written` with Range.
-    if (segmentLimit > 0 && written - requestedOffset >= segmentLimit) {
+    if (segmentAllowed && segmentLimit > 0 && written - requestedOffset >= segmentLimit) {
       segmentBoundary = true;
       return false;
     }
@@ -2580,9 +2680,8 @@ void CrossPointWebServer::handleFetch() {
       rangeUnsupported = true;
       return false;
     }
-    file.close();
     written = 0;
-    return Storage.openFileForWrite("PLG", part, file);
+    return pluginFetch.rewind();
   };
   // A failed single request's first bytes, so the plugin can tell why. The
   // resumable GET's transport discards error bodies.
@@ -2650,21 +2749,22 @@ void CrossPointWebServer::handleFetch() {
       result.status = -1;
     }
   }
-  if (file.isOpen()) {
-    file.flush();
-    file.close();
-  }
   const int status = result.status;
   const size_t totalExpected = result.total;
   bool complete = result.complete || (segmentBoundary && totalExpected > 0 && written >= totalExpected);
 
   const bool ok2xx = status >= 200 && status < 300;
-  // A bounded segment ended mid-body: the browser requests the next one, so
-  // the .part stays and nothing is installed yet.
+  // A bounded segment ended mid-body: keep our private stage for the next request.
   const bool midSegment = segmentBoundary && !complete && ok2xx;
 
   if (!complete && ok2xx && !midSegment) {
-    Storage.remove(part.c_str());
+    pluginFetch.abort();
+    pluginFetchDestination.clear();
+    pluginFetchUrlHash.fill(0);
+    pluginFetchHeadersHash.fill(0);
+    pluginFetchResourceHash.fill(0);
+    pluginFetchValidator.clear();
+    pluginFetchBytes = 0;
     char msg[96];
     const char* error = sdFull ? "sd write failed" : rangeUnsupported ? "range unsupported" : "download truncated";
     // complete:false matters once the heartbeat has committed HTTP 200 chunked:
@@ -2679,17 +2779,37 @@ void CrossPointWebServer::handleFetch() {
 
   JsonDocument resp;
   if (!ok2xx) {
-    Storage.remove(part.c_str());
+    pluginFetch.abort();
+    pluginFetchDestination.clear();
+    pluginFetchUrlHash.fill(0);
+    pluginFetchHeadersHash.fill(0);
+    pluginFetchResourceHash.fill(0);
+    pluginFetchValidator.clear();
+    pluginFetchBytes = 0;
     resp["error"] = status < 0 ? "transport failure" : "http status";
     // The cap may have cut a UTF-8 character: drop its partial tail.
     errorBody.resize(utf8SafeTruncateBuffer(errorBody.data(), static_cast<int>(errorBody.size())));
     if (!errorBody.empty()) resp["body"] = errorBody;
-  } else if (complete && !Storage.replaceFile(part.c_str(), dest.c_str())) {
-    Storage.remove(part.c_str());
-    complete = false;
-    resp["error"] = "sd write failed";
-  } else if (complete && library::isLibraryBookFile(dest)) {
-    library::markLibraryIndexDirty();
+  } else if (complete) {
+    const bool correctLength = file.fileSize64() == written;
+    const auto heartbeat = [](void* context) { (*static_cast<decltype(keepBrowserAlive)*>(context))(); };
+    if (!correctLength || !pluginFetch.finish(heartbeat, &keepBrowserAlive)) {
+      pluginFetch.abort();
+      complete = false;
+      resp["error"] = "sd write failed";
+    } else if (library::isLibraryBookFile(dest)) {
+      library::markLibraryIndexDirty();
+    }
+    pluginFetchDestination.clear();
+    pluginFetchUrlHash.fill(0);
+    pluginFetchHeadersHash.fill(0);
+    pluginFetchResourceHash.fill(0);
+    pluginFetchValidator.clear();
+    pluginFetchBytes = 0;
+  } else if (midSegment) {
+    pluginFetchValidator = result.validator;
+    pluginFetchBytes = written;
+    pluginFetchLastActivity = millis();
   }
   resp["status"] = status;
   resp["bytes"] = written;
@@ -2715,17 +2835,15 @@ void CrossPointWebServer::handlePluginFsUpload() {
   auto& st = pluginFsUpload;
   const HTTPUpload& part = server->upload();
   const auto fail = [&st](const int status, const char* error) {
-    if (st.file.isOpen()) st.file.close();  // explicit: remove follows on the same path
-    if (!st.tmp.empty()) Storage.remove(st.tmp.c_str());
+    st.output.abort();
     st.errorStatus = status;
     st.error = error;
   };
 
   switch (part.status) {
     case UPLOAD_FILE_START: {
-      if (st.file.isOpen()) st.file.close();
+      st.output.abort();
       st.path = server->arg("path").c_str();
-      st.tmp.clear();
       st.bytes = 0;
       st.started = true;
       st.errorStatus = 0;
@@ -2746,9 +2864,7 @@ void CrossPointWebServer::handlePluginFsUpload() {
       if (lastSlash != std::string::npos && lastSlash > 0) {
         Storage.ensureDirectoryExists(st.path.substr(0, lastSlash).c_str());
       }
-      st.tmp = st.path + ".tmp";
-      Storage.remove(st.tmp.c_str());
-      if (!Storage.openFileForWrite("PLG", st.tmp, st.file)) fail(500, "cannot write");
+      if (!st.output.begin(st.path)) fail(500, "cannot write");
       return;
     }
     case UPLOAD_FILE_WRITE:
@@ -2758,7 +2874,7 @@ void CrossPointWebServer::handlePluginFsUpload() {
         return;
       }
       resetTaskWatchdogIfSubscribed();
-      if (st.file.write(part.buf, part.currentSize) != part.currentSize) {
+      if (st.output.file().write(part.buf, part.currentSize) != part.currentSize) {
         fail(500, "sd write failed");
         return;
       }
@@ -2766,11 +2882,10 @@ void CrossPointWebServer::handlePluginFsUpload() {
       return;
     case UPLOAD_FILE_END:
       if (st.errorStatus) return;
-      st.file.close();
       // An empty body must not replace existing credentials with nothing.
       if (st.bytes == 0) {
         fail(400, "empty body");
-      } else if (!Storage.replaceFile(st.tmp.c_str(), st.path.c_str())) {
+      } else if (part.totalSize != st.bytes || st.output.file().fileSize64() != st.bytes || !st.output.finish()) {
         fail(500, "sd write failed");
       } else if (library::isLibraryBookFile(st.path)) {
         library::markLibraryIndexDirty();

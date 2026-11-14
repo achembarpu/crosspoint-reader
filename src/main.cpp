@@ -46,6 +46,7 @@
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/ProtectedBookMove.h"
 #include "network/ProtectedFileReplacement.h"
 #include "network/TransferAdmission.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -650,8 +651,9 @@ void setup() {
 
   // Do not open a reader, serve files, or expose USB until any interrupted
   // replacement has been recovered or the user enters the recovery screen.
-  if (ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent) ==
-      ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
+  if (protectedbookmove::hasPending() ||
+      ProtectedFileReplacement::recover(invalidateBookDerivedCache, isPathDefinitelyAbsent) ==
+          ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
     transferRecoveryMode = true;
     setupDisplayAndFonts(isSilentReboot);
     activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager));

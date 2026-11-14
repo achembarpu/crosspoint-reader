@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FreeInkUIIcon.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -32,8 +33,10 @@
 #include "activities/util/DetailsActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/UITheme.h"
+#include "network/BundleStaging.h"
 #include "network/HttpDownloader.h"
 #include "network/ProtectedPaths.h"
+#include "network/SafeDownloadFile.h"
 #include "util/BookCacheUtils.h"
 #include "util/FirmwareIdentity.h"
 #include "util/PluginEvents.h"
@@ -1313,16 +1316,17 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBundle(const Item& 
   std::string base = item.base;
   if (!base.empty() && base.back() != '/') base += '/';
   const size_t total = item.files.size();
-  // Every file downloads to <dest>.new first and replaces <dest> only once the
+  // Every file downloads to private staging first and replaces its destination only once the
   // whole bundle has arrived, so a failed or cancelled update leaves the
   // installed plugin/theme as it was (a half-installed folder would show up
   // broken in the next discovery scan).
-  std::vector<std::string> staged;  // final destinations with a complete .new
+  BundleStaging staging;
+  if (!staging.begin()) return HttpDownloader::FILE_ERROR;
+  std::vector<std::string> staged;  // final destinations with a complete staged file
   staged.reserve(total);
   bool complete = false;
   ScopedCleanup rollback{[&] {
     if (complete) return;
-    for (const auto& path : staged) Storage.remove((path + ".new").c_str());
     Storage.rmdir(dir.c_str());  // only succeeds when the folder is empty (a fresh install)
   }};
   for (size_t i = 0; i < total; i++) {
@@ -1341,16 +1345,15 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBundle(const Item& 
       const std::string parent = dest.substr(0, slash);
       if (!Storage.exists(parent.c_str())) Storage.mkdir(parent.c_str());
     }
-    const auto result = downloadFile(pluginhttp::escapeUrl(base + rel), dest + ".new");
+    const auto result = downloadFile(pluginhttp::escapeUrl(base + rel), staging.next());
     if (result != HttpDownloader::OK) return result;
     staged.push_back(dest);
   }
   // ponytail: a failed swap mid-loop leaves a mixed old/new bundle; a
   // directory-level swap would close that, at the cost of copying the tree.
   for (size_t i = 0; i < staged.size(); i++) {
-    if (!Storage.replaceFile((staged[i] + ".new").c_str(), staged[i].c_str())) {
+    if (!SafeDownloadFile::publishFile(staging.path(i), staged[i])) {
       LOG_ERR("PCAT", "bundle swap failed: %s", staged[i].c_str());
-      for (size_t j = i; j < staged.size(); j++) Storage.remove((staged[j] + ".new").c_str());
       complete = true;  // already-swapped files stay; the rollback must not touch them
       return HttpDownloader::FILE_ERROR;
     }
@@ -1423,7 +1426,8 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
         sendDownloadHeaders ? substitutedHeaders(manifest.downloadReq.headers, &item)
                             : std::vector<HttpDownloader::Header>{};
     return downloadFile(pluginhttp::escapeUrl(fileUrl), dest, substituted(manifest.dlUser, &item),
-                        substituted(manifest.dlPass, &item), fileHeaders);
+                        substituted(manifest.dlPass, &item), fileHeaders, nullptr, nullptr,
+                        FsHelpers::hasEpubExtension(std::string_view(dest)));
   };
   session.reset();  // free browse TLS before the large file GET
   auto result = fetchFile();
@@ -1434,7 +1438,6 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
     result = fetchFile();
   }
   if (result != HttpDownloader::OK) return result;
-  clearBookCache(dest);
   if (library::isLibraryBookFile(dest)) library::markLibraryIndexDirty();
 
   // Optional per-book sidecar (e.g. a service book id keyed by the file's

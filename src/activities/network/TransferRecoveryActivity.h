@@ -8,6 +8,7 @@ class TransferRecoveryActivity final : public Activity {
   enum class Action { None, Retry, Usb, Details, NextDetails, ConfirmReset, Reset, Menu };
   Action action = Action::None;
   bool resetFailed = false;
+  bool recoveringMove = false;
   bool resetting = false;
   OptionPopup popup;
   std::string destination;

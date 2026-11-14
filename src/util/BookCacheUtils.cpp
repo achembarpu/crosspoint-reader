@@ -9,6 +9,7 @@
 #include <strings.h>
 
 #include "BookCacheDerived.h"
+#include "BookOwnerAccess.h"
 #include "ClippingStore.h"
 
 bool isBookCacheDirectoryName(const char* name) {
@@ -25,7 +26,8 @@ bool isBookCacheDirectoryName(const char* name) {
          strncmp(name, XTC_PREFIX, std::size(XTC_PREFIX) - 1) == 0;
 }
 
-void clearBookCache(const std::string& path) {
+namespace {
+void clearBookCacheUnchecked(const std::string& path) {
   if (FsHelpers::hasReflowableBookExtension(path)) {
     Epub(path, "/.crosspoint").clearCache();
   } else if (FsHelpers::hasXtcExtension(path)) {
@@ -34,6 +36,12 @@ void clearBookCache(const std::string& path) {
     return;
   }
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
+}
+}  // namespace
+
+void clearBookCache(const std::string& path) {
+  [[maybe_unused]] HalStorage::ExclusiveStorage lock;
+  if (bookowneraccess::mayUseLegacyState(path)) clearBookCacheUnchecked(path);
 }
 
 namespace {
@@ -91,6 +99,9 @@ bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
 }  // namespace
 
 bool invalidateBookDerivedCache(const std::string& path) {
+  if (!FsHelpers::hasReflowableBookExtension(path) && !FsHelpers::hasXtcExtension(path)) return true;
+  [[maybe_unused]] HalStorage::ExclusiveStorage lock;
+  if (!bookowneraccess::mayUseLegacyState(path)) return false;
   std::string root;
   if (FsHelpers::hasReflowableBookExtension(path)) {
     auto book = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
@@ -118,7 +129,9 @@ bool invalidateAllBookDerivedCaches() {
 }
 
 bool removeBookFile(const std::string& path) {
+  [[maybe_unused]] HalStorage::ExclusiveStorage lock;
+  if (!bookowneraccess::mayUseLegacyState(path)) return false;
   if (!Storage.remove(path.c_str())) return false;
-  clearBookCache(path);
+  clearBookCacheUnchecked(path);
   return ClippingStore::deleteForFilePath(path, "epub");
 }

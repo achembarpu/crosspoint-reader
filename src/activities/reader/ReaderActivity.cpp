@@ -18,6 +18,7 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "XtcReaderActivity.h"
+#include "util/BookOwnerAccess.h"
 #include "util/PluginEvents.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -63,6 +64,12 @@ void ReaderActivity::onEnter() {
 
   if (!Storage.exists(bookPath.c_str())) {
     LOG_ERR("READER", "File does not exist: %s", bookPath.c_str());
+    finish();
+    return;
+  }
+
+  if (!bookowneraccess::mayUseLegacyState(bookPath)) {
+    LOG_ERR("READER", "Book state ownership is unavailable: %s", bookPath.c_str());
     finish();
     return;
   }

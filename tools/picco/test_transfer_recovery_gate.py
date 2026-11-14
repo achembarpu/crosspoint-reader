@@ -103,6 +103,36 @@ def main() -> None:
         raise RuntimeError("recovery details did not show the full paths")
     if detail_record.read_bytes() != pending_record(destination):
         raise RuntimeError("viewing recovery details changed the record")
+
+    # A failed move may have damaged global JSON, and backup copies can also be
+    # incomplete. Guide the user before reset and retain every copy unchanged.
+    move_output = root / "move"
+    move_sd = move_output / "sd"
+    move_record = move_sd / ".simulator-nvs" / "xpmove" / "record"
+    move_record.parent.mkdir(parents=True)
+    move_record.write_bytes(b"interrupted move")
+    move_backups = move_sd / ".crosspoint" / ".transfer" / "move"
+    move_backups.mkdir(parents=True)
+    for name in ("STATE.BAK", "RECENT.BAK"):
+        (move_backups / name).write_bytes(name.encode())
+    for name in ("state.json", "recent.json"):
+        (move_sd / ".crosspoint" / name).write_bytes(b"incomplete " + name.encode())
+    move_menu = ["0:WAIT:SCREEN:.*verify book.*copies.*state.json.*recent.json", "200:DOWN", "450:CONFIRM",
+                 "0:WAIT:SCREEN:.*Verify the book.*Reset restores.*no.*copies"]
+    run_scenario(root, "move", move_menu + ["200:CONFIRM", "600:QUIT"],
+                 [r"SCREEN:.*verify book.*copies.*state.json.*recent.json", r"SCREEN:.*Verify the book.*Reset restores.*no.*copies"], [])
+    if move_record.read_bytes() != b"interrupted move":
+        raise RuntimeError("cancelling move recovery changed the journal")
+    run_scenario(root, "move", move_menu + ["200:DOWN", "450:CONFIRM", "2000:QUIT"],
+                 [r"SCREEN:.*Verify the book.*Reset restores.*no.*copies"], [])
+    if move_record.exists():
+        raise RuntimeError("confirmed move recovery reset did not clear its journal")
+    for name in ("STATE.BAK", "RECENT.BAK"):
+        if (move_backups / name).read_bytes() != name.encode():
+            raise RuntimeError(f"move recovery reset changed {name}")
+    for name in ("state.json", "recent.json"):
+        if (move_sd / ".crosspoint" / name).read_bytes() != b"incomplete " + name.encode():
+            raise RuntimeError(f"move recovery reset changed {name}")
     print(f"PASS transfer recovery gate, details and reset: {output}")
 
 

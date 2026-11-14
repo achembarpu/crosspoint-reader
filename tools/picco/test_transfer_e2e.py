@@ -74,6 +74,9 @@ def simulator_env(sd, port, script):
         CROSSPOINT_SIM_WAIT_TIMEOUT_MS="20000",
         CROSSPOINT_SIM_INPUT_SCRIPT=script,
     )
+    routes = sd.parent / "routes.json"
+    if routes.exists():
+        env["CROSSPOINT_SIM_HTTP_ROUTES"] = str(routes)
     return env
 
 
@@ -144,6 +147,31 @@ def run(binary, repo, root):
     saved_links = b"\1\1\0\0\0"
     links.write_bytes(saved_links)
 
+    settings_file = sd / ".crosspoint/settings.json"
+    settings = json.loads(settings_file.read_text()) if settings_file.exists() else {}
+    settings["pluginsEnabled"] = 1
+    settings_file.write_text(json.dumps(settings))
+    incoming = multipart.read_bytes()
+    (root / "range-rest.bin").write_bytes(incoming[32:])
+    routes = {"unmatched": "fail", "routes": [
+        {"method": "GET", "url": "https://example.invalid/book",
+         "request_headers": {"Range": "bytes=32-", "If-Range": '"v1"'},
+         "status": 206, "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
+                                      "Content-Length": str(len(incoming)-32), "ETag": '"v1"'},
+         "body_file": "range-rest.bin"},
+        {"method": "GET", "url": "https://example.invalid/book", "headers": {"ETag": '"v1"'},
+         "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/no-validator", "body_file": str(dav)},
+        {"method": "GET", "url": "https://example.invalid/redirect", "status": 302,
+         "headers": {"Location": "/target-a"}},
+        {"method": "GET", "url": "https://example.invalid/target-a", "headers": {"ETag": '"v1"'},
+         "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/target-b", "status": 206,
+         "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
+                     "Content-Length": str(len(incoming)-32), "ETag": '"v1"'}, "body_file": "range-rest.bin"},
+    ]}
+    (root / "routes.json").write_text(json.dumps(routes))
+
     def check_state(expected):
         check(book.read_bytes() == expected, "uploaded book bytes differ")
         check(progress.read_bytes() == saved, "upload changed saved progress")
@@ -166,7 +194,7 @@ def run(binary, repo, root):
     state_file.write_text(json.dumps(state))
 
     transfer_script = (
-        "0:WAIT:Entering activity: Home;200:TAP:180,490;"
+        "0:WAIT:Entering activity: Home;200:TAP:180,562;"
         "0:WAIT:SCREEN:.*Create Hotspot;200:TAP:180,290;120000:QUIT"
     )
     log_path = root / "transfer.log"
@@ -201,6 +229,86 @@ def run(binary, repo, root):
             status, body = request("/books/sample.epub", "PUT", data, {"Content-Type": "application/epub+zip"})
             check(status == 204, f"WebDAV replacement returned {status}: {body[:200]!r}")
             check_state(data)
+
+            # Segmented plugin fetch leaves both the old book and an unrelated
+            # public .part file intact until its private stage is complete.
+            sentinel_part = sd / "books/sample.epub.part"
+            sentinel_part.write_bytes(b"user part file")
+            fetch = {"url": "https://example.invalid/book", "dest": "/books/sample.epub", "maxBytes": 32,
+                     "headers": {"Authorization": "Bearer first"}}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            first = json.loads(reply)
+            check(status == 200 and not first["complete"] and first["bytes"] == 32,
+                  f"first fetch segment failed: {status} {reply!r}")
+            check_state(data)
+            status, reply = request("/books/sample.epub", "DELETE")
+            check(status == 503, f"DELETE during segmented fetch returned {status}: {reply!r}")
+            fetch["offset"] = 31
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"wrong segment offset returned {status}: {reply!r}")
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            fetch["url"] = "https://example.invalid/different-book"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"changed fetch source returned {status}: {reply!r}")
+            check_state(data)
+            fetch["url"] = "https://example.invalid/book"
+            fetch["headers"]["Authorization"] = "Bearer second"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 409, f"changed fetch credentials returned {status}: {reply!r}")
+            check_state(data)
+            fetch["headers"]["Authorization"] = "Bearer first"
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and json.loads(reply)["complete"], f"fetch completion failed: {status} {reply!r}")
+            check_state(incoming)
+            check(sentinel_part.read_bytes() == b"user part file", "fetch changed the user's .part file")
+            sentinel_part.unlink()
+
+            fetch["offset"], fetch["maxBytes"] = 0, 32
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and not json.loads(reply)["complete"], f"second fetch did not segment: {reply!r}")
+            routes["routes"][0]["headers"]["ETag"] = '"v2"'
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
+            check_state(incoming)
+            fetch = {"url": "https://example.invalid/no-validator", "dest": "/books/sample.epub", "maxBytes": 32}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and json.loads(reply)["complete"], f"unvalidated full fetch failed: {status} {reply!r}")
+            check_state(data)
+
+            fetch = {"url": "https://example.invalid/redirect", "dest": "/books/sample.epub", "maxBytes": 32}
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 200 and not json.loads(reply)["complete"], f"redirected fetch failed: {status} {reply!r}")
+            routes["routes"][3]["headers"]["Location"] = "/target-b"
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch["offset"], fetch["maxBytes"] = 32, 0
+            status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                    {"Content-Type": "application/json"})
+            check(status == 502 and not json.loads(reply)["complete"], f"changed redirect accepted: {status} {reply!r}")
+            check_state(data)
+
+            sentinel_tmp = sd / "books/sample.epub.tmp"
+            sentinel_tmp.write_bytes(b"user temporary file")
+            boundary = "PluginTransferTest"
+            prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+                      'filename="sample.epub"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
+            body = prefix + data + f"\r\n--{boundary}--\r\n".encode()
+            status, reply = request("/api/plugin-fs?plugin=test&path=/books/sample.epub", "POST", body,
+                                    {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+            check(status == 200 and json.loads(reply)["ok"], f"plugin write failed: {status} {reply!r}")
+            check_state(data)
+            check(sentinel_tmp.read_bytes() == b"user temporary file", "plugin write changed user's .tmp file")
+            sentinel_tmp.unlink()
 
             data = multipart.read_bytes()
             boundary = "CrossPointTransferTest"

@@ -24,17 +24,17 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "util/TaskWatchdog.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 HttpDownloader::DownloadError downloadFontManifest(const char* path) {
-  const uint32_t started = millis();
   auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
   // The first DNS, TCP or TLS attempt can fail just after joining Wi-Fi.
   // Retry only a failure with no HTTP response, not server or storage errors.
   if (result == HttpDownloader::HTTP_ERROR && HttpDownloader::lastStatus() == 0 &&
-      static_cast<uint32_t>(millis() - started) <= 2000 && WiFi.status() == WL_CONNECTED) {
+      HttpDownloader::lastTransportMillis() <= 2000 && WiFi.status() == WL_CONNECTED) {
     delay(500);
     if (WiFi.status() == WL_CONNECTED && ESP.getFreeHeap() >= HttpDownloader::MIN_TLS_FREE_HEAP &&
         ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC) {
@@ -601,11 +601,17 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
   constexpr size_t BUF_SIZE = 128;
   uint8_t buf[BUF_SIZE];
   uint32_t crc = 0;
-  while (f.available()) {
-    const int n = f.read(buf, BUF_SIZE);
-    if (n <= 0) break;
+  uint64_t remaining = f.fileSize64();
+  TaskWatchdogYield watchdog;
+  while (remaining) {
+    watchdog.tick();
+    const size_t count = static_cast<size_t>(std::min<uint64_t>(remaining, BUF_SIZE));
+    const int n = f.read(buf, count);
+    if (n <= 0 || static_cast<size_t>(n) > count) return false;
     crc = esp_rom_crc32_le(crc, buf, static_cast<uint32_t>(n));
+    remaining -= static_cast<size_t>(n);
   }
+  if (!f.close()) return false;
   outCrc = crc;
   return true;
 }
@@ -664,6 +670,11 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
 
     downloadUrl_.assign(baseUrl_).append(str(file.name));
 
+    struct FontValidation {
+      FontDownloadActivity* activity;
+      const ManifestFile* file;
+    } validation{this, &file};
+
     auto result = HttpDownloader::downloadToFile(
         downloadUrl_, destPath,
         [this](size_t downloaded, size_t total) {
@@ -686,12 +697,21 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
         // HTTP: the CRC check below (manifest fetched over TLS) covers
         // integrity, and skipping the second TLS session keeps the C3 heap out
         // of MEMORY_E territory.
-        &cancelRequested_, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true);
+        &cancelRequested_, "", "", /*headers=*/{}, /*downgradeRedirectsToHttp=*/true, /*requireEpub=*/false,
+        [](const char* path, void* context) {
+          auto& v = *static_cast<FontValidation*>(context);
+          HalFile check;
+          if (!Storage.openFileForRead("FONT", path, check)) return false;
+          const bool validSize = check.fileSize64() == v.file->size;
+          if (!check.close() || !validSize) return false;
+          uint32_t crc = 0;
+          return v.activity->computeFileCrc32(path, crc) && crc == v.file->crc32 &&
+                 v.activity->fontInstaller_.validateCpfontFile(path);
+        },
+        &validation);
 
     if (result == HttpDownloader::ABORTED) {
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+      fontInstaller_.refreshRegistry();
       if (goHomeRequested_) {
         onGoHome();
         return;
@@ -706,48 +726,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
 
     if (result != HttpDownloader::OK) {
       LOG_ERR("FONT", "Download failed: %s (%d)", str(file.name), result);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
+      fontInstaller_.refreshRegistry();
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Download failed: ") + str(file.name);
       return;
     }
 
-    uint32_t actualCrc = 0;
-    if (!computeFileCrc32(destPath, actualCrc)) {
-      LOG_ERR("FONT", "Failed to open file for CRC check: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Failed to compute checksum: ") + str(file.name);
-      return;
-    }
-    if (actualCrc != file.crc32) {
-      LOG_ERR("FONT", "CRC32 mismatch for %s: got %08x expected %08x", str(file.name), actualCrc, file.crc32);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Checksum mismatch: ") + str(file.name);
-      return;
-    }
-    LOG_DBG("FONT", "Downloaded %s (size=%u crc32=%08x)", str(file.name), file.size, actualCrc);
-
-    if (!fontInstaller_.validateCpfontFile(destPath)) {
-      LOG_ERR("FONT", "Invalid .cpfont: %s", destPath);
-      fontInstaller_.deleteFamily(str(family.name));
-      family.installed = false;
-      family.hasUpdate = false;
-      RenderLock lock(*this);
-      state_ = ERROR;
-      errorMessage_ = std::string("Invalid font file: ") + str(file.name);
-      return;
-    }
+    LOG_DBG("FONT", "Downloaded %s (size=%u crc32=%08x)", str(file.name), file.size, file.crc32);
     currentFileIndex_++;
   }
 
@@ -833,6 +819,21 @@ void FontDownloadActivity::activateSelected() {
     const int familyIndex = familyIndexFromList(nav.selected);
     if (familyIndex < 0 || familyIndex >= static_cast<int>(families_.size())) return;
     auto& family = families_[familyIndex];
+    // Size alone cannot detect a same-size update interrupted between files.
+    // Check only the selected family, avoiding an SD scan of the full catalog.
+    if (family.installed && !family.hasUpdate) {
+      for (uint32_t i = 0; i < family.fileCount; ++i) {
+        const ManifestFile& file = files_[family.fileStart + i];
+        char path[128];
+        FontInstaller::buildFontPath(str(family.name), str(file.name), path, sizeof(path));
+        uint32_t crc = 0;
+        if (!computeFileCrc32(path, crc) || crc != file.crc32) {
+          family.hasUpdate = true;
+          rowsDirty_ = true;
+          break;
+        }
+      }
+    }
     if (!family.installed || family.hasUpdate) {
       currentFileIndex_ = 0;
       currentFileTotal_ = family.fileCount;

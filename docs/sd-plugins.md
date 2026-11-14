@@ -45,6 +45,14 @@ or `device.json` is already present. Raw on-disk probes used for migration and
 installer recovery can still see the directory. The marker describes transaction
 state; it does not change the normal plugin validity contract once removed.
 
+Bundle updates publish each file separately. If a later file cannot be
+installed, earlier files may already be updated; this is not an atomic
+multi-file rollback. Each attempt stages files in a separate directory under
+`/.crosspoint`; existing `.new` files are not overwritten. An interrupted
+attempt may leave its staging directory there, but it does not block a retry.
+Plugin Hub retains its `.installing` marker on an interrupted swap and becomes
+available again after a successful retry.
+
 ### Enabling plugins and Plugin Hub
 
 The **Plugins** setting is the global gate for SD-card plugin discovery and

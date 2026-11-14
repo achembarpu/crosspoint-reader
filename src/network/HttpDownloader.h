@@ -18,6 +18,7 @@ class HttpDownloader {
   // Called with each body chunk as it arrives; return false to abort. Lets a
   // streaming parser consume the response without buffering the whole body.
   using DataCallback = std::function<bool(const uint8_t* data, size_t len)>;
+  using StageValidator = bool (*)(const char* path, void* context);
 
   enum DownloadError {
     OK = 0,
@@ -25,6 +26,7 @@ class HttpDownloader {
     FILE_ERROR,
     ABORTED,
     UNAUTHORIZED,  // 401/403: callers holding a refreshable credential can retry
+    INVALID_CONTENT,
   };
 
   // Pre-flight floor for starting a TLS transfer. Below this the session or
@@ -43,6 +45,7 @@ class HttpDownloader {
    * Not thread-safe by design: one fetch runs at a time.
    */
   static int lastStatus();
+  static uint32_t lastTransportMillis();
 
   /**
    * True when the last answer came from a different origin (scheme, host or
@@ -110,15 +113,18 @@ class HttpDownloader {
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
                                       ProgressCallback progress = nullptr, const bool* cancelFlag = nullptr,
                                       const std::string& username = "", const std::string& password = "",
-                                      const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false);
+                                      const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false,
+                                      bool requireEpub = false, StageValidator validator = nullptr,
+                                      void* validatorContext = nullptr);
 
   /**
    * POST a body (e.g. an LCP license to the fulfillment service) and stream
-   * the response to the SD card, staged through "<dest>.part" like
+   * the response to the SD card with the same protected staging as
    * downloadToFile. Single attempt, no redirects or Range resume: the
    * endpoint is ours and answers directly.
    */
   static DownloadError postToFile(const std::string& url, const std::string& body, const std::string& contentType,
                                   const std::string& destPath, ProgressCallback progress = nullptr,
-                                  const bool* cancelFlag = nullptr);
+                                  const bool* cancelFlag = nullptr, bool requireEpub = false,
+                                  bool requireAbsent = false);
 };

@@ -205,8 +205,15 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `name` | Yes | New file name, not a path |
 
-Only files can be renamed through this endpoint. The old EPUB cache path is
-cleared before the rename.
+Only files can be renamed through this endpoint. The reader copies and
+verifies the book, reading progress, links, bookmarks, clippings and protection
+sidecars before removing the old book. The source reading-state files remain
+on the card as a recovery copy. The card needs free space for the new book and
+its retained state. An existing destination or saved state for it blocks the
+operation rather than being overwritten. This can block moving a book back to
+its previous path because that path's earlier reading state is retained.
+Protection key and rights sidecars, including their temporary files, cannot be
+renamed or moved independently of their book.
 
 ### `POST /move`
 
@@ -223,8 +230,21 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `dest` | Yes | Existing destination folder |
 
-Only files can be moved through this endpoint. The old EPUB cache path is
-cleared before the move.
+Only files can be moved through this endpoint. The same protected, state-
+preserving process used for `/rename` applies. If a move is interrupted, the
+reader enters recovery instead of opening a potentially incomplete book.
+When available, its transaction folder contains `INFO.TXT` with source and
+destination paths. The folder or file may be absent or incomplete after an
+early failure; follow the general recovery instructions above. When present,
+`STATE.BAK` and `RECENT.BAK` are copies of the previous global
+`/.crosspoint/state.json` and `/.crosspoint/recent.json`. Keep both book
+copies and the transaction folder until recovery is complete. Copy the current
+`state.json` and `recent.json` to a safe location before changing them. Compare
+each current file with its backup and validate the JSON: a backup may be
+missing or incomplete if the interruption occurred while it was being copied.
+Restore a verified backup only when the current file is missing, invalid, or
+does not refer to the book copy you chose to keep. Recovery reset does not
+restore either global file; it only clears the recovery gate.
 
 ### `POST /delete`
 
@@ -687,8 +707,9 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   installed.
 
 - `dest` must be absolute with no `..`; missing parent folders are created.
-- The transfer is staged in `<dest>.part` and replaces `dest` only when the
-  whole body has arrived, so a failed update keeps the previous file.
+- The transfer is staged privately and replaces `dest` only when the whole
+  body has arrived. A failed update keeps the previous file and reading state.
+  The card needs room for the staged body and an independent backup.
 - Installing a book file (`.epub`, `.txt`, `.md`, `.xtc`) marks the Library
   index stale, so the book appears the next time the Library opens. Requests
   that end with `complete:false`, failed transfers, other file types, and
@@ -700,10 +721,17 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   with a Range request.
 - **Segments:** `maxBytes` (at most 4MB) ends the request after that many
   bytes with `complete:false`; send the next request with `offset` set to the
-  returned `bytes` to continue the same `.part`. `api.fetchToSd()` does this
-  loop, keeping each browser request short.
-- A long transfer answers early with `200` chunked and sends whitespace every
-  5s to keep the browser connection open; the JSON result follows at the end.
+  returned `bytes` to continue the same private stage. `api.fetchToSd()` does
+  this loop, keeping each browser request short. Continue with the same URL
+  and headers. A strong ETag ties every segment to the same version; if the
+  server does not provide one, the device fetches the full body in one request
+  instead. A changed URL, headers, redirect target or validator is rejected
+  without publishing the staged download. Only one
+  staged transfer may be active; it is abandoned after two minutes without a
+  continuation, on server shutdown, or on restart.
+- A long transfer answers early with `200` chunked and periodically sends
+  whitespace during download and file reads and writes to keep the browser
+  connection open; the JSON result follows at the end.
 - **Result:** `{"status":200,"bytes":N,"complete":true,"total":N}` (`total`
   when the server reported a size). `status` is the upstream HTTP status, or
   -1 when no answer arrived. `error` is set to `transport failure`,
@@ -716,14 +744,14 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   `400 {"error":"body must be a string"}`; `400 {"error":"body over 4KB"}`;
   `400 {"error":"offset and maxBytes need a GET without a body"}`;
   `409 {"error":"offset mismatch","bytes":N}`
-  when `offset` does not match the `.part` size; `502 {"error":"sd write failed" |
+  when `offset` does not match the staged size; `502 {"error":"sd write failed" |
   "range unsupported" | "download truncated","bytes":N,"complete":false}`.
 
 ### `POST /api/plugin-fs?plugin=<name>&path=<abs path>`
 
 Writes one small file to SD. The content is sent as a multipart file part
 (`api.writeFile()` builds it), so binary data, including NUL bytes, arrives
-intact. It streams to `<path>.tmp` and replaces `path` only after a complete,
+intact. It streams to private staging and replaces `path` only after a complete,
 non-empty body. `path` must be absolute, without `..`, and not a credential
 store. A plugin keeps its own files in its install folder (`api.dir`). As with
 `/api/fetch`, writing a book file marks the Library index stale.

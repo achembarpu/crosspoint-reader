@@ -25,6 +25,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "util/BookOwnerAccess.h"
 #include "OverlayBmp.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
@@ -957,7 +958,7 @@ void SleepActivity::renderCoverSleepScreen() const {
       break;
   }
 
-  if (APP_STATE.openEpubPath.empty()) {
+  if (APP_STATE.openEpubPath.empty() || !bookowneraccess::mayUseLegacyState(APP_STATE.openEpubPath)) {
     return (this->*renderNoCoverSleepScreen)();
   }
 

@@ -9,7 +9,12 @@
 #include <string>
 #include <vector>
 
-constexpr int O_WRONLY = 1, O_CREAT = 2, O_EXCL = 4, O_TRUNC = 8;
+struct Stream {
+  virtual ~Stream() = default;
+  virtual size_t write(const uint8_t*, size_t) = 0;
+};
+
+constexpr int O_WRONLY = 1, O_CREAT = 2, O_EXCL = 4, O_TRUNC = 8, O_AT_END = 16;
 namespace fake {
 constexpr const char* dir = "/.crosspoint/.transfer";
 constexpr const char* meta = "/.crosspoint/.transfer/active.meta";
@@ -63,6 +68,20 @@ class HalFile {
   explicit operator bool() const { return static_cast<bool>(node); }
   bool isDirectory() const { return node && node->directory; }
   uint64_t fileSize64() const { return node->bytes.size(); }
+  uint32_t firstCluster() const {
+    return node && !node->bytes.empty() ? (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(node.get())) | 2) : 0;
+  }
+  bool seek(size_t offset) {
+    if (!node || offset > node->bytes.size()) return false;
+    pos = offset;
+    return true;
+  }
+  bool truncate(uint64_t length) {
+    if (!node || !writable || length > node->bytes.size()) return false;
+    node->bytes.resize(length);
+    if (pos > length) pos = length;
+    return true;
+  }
   int read(void* out, size_t requested) {
     if (path == fake::failReadPath && fake::fail(fake::readsUntilFailure)) return -1;
     const size_t count = std::min(requested, node->bytes.size() - pos);
@@ -70,9 +89,14 @@ class HalFile {
     pos += count;
     return static_cast<int>(count);
   }
+  int read() {
+    uint8_t byte;
+    return read(&byte, 1) == 1 ? byte : -1;
+  }
   size_t write(const uint8_t* bytes, size_t count) {
     if (path == fake::failWritePath && fake::fail(fake::writesUntilFailure)) return 0;
-    node->bytes.append(reinterpret_cast<const char*>(bytes), count);
+    node->bytes.replace(pos, count, reinterpret_cast<const char*>(bytes), count);
+    pos += count;
     return count;
   }
   bool close() {
@@ -91,6 +115,19 @@ class HalStorage {
   }
   bool exists(const char* path) { return fake::files.count(path) != 0; }
   bool hasExactPathSpelling(const std::string&, bool) { return fake::exactPath; }
+  bool visitDirectoryChecked(const char* path, bool (*visitor)(const char*, bool, void*), void* context) {
+    if (!exists(path) || !fake::files.at(path)->directory) return false;
+    std::string prefix = std::string(path) + "/";
+    std::vector<std::pair<std::string, bool>> children;
+    for (const auto& [entry, node] : fake::files) {
+      if (entry.compare(0, prefix.size(), prefix) != 0) continue;
+      const std::string name = entry.substr(prefix.size());
+      if (!name.empty() && name.find('/') == std::string::npos) children.emplace_back(name, node->directory);
+    }
+    for (const auto& [name, directory] : children)
+      if (!visitor(name.c_str(), directory, context)) return false;
+    return true;
+  }
   bool mkdir(const char* path, bool = true) {
     if (exists(path)) return false;
     fake::add(path, "", true);
@@ -108,7 +145,9 @@ class HalStorage {
       return {fake::files[path], path, 0, true};
     }
     const auto it = fake::files.find(path);
-    return it == fake::files.end() ? HalFile{} : HalFile{it->second, path, 0, false};
+    return it == fake::files.end() ? HalFile{}
+                                   : HalFile{it->second, path, (flags & O_AT_END) ? it->second->bytes.size() : 0,
+                                             static_cast<bool>(flags & O_WRONLY)};
   }
   bool remove(const char* path) {
     fake::operations.emplace_back(std::string("remove ") + path);
