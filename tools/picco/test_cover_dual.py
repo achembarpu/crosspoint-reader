@@ -64,6 +64,15 @@ def main() -> None:
         mono_cache, = mono_config.glob('epub_*')
         mono, = mono_cache.glob('thumb_[0-9]*.bmp')
 
+        failed_config = setup(root, kind + '-mono-only-fails', False)
+        failed_cache = failed_config / mono_cache.name
+        failed_cache.mkdir()
+        (failed_cache / (mono.name + '.tmp')).mkdir()
+        run_scenario(root, kind + '-mono-only-fails', ['0:WAIT:Entering activity: Home',
+                     '0:WAIT:SCREEN:.*Synthetic cover', '500:QUIT'], [], [], fixture)
+        assert not list(failed_cache.glob('thumb_[0-9]*.bmp')), 'failed mono-only output was published'
+        assert not list(failed_cache.glob('thumb_gray_*.bmp')), 'mono-only path created a gray cover'
+
         gray_config = setup(root, kind + '-gray', True)
         gray_cache = gray_config / mono_cache.name
         gray_cache.mkdir()
