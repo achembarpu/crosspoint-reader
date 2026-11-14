@@ -6,6 +6,7 @@
 
 #include "SectionCacheHeader.h"
 #include "SectionPath.h"
+#include "SectionTableWriter.h"
 
 namespace {
 struct File {
@@ -193,4 +194,53 @@ TEST(SectionCachePageLookup, RejectsFailedOperationsAndInvalidOffsets) {
   const uint32_t invalidPagePosition = 0;
   std::memcpy(file.data.data() + offsets[0], &invalidPagePosition, sizeof(invalidPagePosition));
   EXPECT_FALSE(sectionCache::seekToPage(file, 0, visible));
+}
+
+TEST(SectionTableWriter, PreservesPodBytesAndBatchesWrites) {
+  struct Entry {
+    uint32_t value;
+  };
+  struct Sink {
+    std::vector<uint8_t> bytes;
+    size_t calls = 0;
+    size_t write(const void* data, size_t size) {
+      ++calls;
+      const auto* begin = static_cast<const uint8_t*>(data);
+      bytes.insert(bytes.end(), begin, begin + size);
+      return size;
+    }
+  };
+  for (size_t size : {0u, 1u, 31u, 32u, 33u, 513u, 60000u}) {
+    std::vector<Entry> entries;
+    std::vector<uint8_t> expected;
+    for (size_t i = 0; i < size; ++i) {
+      const auto value = static_cast<uint32_t>(i * 17 + 3);
+      entries.push_back({value});
+      append(expected, value);
+    }
+    Sink sink;
+    ASSERT_TRUE(sectionCache::writeTable<uint32_t>(sink, entries, [](const Entry& entry) { return entry.value; }));
+    EXPECT_EQ(sink.bytes, expected) << size;
+    EXPECT_EQ(sink.calls, (size + 31) / 32) << size;
+  }
+}
+
+TEST(SectionTableWriter, StopsOnFailedOrShortBatch) {
+  struct Sink {
+    size_t calls = 0;
+    size_t failAt;
+    bool shortWrite;
+    size_t write(const void*, size_t size) {
+      if (calls++ != failAt) return size;
+      return shortWrite ? size - 1 : 0;
+    }
+  };
+  const std::vector<uint16_t> entries(65, 3);
+  for (bool shortWrite : {false, true}) {
+    for (size_t fail = 0; fail < 3; ++fail) {
+      Sink sink{0, fail, shortWrite};
+      EXPECT_FALSE(sectionCache::writeTable<uint16_t>(sink, entries, [](uint16_t entry) { return entry; }));
+      EXPECT_EQ(sink.calls, fail + 1);
+    }
+  }
 }
