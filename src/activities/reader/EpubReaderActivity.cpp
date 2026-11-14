@@ -986,10 +986,11 @@ void EpubReaderActivity::loop() {
   constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
   {
     RenderLock lock(RenderLock::Mode::Try);
+    int touchX = 0, touchY = 0;
     // Built-in glyph buffers are freed at the end of the prewarm scope, so
     // loading the next page here only repeats work. SD/TTF fonts may retain
     // useful data across scopes and keep their existing prewarm behavior.
-    if (lock.ownsLock() &&
+    if (lock.ownsLock() && overlay == Overlay::None &&
         (SETTINGS.sdFontFamilyName[0] != '\0' || !renderer.getSdCardFonts().empty() ||
          !renderer.getTtfFonts().empty()) &&
         section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
@@ -999,7 +1000,12 @@ void EpubReaderActivity::loop() {
 #endif
         millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
         ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
-        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage)) {
+        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage) && !gpio.wasAnyPressed() &&
+        !gpio.wasAnyReleased() && !mappedInput.hasRemoteClick() &&
+        mappedInput.homeButtonAction() == HomeButtonAction::Ignore &&
+        !mappedInput.wasReleased(MappedInputManager::Button::Confirm) && !anyButtonPressed() &&
+        !buttonContactClosed() && !mappedInput.isScreenTouchHeld(touchX, touchY) &&
+        !mappedInput.wasScreenTouchReleased() && !gpio.wasTouchActivity() && pendingManualTurn == 0) {
       idlePrewarmSpine = currentSpineIndex;
       idlePrewarmPage = section->currentPage;
       const int nextPage = section->currentPage + 1;
