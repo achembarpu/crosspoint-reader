@@ -1,15 +1,15 @@
 ---
 name: review-embedded
-description: "Read-only firmware-handoff review of ESP32 resources and hardware: RAM, fragmentation, stack, flash, timing, HAL, lifecycle, input, display, storage, and orientation."
+description: "Review firmware changes for ESP32 resource and hardware risks: RAM, stack, flash, timing, HAL, lifecycle, input, display, storage, and orientation."
 ---
 
 # Embedded constraints review
 
 Review the pinned logical change. Consult relevant sections of hardware, HAL,
 coding, or lifecycle rules for the contracts it changes; use project skills only
-when their decision procedure is needed. Inspect code and recorded checks only:
-no file writes, tests, builds, or new diagnostics. Request needed checks from
-the main agent; do not run handoff.
+when their decision procedure is needed. Independent reviewers inspect code and
+recorded checks only and request needed checks from the main agent; they do not
+write files, run tests, builds, or diagnostics, or run handoff.
 
 Review the diff for:
 
