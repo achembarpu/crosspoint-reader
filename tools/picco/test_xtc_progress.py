@@ -65,6 +65,25 @@ def main() -> None:
     ])
     if "Exiting activity: XtcReader" in (root / "bottom-swipe-without-chapters.log").read_text():
         raise RuntimeError("bottom swipe unexpectedly left the XTC reader")
+    run("menu-percent-cancel", [r"Entering activity: EpubReaderPercentSelection"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:SCREEN:.*No chapters.*Go to", "300:DOWN", "500:ENTER",
+        "0:WAIT:Entering activity: EpubReaderPercentSelection", "500:TAP:10,10",
+        "0:WAIT:Exiting activity: EpubReaderPercentSelection",
+        "0:WAIT:Rendered page 1/2", "500:QUIT",
+    ])
+    run("menu-percent-confirm", [r"Entering activity: EpubReaderPercentSelection"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:SCREEN:.*No chapters.*Go to", "300:DOWN", "500:ENTER",
+        "0:WAIT:Entering activity: EpubReaderPercentSelection", "500:ENTER",
+        "0:WAIT:Exiting activity: EpubReaderPercentSelection",
+        "0:WAIT:Rendered page 1/2", "500:QUIT",
+    ])
+    run("menu-home", [r"Exiting activity: XtcReader"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:SCREEN:.*No chapters.*Go to", "300:DOWN", "500:DOWN", "700:ENTER",
+        "0:WAIT:Exiting activity: XtcReader", "500:QUIT",
+    ])
     book = sd / "books" / "sample.xtc"
     make_book(book, with_chapters=True)
     run("bottom-swipe-chapters", [r"Entering activity: XtcReaderChapterSelection"], "", [
