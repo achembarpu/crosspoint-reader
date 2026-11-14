@@ -37,6 +37,7 @@ target_include_directories(ChapterHtmlSlimParserTest PRIVATE
   ${REPO_ROOT}/lib/Serialization
   ${REPO_ROOT}/lib/MiniBidi
   ${REPO_ROOT}/lib/FsHelpers
+  ${REPO_ROOT}/lib/ImageCache
   ${REPO_ROOT}/lib/XmlParserUtils
 )
 

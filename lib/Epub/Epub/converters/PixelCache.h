@@ -1,11 +1,13 @@
 #pragma once
 
+#include <CheckedImageFile.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <stdint.h>
 
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 
 // Streaming cache writer for 2-bit pixels (4 levels). Packs 4 pixels per byte,
@@ -36,8 +38,7 @@ struct PixelCache {
   int bandRows;     // rows held in the band buffer
   int bandStart;    // image-local row index of band buffer row 0
   int flushedRows;  // image-local rows already written to file
-  HalFile file;
-  std::string cachePathStr;
+  std::optional<CheckedImageFile> file;
   bool ok;
 
   PixelCache()
@@ -96,17 +97,19 @@ struct PixelCache {
     memset(buffer, 0, bufSize);
     zeroRow = buffer + (size_t)bandRows * bytesPerRow;
 
-    if (!Storage.openFileForWrite("IMG", cachePath, file)) {
+    file.emplace("IMG", cachePath);
+    if (!file->open()) {
       LOG_ERR("IMG", "Failed to open cache file for writing: %s", cachePath.c_str());
       free(buffer);
       buffer = nullptr;
+      file.reset();
       return false;
     }
-    cachePathStr = cachePath;
 
     uint16_t w16 = (uint16_t)w;
     uint16_t h16 = (uint16_t)h;
-    if (file.write(&w16, 2) != 2 || file.write(&h16, 2) != 2) {
+    if (file->write(reinterpret_cast<const uint8_t*>(&w16), 2) != 2 ||
+        file->write(reinterpret_cast<const uint8_t*>(&h16), 2) != 2) {
       LOG_ERR("IMG", "Failed to write cache header: %s", cachePath.c_str());
       abort();
       return false;
@@ -128,7 +131,7 @@ struct PixelCache {
     for (int r = bandStart; r < newTopRow; ++r) {
       const int idx = r - bandStart;
       const uint8_t* rowPtr = (idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
+      if (file->write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
         LOG_ERR("IMG", "Cache write error at row %d", r);
         ok = false;
         return false;
@@ -150,39 +153,32 @@ struct PixelCache {
     for (int r = flushedRows; r < height; ++r) {
       const int idx = r - bandStart;
       const uint8_t* rowPtr = (idx >= 0 && idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
+      if (file->write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
         LOG_ERR("IMG", "Cache write error at row %d", r);
         abort();
         return false;
       }
     }
-    if (!file.close()) {
-      LOG_ERR("IMG", "Failed to close cache: %s", cachePathStr.c_str());
+    if (!file->publishReplacing()) {
+      LOG_ERR("IMG", "Failed to publish cache: %s", file->outputPath().c_str());
       abort();
       return false;
     }
-    LOG_DBG("IMG", "Cache written: %s (%dx%d, %d bytes)", cachePathStr.c_str(), width, height,
+    LOG_DBG("IMG", "Cache written: %s (%dx%d, %d bytes)", file->outputPath().c_str(), width, height,
             4 + bytesPerRow * height);
-    ok = false;  // file handed off; nothing left to clean up
+    file.reset();
+    ok = false;
     return true;
   }
 
   // Drop a partial/failed cache so a later decode re-creates it cleanly.
   void abort() {
-    if (file.isOpen()) file.close();
-    if (!cachePathStr.empty()) {
-      Storage.remove(cachePathStr.c_str());
-    }
+    file.reset();
     ok = false;
   }
 
   ~PixelCache() {
-    if (file.isOpen()) {
-      // The file is still open, so neither finalize() nor abort() ran, or a
-      // mid-stream write failed (advanceTo() cleared ok but left the file open).
-      // Drop the partial cache so we leave no corrupt file behind.
-      abort();
-    }
+    abort();
     if (buffer) {
       free(buffer);
       buffer = nullptr;

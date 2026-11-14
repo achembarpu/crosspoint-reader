@@ -26,7 +26,9 @@ bool isTransparentMark(uint32_t cp);
 bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel = -1);
 
 // Returns false with empty visualOrder when no order is produced, including OOM.
+// If provided, visualBoundaries has room for words.size() bytes. Each entry after
+// the first identifies the logical boundary before that visual word (0 if unknown).
 bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,
-                            std::vector<uint16_t>& visualOrder);
+                            std::vector<uint16_t>& visualOrder, uint8_t* visualBoundaries = nullptr);
 
 }  // namespace BidiUtils

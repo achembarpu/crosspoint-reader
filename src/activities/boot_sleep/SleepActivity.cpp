@@ -4,6 +4,7 @@
 #include <BitmapHelpers.h>
 #include <BmpToBmpConverter.h>
 #include <BoardConfig.h>
+#include <CheckedImageFile.h>
 #include <Epub.h>
 #include <Epub/converters/PngToFramebufferConverter.h>
 #include <FontCacheManager.h>
@@ -735,9 +736,30 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
   const bool thresholds = useOriginalCoverThresholds(renderer);
   const bool screenReady = source.getWidth() == renderer.getScreenWidth() &&
                            source.getHeight() == renderer.getScreenHeight() && source.hasNativePalette();
-  if (screenReady) {
-    renderBitmapSleepScreen(source);
-    return true;
+  if (!screenReady) {
+    // Like book covers: scale and dither once into a cached screen-sized BMP, then draw it without dithering.
+    const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
+    // Same-sized BMPs share a byte count, so the key also needs the modification time.
+    const std::string key = path + '|' + std::to_string(file.size()) + '|' + std::to_string(file.modificationTime()) +
+                            '|' + std::to_string(renderer.getScreenWidth()) + 'x' +
+                            std::to_string(renderer.getScreenHeight()) + (crop ? "|c" : "|f") +
+                            (thresholds ? "|t" : "") + "|dither2";
+    const std::string cachePath = "/.crosspoint/sleep_" + std::to_string(std::hash<std::string>{}(key)) + ".bmp";
+    if (!Storage.exists(cachePath.c_str())) {
+      CheckedImageFile output("SLP", cachePath);
+      if (output.open() && BmpToBmpConverter::bmpFileToBmpStream(file, output, crop, thresholds)) output.publish();
+    }
+    HalFile cached;
+    if (Storage.openFileForRead("SLP", cachePath, cached)) {
+      Bitmap bitmap(cached);
+      if (bitmap.parseHeaders() == BmpReaderError::Ok) {
+        renderBitmapSleepScreen(bitmap);
+        return true;
+      }
+      cached.close();
+      Storage.remove(cachePath.c_str());
+    }
+    LOG_ERR("SLP", "Sleep image conversion failed; drawing %s directly", path.c_str());
   }
 
   // Like book covers: scale and dither once into a cached screen-sized BMP, then draw it without dithering.

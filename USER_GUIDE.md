@@ -281,13 +281,17 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "Noto Sans" (default) - Google's sans-serif font
   - Installed SD card families
 
-- **Reader Font Size**: Choose a point size. Built-in and direct TTF/OTF/TTC fonts offer 12, 14, 16, and 18 pt. A `.cpfont` family offers the sizes installed for that family.
+- **Reader Font Size**: Choose a point size. Built-in fonts offer 12, 14, 16, and 18 pt. Direct TTF/OTF/TTC fonts offer whole-point sizes from 8 through 22 pt. A `.cpfont` family offers the sizes installed for that family.
 
 - **Reader Line Spacing**: Space added between lines, as a percentage of font size: 0%, +10%, +20% (default), +30%, +45%, +60%, or +75%.
 
+- **Reader Word Spacing**: Set the natural space between words from 50% to 200% of the font's usual space width; 100% is the default. Justified text can add more space to fit a line, within the alignment's limit.
+
+- **Reader Character Spacing**: Adjust the space between characters from −2 to +2 pixels; 0 is the default. This is separate from word spacing.
+
 - **Reader Screen Margin**: Controls the screen margins in Reading Mode between 5 and 40 pixels in 5-pixel increments.
 
-- **Reader Paragraph Alignment**: Set the alignment of paragraphs; options are "Justified" (default), "Left", "Center", or "Right".
+- **Reader Paragraph Alignment**: Choose Justify (default), Left, Center, Right, Book's Style, or Balanced justify. Both justified options limit large word gaps, so sparse lines may stop short of the margin. Balanced justify keeps gaps tighter and, when laying out a whole paragraph without hyphenation, gives them more weight when choosing line breaks and tries to avoid very short final lines.
 
 - **Embedded Style**: Whether to use the EPUB file's embedded HTML and CSS stylisation and formatting; options are "ON" or "OFF".
 
@@ -372,7 +376,9 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 - **OPDS Servers**: Manage one or more OPDS [(Open Publication Distribution System)](https://en.wikipedia.org/wiki/Open_Publication_Distribution_System) libraries for browsing and downloading books. See [OPDS Servers (Multiple Libraries)](#365-opds-servers-multiple-libraries) below.
 
-- **Clear Reading Cache** (**Settings → Reader**): Clear the internal SD card cache.
+- **Clear Reading Cache** (**Settings → Reader**): Clear generated book layouts, metadata and image caches while keeping reading progress, books, installed fonts and unknown files. The reader rebuilds the cleared data when needed.
+
+  The reader removes generated image caches once after an image-cache format update and rebuilds them when needed. If cleanup fails, it retries on the next start. Reading progress, book files and installed fonts are kept. If you install an older firmware and then return to the same newer version, use Clear Reading Cache to remove any old caches it created.
 
 - **Use book metadata**: Read the title and author stored inside each book when the Library index is rebuilt. When disabled or unavailable, the Library uses the filename.
 
@@ -618,6 +624,8 @@ To use custom sleep images, set the sleep screen mode to **Custom** or **Cover +
 
 Like book covers, custom images are scaled to the screen using **Sleep Screen Cover Mode**. The first sleep with a new image takes longer while it is converted.
 
+If setting a sleep image reports **Check sleep image .tmp file**, connect the SD card to a computer. Inspect `/sleep.bmp.tmp`, `/sleep-overlay.bmp.tmp`, or `/sleep-overlay.png.tmp` before moving or deleting it. A failed replacement can leave the new image there for recovery; copy it somewhere safe first, then remove or rename the temporary file before trying again.
+
 #### Transparent overlay images
 
 To use transparent sleep overlays, set the sleep screen mode to **Transparent** or **Cover + Transparent**, then place BMP or PNG files on the SD card:
@@ -655,6 +663,15 @@ There are three ways to install fonts:
 3. **Manual SD card copy:** Copy `.cpfont` families from the [crosspoint-fonts repository](https://github.com/crosspoint-reader/crosspoint-fonts) to `/.fonts/` or `/fonts/`. If your device have external RAM, you can also copy TTF/OTF/TTC files there without conversion.
 
 Once installed, custom fonts appear in **Settings → Reader → Font Family** alongside the built-in fonts.
+
+For the Picco's 480 × 800 screen, these are useful starting points, not a ranking:
+
+- **Literata**: a serif designed for long-form screen reading, with Latin, Greek, and Cyrillic coverage in the font catalog.
+- **Atkinson Hyperlegible Next**: a sans-serif with distinctive letterforms, useful when similar characters are hard to tell apart.
+- **Noto Sans**: the built-in sans-serif, available without a download.
+- **Libron**: another serif designed for e-readers, with Latin coverage.
+
+Try 16 or 18 pt, text anti-aliasing on, and the default line spacing first; adjust to your eyesight and lighting. The point-size setting controls rasterization and is not the physical point size on the Picco's 235 PPI display. Text appearance also depends on the chosen font and display waveform. Literata, Atkinson Hyperlegible Next, and Libron are available in **Manage Fonts**; they are not bundled with the firmware.
 
 If the reader shows **Damaged font file**, a `.cpfont` file on the SD card is broken (for example, from an interrupted copy). The affected characters are drawn blank. Delete the font family's folder and install it again.
 

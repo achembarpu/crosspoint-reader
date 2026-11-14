@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
+#include <CheckedImageFile.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -66,6 +67,7 @@
 #include "sync/SyncEngine.h"
 #include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
+#include "util/ImageCacheMaintenance.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -147,6 +149,9 @@ EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
 RTC_NOINIT_ATTR uint32_t silentRebootMagic;
 RTC_NOINIT_ATTR uint32_t silentRebootTarget;
 RTC_NOINIT_ATTR uint32_t silentRebootPayload;
+RTC_NOINIT_ATTR uint32_t sleepFrameMarker;
+RTC_NOINIT_ATTR uint32_t sleepFrameMarkerInverse;
+constexpr uint32_t SLEEP_FRAME_VALID = 0x5346524d;
 constexpr uint32_t SILENT_REBOOT_MAGIC = 0xC1EAB007;
 constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
 constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
@@ -361,11 +366,17 @@ const bleturner::Host host{heap,          releaseCaches, deliver, yieldForRadio,
 
 constexpr char SLEEP_FRAME_FILE[] = "/.crosspoint/sleep_frame.bin";
 
-static void saveSleepFrameBuffer() {
-  HalFile file;
-  if (!Storage.openFileForWrite("SLP", SLEEP_FRAME_FILE, file)) return;
-  file.write(renderer.getFrameBuffer(), renderer.getBufferSize());
-  file.close();
+static bool saveSleepFrameBuffer() {
+  if (Storage.exists(SLEEP_FRAME_FILE) && !Storage.remove(SLEEP_FRAME_FILE)) {
+    LOG_ERR("SLP", "Failed to remove stale sleep frame");
+    return false;
+  }
+  CheckedImageFile file("SLP", SLEEP_FRAME_FILE);
+  if (!file.open() || !file.writeAll(renderer.getFrameBuffer(), renderer.getBufferSize()) || !file.publish()) {
+    LOG_ERR("SLP", "Failed to save sleep frame");
+    return false;
+  }
+  return true;
 }
 
 static bool loadSleepFrameBuffer() {
@@ -620,6 +631,9 @@ void enterDeepSleep(bool fromTimeout = false) {
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
       (fromTimeout &&
        SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+  // Only a successful save from this sleep may be used as the wake baseline.
+  sleepFrameMarker = 0;
+  sleepFrameMarkerInverse = 0;
   // Every sleep mode leaves a complete retained frame on the e-ink panel. Keep
   // it visible until the first useful reader or home paint replaces it.
   APP_STATE.showBootScreen = false;
@@ -629,7 +643,10 @@ void enterDeepSleep(bool fromTimeout = false) {
   activityManager.goToSleep(fromTimeout);
 
   if (isQuickResumeSleep) {
-    saveSleepFrameBuffer();
+    if (saveSleepFrameBuffer()) {
+      sleepFrameMarker = SLEEP_FRAME_VALID;
+      sleepFrameMarkerInverse = ~SLEEP_FRAME_VALID;
+    }
   } else if (Storage.exists(SLEEP_FRAME_FILE)) {
     // A stale Quick Resume frame must not replace the selected sleep screen during wake.
     Storage.remove(SLEEP_FRAME_FILE);
@@ -801,6 +818,10 @@ void setup() {
 
   HalSystem::checkPanic();
 
+  if (!recoveryFirmwareMode && !ensureImageCacheRevision()) {
+    LOG_ERR("IMG", "Could not complete image cache cleanup; will retry on next boot");
+  }
+
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
   const bool isPersistedSleepWake = isSleepWake && !APP_STATE.showBootScreen;
@@ -927,13 +948,17 @@ void setup() {
       // Splash skipped: the routing block below picks the target activity; the
       // panel keeps showing the pre-reboot popup until that first paint lands.
       break;
-    case BootResume::SplashlessWake:
+    case BootResume::SplashlessWake: {
       // One-shot flag: re-arm the splash for the next ordinary boot. Save
       // before any painting so a hang in the blocking paint path can't strand
       // us in a splashless-with-no-frame loop on the next boot.
       APP_STATE.showBootScreen = true;
       APP_STATE.saveToFile();
-      if (Storage.exists(SLEEP_FRAME_FILE) && loadSleepFrameBuffer()) {
+      const bool currentSleepFrame =
+          sleepFrameMarker == SLEEP_FRAME_VALID && sleepFrameMarkerInverse == ~SLEEP_FRAME_VALID;
+      sleepFrameMarker = 0;
+      sleepFrameMarkerInverse = 0;
+      if (currentSleepFrame && Storage.exists(SLEEP_FRAME_FILE) && loadSleepFrameBuffer()) {
         if (gpio.deviceIsX3()) {
           // begin() clears the X3 controller RAM, so restore the saved frame as
           // the baseline for the first reader paint without refreshing the panel.
@@ -943,9 +968,12 @@ void setup() {
       } else {
         // With the fading fix the X3 wake refresh is not promoted to HALF, and
         // controller RAM is white; clean the retained sleep image on the first Home paint.
-        cleanInitialHome = true;
+        // Clean the retained sleep image as part of the first Home paint.
+        LOG_DBG("SLP", "No current sleep frame; using safe refresh");
+        needsWakeRefresh = true;
       }
       break;
+    }
     case BootResume::Splash:
       activityManager.goToBoot();
 #if FREEINK_DEVICE_EEGO_A4

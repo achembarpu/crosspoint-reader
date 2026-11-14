@@ -23,8 +23,6 @@ class ClearCacheActivity final : public Activity {
 
   void goBack() { finish(); }
 
-  int clearedCount = 0;
-  int failedCount = 0;
   OptionPopup confirmPopup;
   void beginClear();
   void clearCache();

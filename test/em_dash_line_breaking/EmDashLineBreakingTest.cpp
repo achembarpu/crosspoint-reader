@@ -144,6 +144,65 @@ TEST(EmDashLineBreaking, SpanishParentheticalEmDashBreaksBeforeWordNotBeforePeri
   EXPECT_EQ(wordsOf(lines), expected);
 }
 
+TEST(Hyphenation, EmergencyWrapRespectsTheSingleSettingForEachJustification) {
+  Hyphenator::setPreferredLanguage("en");
+  for (const auto alignment : {CssTextAlign::Justify, CssTextAlign::BalancedJustify}) {
+    for (const bool enabled : {false, true}) {
+      GfxRenderer renderer;
+      BlockStyle style;
+      style.alignment = alignment;
+      style.textIndentDefined = true;
+      ParsedText text(enabled, false, style, 0);
+      text.addWord("extraordinary", EpdFontFamily::REGULAR);
+      std::string combined;
+      size_t lineCount = 0;
+      bool insertedHyphen = false;
+      text.layoutAndExtractLines(renderer, 0, 48, [&](std::unique_ptr<TextBlock> line, auto) {
+        ++lineCount;
+        for (uint16_t i = 0; i < line->wordCount(); ++i) {
+          std::string word{line->wordText(i)};
+          if (line->wordHasDiscretionaryHyphen(i)) {
+            insertedHyphen = true;
+            ASSERT_FALSE(word.empty());
+            ASSERT_EQ(word.back(), '-');
+            word.pop_back();
+          }
+          EXPECT_EQ(word.find('-'), std::string::npos);
+          combined += word;
+        }
+      });
+      EXPECT_GT(lineCount, 1u);
+      EXPECT_EQ(insertedHyphen, enabled);
+      EXPECT_EQ(combined, "extraordinary");
+    }
+  }
+}
+
+TEST(Hyphenation, KeepsHeadingWordsWholeWhenTheyFitOnTheNextLine) {
+  Hyphenator::setPreferredLanguage("en");
+  for (const bool heading : {false, true}) {
+    GfxRenderer renderer;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    style.keepWithNext = heading;
+    ParsedText text(true, false, style, 0);
+    for (const char* word : {"The", "Reading", "Sample"}) text.addWord(word, EpdFontFamily::REGULAR);
+    std::vector<Line> lines;
+    text.layoutAndExtractLines(renderer, 0, 120, [&](std::unique_ptr<TextBlock> line, auto) {
+      auto& current = lines.emplace_back();
+      for (uint16_t i = 0; i < line->wordCount(); ++i) current.words.emplace_back(line->wordText(i));
+    });
+    ASSERT_EQ(lines.size(), 2u);
+    if (heading) {
+      EXPECT_EQ(lines[0].words, (std::vector<std::string>{"The", "Reading"}));
+      EXPECT_EQ(lines[1].words, (std::vector<std::string>{"Sample"}));
+    } else {
+      ASSERT_EQ(lines[0].words.size(), 3u);
+      EXPECT_EQ(lines[0].words.back(), "Sam-");
+    }
+  }
+}
+
 TEST(PartialLineLayout, WiderRemainderDoesNotKeepSpeculativeHyphens) {
   Hyphenator::setPreferredLanguage("en");
   for (const bool hyphenation : {false, true}) {
@@ -208,9 +267,348 @@ TEST(PartialLineLayout, LastEmittedLineStillJustifiesWhenMoreTextRemains) {
         renderer, 0, 80,
         [&](std::unique_ptr<TextBlock> line, auto) {
           ASSERT_EQ(line->wordCount(), 2);
+          // A 4 px natural space may grow by at most another 4 px.
+          EXPECT_EQ(line->wordXpos(1), 32);
+        },
+        true, 0, 100, 1);
+  }
+}
+
+TEST(Justification, LimitsSparseGapsButStillFillsNearlyFullLines) {
+  for (const bool hyphenation : {false, true}) {
+    for (const uint16_t width : {uint16_t{56}, uint16_t{80}}) {
+      GfxRenderer renderer;
+      BlockStyle style;
+      style.alignment = CssTextAlign::Justify;
+      style.textIndentDefined = true;
+      ParsedText text(hyphenation, false, style, 0);
+      for (const char* word : {"one", "two", "three"}) text.addWord(word, EpdFontFamily::REGULAR);
+      text.layoutAndExtractLines(
+          renderer, 0, width,
+          [&](std::unique_ptr<TextBlock> line, auto) {
+            ASSERT_EQ(line->wordCount(), 2);
+            EXPECT_EQ(line->wordXpos(0), 0);
+            EXPECT_EQ(line->wordXpos(1), 32);  // 24 px word, 4 px natural + 4 px expansion
+          },
+          true, 0, 100, 1);
+    }
+  }
+}
+
+TEST(Justification, BalancedOptionLimitsExpansionInBothLineBreakers) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    BlockStyle style;
+    style.alignment = CssTextAlign::BalancedJustify;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    for (const char* word : {"one", "two", "three"}) text.addWord(word, EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(
+        renderer, 0, 80,
+        [&](std::unique_ptr<TextBlock> line, auto) {
+          ASSERT_EQ(line->wordCount(), 2);
+          EXPECT_EQ(line->wordXpos(0), 0);
+          EXPECT_EQ(line->wordXpos(1), 31);  // 4 px natural space, at most 3 px expansion
+        },
+        true, 0, 100, 1);
+  }
+}
+
+TEST(Justification, ChoosesBreaksThatReduceWideGapsAndRaggedEdges) {
+  const auto lines =
+      layout({"a", "b", "c", "dd", "ee", "ff", "gg", "hh", "iiiii", "jj", "kkkkkk", "lllllll", "mmm"}, false, 160);
+  ASSERT_EQ(lines.size(), 3u);
+  EXPECT_EQ(lines[0].words.size(), 7u);
+  EXPECT_EQ(lines[1].words.size(), 4u);
+  EXPECT_EQ(lines[2].words.size(), 2u);
+}
+
+TEST(Justification, BalancedOptionAvoidsVeryShortLastLines) {
+  GfxRenderer renderer;
+  BlockStyle style;
+  style.alignment = CssTextAlign::BalancedJustify;
+  style.textIndentDefined = true;
+  ParsedText text(false, false, style, 0);
+  for (const char* word : {"aaa", "bbbbb", "c", "d", "e", "fffff", "gg"}) {
+    text.addWord(word, EpdFontFamily::REGULAR);
+  }
+  std::vector<size_t> lineSizes;
+  text.layoutAndExtractLines(renderer, 0, 160,
+                             [&](std::unique_ptr<TextBlock> line, auto) { lineSizes.push_back(line->wordCount()); });
+  EXPECT_EQ(lineSizes, (std::vector<size_t>{5, 2}));
+}
+
+TEST(Justification, SparseRtlLineStaysAnchoredAtRight) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Justify;
+    style.isRtl = true;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    for (const char* word : {"אבג", "דהו", "זחטכ"}) text.addWord(word, EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(
+        renderer, 0, 80,
+        [&](std::unique_ptr<TextBlock> line, auto) {
+          ASSERT_EQ(line->wordCount(), 2);
+          EXPECT_EQ(line->wordXpos(0), 24);
           EXPECT_EQ(line->wordXpos(1), 56);
         },
         true, 0, 100, 1);
+  }
+}
+
+TEST(InlineFontBoundaries, UsesTheRunFontForSpacesAndWrapping) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontSpaceWidths[42] = 9;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    ParsedText text(hyphenation, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("a", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("b", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("ccc", EpdFontFamily::REGULAR);
+    size_t count = 0;
+    text.layoutAndExtractLines(renderer, 0, 26, [&](std::unique_ptr<TextBlock> line, auto) {
+      if (count++ != 0) return;
+      ASSERT_EQ(line->wordCount(), 2);
+      EXPECT_EQ(line->wordXpos(0), 0);
+      EXPECT_EQ(line->wordXpos(1), 17);
+    });
+    EXPECT_EQ(count, 2u);
+  }
+}
+
+TEST(InlineFontBoundaries, DoesNotKernAcrossDifferentFaces) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontKerningAdjustments[42] = 5;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    ParsedText text(hyphenation, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("a", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("b", EpdFontFamily::REGULAR, false, true);
+    text.layoutAndExtractLines(
+        renderer, 0, 100,
+        [&](std::unique_ptr<TextBlock> line, auto) {
+          ASSERT_EQ(line->wordCount(), 2);
+          EXPECT_EQ(line->wordXpos(1), 10);  // 8 px advance plus 2 px tracking
+        },
+        true, 2);
+  }
+}
+
+TEST(InlineFontBoundaries, VisualRtlOrderUsesEachRunFont) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontSpaceWidths[42] = 9;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Right;
+    style.isRtl = true;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("א", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("ב", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.layoutAndExtractLines(renderer, 0, 100, [&](std::unique_ptr<TextBlock> line, auto) {
+      ASSERT_EQ(line->wordCount(), 2);
+      EXPECT_EQ(line->wordXpos(0), 75);
+      EXPECT_EQ(line->wordXpos(1), 92);
+    });
+  }
+}
+
+TEST(InlineFontBoundaries, ReversedRtlSpaceMatchesLogicalWrapMetrics) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontSpaceWidths[42] = 9;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Right;
+    style.isRtl = true;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("א", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("ב", EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(renderer, 0, 100, [&](std::unique_ptr<TextBlock> line, auto) {
+      ASSERT_EQ(line->wordCount(), 2);
+      EXPECT_EQ(line->wordXpos(0), 75);
+      EXPECT_EQ(line->wordXpos(1), 92);
+    });
+  }
+}
+
+TEST(InlineFontBoundaries, MixedDirectionKeepsWrappingAndVisualWidthsConsistent) {
+  for (const bool hyphenation : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontSpaceWidths[42] = 20;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    style.isRtl = false;
+    style.directionDefined = true;
+    style.textIndentDefined = true;
+    ParsedText text(hyphenation, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("x", EpdFontFamily::REGULAR);
+    text.addWord("א", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+    text.addWord("ב", EpdFontFamily::REGULAR);
+    text.addWord("y", EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(renderer, 0, 60, [&](std::unique_ptr<TextBlock> line, auto) {
+      ASSERT_EQ(line->wordCount(), 4);
+      EXPECT_EQ(line->wordXpos(3), 52);
+    });
+  }
+}
+
+TEST(InlineFontBoundaries, MixedScriptsKeepTheLogicalLineWidth) {
+  for (const bool rtl : {false, true}) {
+    for (unsigned scripts = 0; scripts < 16; ++scripts) {
+      for (unsigned sizes = 0; sizes < 16; ++sizes) {
+        SCOPED_TRACE(::testing::Message() << "rtl=" << rtl << " scripts=" << scripts << " sizes=" << sizes);
+        GfxRenderer renderer;
+        renderer.fontSpaceWidths[42] = 9;
+        BlockStyle style;
+        style.alignment = CssTextAlign::Left;
+        style.textAlignDefined = true;
+        style.isRtl = rtl;
+        style.directionDefined = true;
+        style.textIndentDefined = true;
+        ParsedText text(false, false, style, 0);
+        const auto slot = text.sizeSlotFor(1.5f);
+        text.setSizeSlotFontId(slot, 42);
+        int expectedWidth = 32;
+        for (unsigned i = 0; i < 4; ++i) {
+          text.addWord((scripts & (1u << i)) ? "א" : "a", EpdFontFamily::REGULAR, false, false, 0, 0,
+                       (sizes & (1u << i)) ? slot : 0);
+          if (i < 3) expectedWidth += (sizes & (1u << i)) ? 9 : 4;
+        }
+        text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) {
+          ASSERT_EQ(line->wordCount(), 4);
+          int minX = line->wordXpos(0), maxX = minX;
+          for (unsigned i = 1; i < 4; ++i) {
+            minX = std::min(minX, static_cast<int>(line->wordXpos(i)));
+            maxX = std::max(maxX, static_cast<int>(line->wordXpos(i)));
+          }
+          EXPECT_EQ(maxX - minX + 8, expectedWidth);
+        });
+      }
+    }
+  }
+}
+
+TEST(InlineFontBoundaries, MixedWordsAndPunctuationKeepTheLogicalLineWidth) {
+  constexpr const char* tokens[] = {"aא", "אa", ".", "12"};
+  for (const bool rtl : {false, true}) {
+    for (unsigned combination = 0; combination < 256; ++combination) {
+      for (unsigned sizes = 0; sizes < 16; ++sizes) {
+        SCOPED_TRACE(::testing::Message() << "rtl=" << rtl << " words=" << combination << " sizes=" << sizes);
+        GfxRenderer renderer;
+        renderer.fontSpaceWidths[42] = 9;
+        BlockStyle style;
+        style.alignment = CssTextAlign::Left;
+        style.textAlignDefined = true;
+        style.isRtl = rtl;
+        style.directionDefined = true;
+        style.textIndentDefined = true;
+        ParsedText text(false, false, style, 0);
+        const auto slot = text.sizeSlotFor(1.5f);
+        text.setSizeSlotFontId(slot, 42);
+        int expectedWidth = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+          const char* token = tokens[(combination >> (i * 2)) & 3];
+          expectedWidth += renderer.getTextAdvanceX(0, token, EpdFontFamily::REGULAR);
+          text.addWord(token, EpdFontFamily::REGULAR, false, false, 0, 0, (sizes & (1u << i)) ? slot : 0);
+          if (i < 3) expectedWidth += (sizes & (1u << i)) ? 9 : 4;
+        }
+        text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) {
+          ASSERT_EQ(line->wordCount(), 4);
+          int minX = 200, maxRight = 0;
+          for (unsigned i = 0; i < 4; ++i) {
+            minX = std::min(minX, static_cast<int>(line->wordXpos(i)));
+            maxRight = std::max(maxRight, static_cast<int>(line->wordXpos(i)) +
+                                              renderer.getTextAdvanceX(0, line->wordText(i), EpdFontFamily::REGULAR));
+          }
+          EXPECT_EQ(maxRight - minX, expectedWidth);
+        });
+      }
+    }
+  }
+}
+
+TEST(InlineFontBoundaries, MixedScriptsPreserveAttachedAndZeroWidthBoundaries) {
+  const char* tokens[] = {"a", "א", "漢", "b"};
+  for (const bool rtl : {false, true}) {
+    for (const bool attached : {false, true}) {
+      for (unsigned boundaries = 0; boundaries < 8; ++boundaries) {
+        for (unsigned sizes = 0; sizes < 16; ++sizes) {
+          SCOPED_TRACE(::testing::Message() << rtl << "," << attached << "," << boundaries << "," << sizes);
+          GfxRenderer renderer;
+          renderer.fontSpaceWidths[42] = 9;
+          BlockStyle style;
+          style.alignment = CssTextAlign::Left;
+          style.textAlignDefined = true;
+          style.isRtl = rtl;
+          style.directionDefined = true;
+          style.textIndentDefined = true;
+          ParsedText text(false, false, style, 0);
+          const auto slot = text.sizeSlotFor(1.5f);
+          text.setSizeSlotFontId(slot, 42);
+          int expectedWidth = 32;
+          for (unsigned i = 0; i < 4; ++i) {
+            const bool special = i > 0 && (boundaries & (1u << (i - 1)));
+            text.addWord(tokens[i], EpdFontFamily::REGULAR, false, special && attached, 0, 0,
+                         (sizes & (1u << i)) ? slot : 0, special && !attached);
+            if (i > 0 && !special) expectedWidth += (sizes & (1u << (i - 1))) ? 9 : 4;
+          }
+          text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) {
+            ASSERT_EQ(line->wordCount(), 4);
+            int minX = 200, maxRight = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+              minX = std::min(minX, static_cast<int>(line->wordXpos(i)));
+              maxRight = std::max(maxRight, static_cast<int>(line->wordXpos(i)) + 8);
+            }
+            EXPECT_EQ(maxRight - minX, expectedWidth);
+          });
+        }
+      }
+    }
+  }
+}
+
+TEST(InlineFontBoundaries, MixedDirectionKeepsNoBreakSpaceWidth) {
+  for (const bool rtl : {false, true}) {
+    GfxRenderer renderer;
+    renderer.fontSpaceWidths[42] = 9;
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    style.textAlignDefined = true;
+    style.isRtl = rtl;
+    style.directionDefined = true;
+    style.textIndentDefined = true;
+    ParsedText text(false, false, style, 0);
+    const auto slot = text.sizeSlotFor(1.5f);
+    text.setSizeSlotFontId(slot, 42);
+    text.addWord("a", EpdFontFamily::REGULAR);
+    text.addWord(" ", EpdFontFamily::REGULAR, false, true);
+    text.addWord("א", EpdFontFamily::REGULAR, false, true, 0, 0, slot);
+    text.addWord("b", EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) {
+      ASSERT_EQ(line->wordCount(), 4);
+      int minX = 200, maxRight = 0;
+      for (uint16_t i = 0; i < line->wordCount(); ++i) {
+        minX = std::min(minX, static_cast<int>(line->wordXpos(i)));
+        const int width = std::string_view(line->wordText(i)) == " " ? 4 : 8;
+        maxRight = std::max(maxRight, static_cast<int>(line->wordXpos(i)) + width);
+      }
+      EXPECT_EQ(maxRight - minX, 37);
+    });
   }
 }
 

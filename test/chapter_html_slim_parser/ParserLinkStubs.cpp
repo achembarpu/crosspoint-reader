@@ -20,7 +20,10 @@ ImageBlock::ImageBlock(const std::string& imagePath, const std::string& srcPath,
 bool ImageDecoderFactory::isFormatSupported(const std::string& path) {
   return Epub::enableGifProbeForTest && path.ends_with(".gif");
 }
-ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const std::string&) { return nullptr; }
+ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const std::string&) {
+  ++Epub::imageDecoderCalls;
+  return nullptr;
+}
 
 void ImageBlock::render(GfxRenderer&, int, int) {}
 void ImageBlock::renderPlaceholder(GfxRenderer&, int, int) const {}

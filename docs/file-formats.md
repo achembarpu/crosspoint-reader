@@ -5,6 +5,10 @@ These formats describe the SD-card cache files under
 All POD fields are written in the ESP32 little-endian representation used by
 `Serialization.h`; strings are length-prefixed UTF-8.
 
+## Image cache revision
+
+`/.crosspoint/.image-cache-v3` is written after a one-time cleanup of recognized generated image caches. It contains `crosspoint-image-cache-v3` without a trailing null. The cleanup preserves progress, cached section layouts, installed fonts and unrecognized files. Extracted images are rebuilt from the book when needed. If cleanup or marker publication fails, the next boot retries. Change the marker name and content when a future image cache format requires the cleanup again. Older firmware does not remove this marker, so returning to the same revision after a downgrade does not repeat the cleanup.
+
 ## `book.bin`
 
 ### Version 10

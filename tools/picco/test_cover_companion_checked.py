@@ -14,7 +14,7 @@ from smoke import PROGRAM, ROOT
 
 
 def run_case(root: Path, name: str, extension: str, fail_cache: str | None = None,
-             source_unreadable: bool = False) -> Path:
+             source_unreadable: bool = False, truncated_bmp: bool = False) -> Path:
     output = root / name
     sd = output / 'sd'
     books = sd / 'books'
@@ -25,6 +25,8 @@ def run_case(root: Path, name: str, extension: str, fail_cache: str | None = Non
     image = Image.linear_gradient('L').resize((120, 200)).convert('RGB')
     cover = books / ('sample.' + extension)
     image.save(cover)
+    if truncated_bmp:
+        cover.write_bytes(cover.read_bytes()[:64])
     if source_unreadable:
         cover.chmod(0)
         assert not os.access(cover, os.R_OK), 'cannot simulate an unreadable cover'
@@ -66,6 +68,10 @@ def main() -> None:
             unreadable_config = run_case(root, extension + '-unreadable', extension, source_unreadable=True)
             unreadable_cache, = unreadable_config.glob('epub_*')
             assert not list(unreadable_cache.glob('thumb_[0-9]*.bmp')), 'unreadable source published a thumbnail'
+            if extension == 'bmp':
+                truncated = run_case(root, 'truncated-bmp', extension, truncated_bmp=True)
+                truncated_cache, = truncated.glob('epub_*')
+                assert not list(truncated_cache.glob('thumb_[0-9]*.bmp')), 'truncated BMP was published'
             print('PASS', extension)
     finally:
         shutil.rmtree(root, ignore_errors=True)
