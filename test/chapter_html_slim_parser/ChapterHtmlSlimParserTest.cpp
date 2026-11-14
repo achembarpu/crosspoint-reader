@@ -706,6 +706,46 @@ TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
   std::filesystem::remove(path);
 }
 
+TEST(SectionPageWrite, RejectsEveryFailedWriteWithoutPublishingSuccess) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-write-failure.bin";
+  Page page;
+  const std::vector<std::string> words{"ordinary"};
+  const std::vector<int16_t> positions{0};
+  const std::vector<EpdFontFamily::Style> styles{EpdFontFamily::REGULAR};
+  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
+  ASSERT_TRUE(block->valid());
+  page.elements.push_back(std::make_unique<PageLine>(std::move(block), -12, 37));
+  page.elements.push_back(std::make_unique<PageHorizontalRule>(20, 2, 3, 4));
+  page.elements.push_back(std::make_unique<PageDropCap>(1, 256, EpdFontFamily::REGULAR, "A", 1, 2));
+  const CssBorderSide sides[4]{};
+  page.elements.push_back(std::make_unique<PageBorderBox>(10, 12, sides, true, 2, 3));
+  ASSERT_TRUE(page.addLink("chapter.xhtml", 1, 2, 3, 4));
+  page.addFootnote("1", "chapter.xhtml#note");
+  size_t writes = 0;
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    HalFileTest::writeCalls = 0;
+    ASSERT_TRUE(page.serialize(file));
+    writes = HalFileTest::writeCalls;
+  }
+  for (bool shortWrite : {false, true}) {
+    for (size_t failed = 0; failed < writes; ++failed) {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "wb"));
+      if (shortWrite) {
+        HalFileTest::writesBeforeShort = static_cast<int>(failed);
+      } else {
+        HalFileTest::writesBeforeFailure = static_cast<int>(failed);
+      }
+      EXPECT_FALSE(page.serialize(file)) << "write " << failed << " of " << writes << ", short=" << shortWrite;
+      HalFileTest::writesBeforeFailure = -1;
+      HalFileTest::writesBeforeShort = -1;
+    }
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
   const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-line-cache.bin";
   const std::vector<std::string> words{"ordinary"};
@@ -717,7 +757,9 @@ TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
+    HalFileTest::writeCalls = 0;
     ASSERT_TRUE(line.serialize(output));
+    EXPECT_EQ(HalFileTest::writeCalls, 5u);
   }
   {
     HalFile input;
