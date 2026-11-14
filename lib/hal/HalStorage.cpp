@@ -15,7 +15,9 @@
 #endif
 
 #include <cassert>
+#include <cstring>
 #include <new>
+#include <string_view>
 
 #if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
 #include "HalPerformanceTrace.h"
@@ -250,19 +252,7 @@ bool HalStorage::visitDirectoryChecked(const char* path, DirectoryVisitor visito
 }
 
 bool HalStorage::isPathDefinitelyAbsent(const std::string& path) {
-  if (path.size() < 2 || path.front() != '/' || path.back() == '/' || path.find('\0') != std::string::npos)
-    return false;
-  size_t start = 1;
-  while (start < path.size()) {
-    const auto end = path.find('/', start);
-    const size_t stop = end == std::string::npos ? path.size() : end;
-    if (stop == start || path[start] == ' ' || path[stop - 1] == ' ' || path[stop - 1] == '.') return false;
-    for (size_t i = start; i < stop; ++i) {
-      const uint8_t c = static_cast<uint8_t>(path[i]);
-      if (c < 0x80 && lfnReservedChar(c)) return false;
-    }
-    start = stop + 1;
-  }
+  if (!checked_destination::validAbsolutePath(path)) return false;
   const size_t slash = path.rfind('/');
   const std::string parent = slash == 0 ? "/" : path.substr(0, slash);
   StorageLock lock;
@@ -270,6 +260,61 @@ bool HalStorage::isPathDefinitelyAbsent(const std::string& path) {
   if (!directory || !directory.isDirectory()) return false;
   const bool absent = checked_destination::definitelyAbsent(
       directory, SDCard.filesystemType(), path.c_str() + slash + 1, parent == "/", {ScanWatchdog::service, nullptr});
+  return directory.close() && absent;
+}
+
+bool HalStorage::isPathDefinitelyAbsentChecked(const char* path) {
+  if (!path) return false;
+  const size_t length = strnlen(path, 769);
+  if (length > 768) return false;
+  const std::string_view view(path, length);
+  if (!checked_destination::validAbsolutePath(view)) return false;
+  const size_t slash = view.rfind('/');
+  const size_t parentLength = slash == 0 ? 1 : slash;
+  auto parent = std::unique_ptr<char[]>(new (std::nothrow) char[parentLength + 1]);
+  if (!parent) {
+    LOG_ERR("HAL", "OOM: storage parent path (%u bytes)", static_cast<unsigned>(parentLength + 1));
+    return false;
+  }
+  memcpy(parent.get(), path, parentLength);
+  parent[parentLength] = '\0';
+  StorageLock lock;
+  FsFile directory = SDCard.open(parent.get());
+  if (!directory || !directory.isDirectory()) return false;
+  const bool absent = checked_destination::definitelyAbsent(directory, SDCard.filesystemType(), path + slash + 1,
+                                                            slash == 0, {ScanWatchdog::service, nullptr});
+  return directory.close() && absent;
+}
+
+bool HalStorage::arePathsDefinitelyAbsentChecked(const char* first, const char* second) {
+  if (!first || !second) return false;
+  const size_t firstLength = strnlen(first, 769);
+  const size_t secondLength = strnlen(second, 769);
+  if (firstLength > 768 || secondLength > 768) return false;
+  const std::string_view firstView(first, firstLength), secondView(second, secondLength);
+  if (!checked_destination::validAbsolutePath(firstView) || !checked_destination::validAbsolutePath(secondView))
+    return false;
+  const size_t slash = firstView.rfind('/');
+  if (slash != secondView.rfind('/') || firstView.substr(0, slash) != secondView.substr(0, slash)) return false;
+  const size_t parentLength = slash == 0 ? 1 : slash;
+  auto parent = std::unique_ptr<char[]>(new (std::nothrow) char[parentLength + 1]);
+  if (!parent) {
+    LOG_ERR("HAL", "OOM: storage parent path (%u bytes)", static_cast<unsigned>(parentLength + 1));
+    return false;
+  }
+  memcpy(parent.get(), first, parentLength);
+  parent[parentLength] = '\0';
+  auto name = std::unique_ptr<char[]>(new (std::nothrow) char[768]);
+  if (!name) {
+    LOG_ERR("HAL", "OOM: storage directory name (768 bytes)");
+    return false;
+  }
+  StorageLock lock;
+  FsFile directory = SDCard.open(parent.get());
+  if (!directory || !directory.isDirectory()) return false;
+  const bool absent = checked_destination::definitelyAbsentPair(directory, SDCard.filesystemType(), first + slash + 1,
+                                                                second + slash + 1, name.get(), 768, slash == 0,
+                                                                {ScanWatchdog::service, nullptr});
   return directory.close() && absent;
 }
 

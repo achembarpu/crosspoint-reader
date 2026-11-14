@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <set>
 #include <vector>
 
 #include "SectionCacheHeader.h"
 #include "SectionPath.h"
+#include "SectionReplacement.h"
 #include "SectionTableWriter.h"
 
 namespace {
@@ -244,4 +247,153 @@ TEST(SectionTableWriter, StopsOnFailedOrShortBatch) {
       EXPECT_EQ(sink.calls, fail + 1);
     }
   }
+}
+
+namespace {
+struct ReplacementStorage {
+  std::map<std::string, int> files;
+  std::set<std::string> unreadable;
+  int renameCalls = 0;
+  int failRename = -1;
+  int failRenameAgain = -1;
+  bool failAfterCopy = false;
+  bool failRemove = false;
+  int absentChecks = 0;
+  int pairChecks = 0;
+  bool exists(const std::string& path) { return !unreadable.count(path) && files.count(path); }
+  bool definitelyAbsent(const std::string& path) {
+    ++absentChecks;
+    return !unreadable.count(path) && !files.count(path);
+  }
+  bool definitelyAbsentBoth(const std::string& first, const std::string& second) {
+    ++pairChecks;
+    return !unreadable.count(first) && !unreadable.count(second) && !files.count(first) && !files.count(second);
+  }
+  bool rename(const std::string& from, const std::string& to) {
+    const int call = renameCalls++;
+    const bool fail = call == failRename || call == failRenameAgain;
+    if (!files.count(from) || files.count(to) || (fail && !failAfterCopy)) return false;
+    files[to] = files[from];
+    if (fail) return false;  // Failure after creating a second name for the same clusters.
+    files.erase(from);
+    return true;
+  }
+  bool remove(const std::string& path) {
+    if (failRemove) return false;
+    return files.erase(path) == 1;
+  }
+  sectionCache::FileRelation relation(const std::string& a, const std::string& b) {
+    if (!exists(a) || !exists(b) || files.at(a) == files.at(b)) return sectionCache::FileRelation::SameOrUnknown;
+    return sectionCache::FileRelation::Different;
+  }
+};
+}  // namespace
+
+TEST(SectionReplacement, PublishesAndRemovesOnlyTheOldFile) {
+  ReplacementStorage storage;
+  storage.files = {{"final", 1}, {"temp", 2}};
+  ASSERT_TRUE(
+      sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 2}}));
+}
+
+TEST(SectionReplacement, FailedRenamesPreserveRecoverableFiles) {
+  for (int failedCall : {0, 1}) {
+    for (bool failAfterCopy : {false, true}) {
+      ReplacementStorage storage;
+      storage.files = {{"final", 1}, {"temp", 2}};
+      storage.failRename = failedCall;
+      storage.failAfterCopy = failAfterCopy;
+      EXPECT_FALSE(
+          sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+      EXPECT_TRUE((storage.files.count("final") && storage.files["final"] == 1) ||
+                  (storage.files.count("backup") && storage.files["backup"] == 1));
+      if (failAfterCopy) {
+        const auto before = storage.files;
+        EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                      std::string("temp"), true));
+        EXPECT_EQ(storage.files, before);
+      }
+    }
+  }
+}
+
+TEST(SectionReplacement, RecoversOnlyWhenCurrentIsDefinitelyAbsent) {
+  ReplacementStorage storage;
+  storage.files = {{"backup", 1}, {"temp", 2}};
+  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
+            sectionCache::RecoveryResult::Restored);
+  EXPECT_EQ(storage.files["final"], 1);
+  storage.files = {{"backup", 1}};
+  storage.unreadable.insert("final");
+  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
+            sectionCache::RecoveryResult::Unavailable);
+  EXPECT_EQ(storage.files["backup"], 1);
+}
+
+TEST(SectionReplacement, CleansOnlyIndependentlyAllocatedRecoveryFiles) {
+  ReplacementStorage storage;
+  storage.files = {{"final", 1}, {"backup", 2}, {"temp", 3}};
+  EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                std::string("temp"), false));
+  ASSERT_TRUE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                               std::string("temp"), true));
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 1}}));
+  storage.files = {{"final", 1}, {"backup", 1}, {"temp", 3}};
+  const auto before = storage.files;
+  EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                std::string("temp"), true));
+  EXPECT_EQ(storage.files, before);
+}
+
+TEST(SectionReplacement, FailedRollbackKeepsBackupAndCanBeRetried) {
+  ReplacementStorage storage;
+  storage.files = {{"final", 1}, {"temp", 2}};
+  storage.failRename = 1;
+  storage.failRenameAgain = 2;
+  EXPECT_FALSE(
+      sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"backup", 1}, {"temp", 2}}));
+  storage.failRename = storage.failRenameAgain = -1;
+  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
+            sectionCache::RecoveryResult::Restored);
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 1}, {"temp", 2}}));
+}
+
+TEST(SectionReplacement, AmbiguousAbsenceAndFailedCleanupPreserveExistingFiles) {
+  ReplacementStorage storage;
+  storage.files = {{"final", 1}, {"backup", 3}, {"temp", 2}};
+  storage.unreadable.insert("backup");
+  const auto before = storage.files;
+  EXPECT_FALSE(
+      sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(storage.files, before);
+  storage.unreadable.clear();
+  storage.files.erase("backup");
+  storage.failRemove = true;
+  EXPECT_TRUE(
+      sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"backup", 1}, {"final", 2}}));
+  storage.failRemove = false;
+  EXPECT_TRUE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                               std::string("temp"), true));
+  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 2}}));
+}
+
+TEST(SectionReplacement, FailedExistenceProbeCannotOverwriteCurrentSection) {
+  ReplacementStorage storage;
+  storage.files = {{"final", 1}, {"temp", 2}};
+  storage.unreadable.insert("final");
+  const auto before = storage.files;
+  EXPECT_FALSE(
+      sectionCache::publishReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(storage.files, before);
+}
+
+TEST(SectionReplacement, MissingSectionAndBackupUseOnePairedCheck) {
+  ReplacementStorage storage;
+  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
+            sectionCache::RecoveryResult::Absent);
+  EXPECT_EQ(storage.pairChecks, 1);
+  EXPECT_EQ(storage.absentChecks, 0);
 }

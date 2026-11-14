@@ -108,6 +108,12 @@ will also rebuild this CSS cache when downgraded.
 
 ## `section.bin`
 
+A rebuild writes `sections/<spine>.bin.part`. During replacement, the previous
+section may temporarily remain as `sections/<spine>.bin.bak`. If replacement is
+interrupted and the section is missing and a backup exists, the reader restores it. If it
+cannot safely distinguish recovery files, it leaves them in place and stops the
+rebuild. The book and reading progress are stored separately.
+
 ### Version 79
 
 Binary layout unchanged from Version 77. Invalidates cached line breaks where closing punctuation followed an explicit hyphen or em dash so those sections re-paginate with the punctuation kept attached.
