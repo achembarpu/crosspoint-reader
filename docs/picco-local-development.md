@@ -62,6 +62,21 @@ app-only web flasher is not affected by that issue. Picco cannot use the
 firmware's SD or Wi-Fi updater. Preserve a stock flash backup and verify the
 selected device and mode before separately authorized flashing.
 
+For an explicitly authorized app-only install over native USB Serial/JTAG, use:
+
+```sh
+.venv/bin/python tools/picco/install.py --port /dev/cu.usbmodem21101 .pio/build/picco/firmware.bin
+```
+
+Use the actual Picco port and a Picco application image. Keep the generated
+`.bin.picco.json` build manifest next to the image when copying it. The installer
+checks the image, build configuration, device revision, flash security,
+capacity, and stock partition table, writes only the app partition, verifies
+the write, and requests a watchdog reboot. Save reading progress first; these
+checks do not measure battery charge or prove runtime behavior. A failure can
+leave the device in download mode or with an incomplete app; preserve the
+recovery and backup data and inspect the error before trying again.
+
 `test-sim` uses a fresh simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
 that reject unmatched requests, log-synchronized input and a bounded timeout. It
 checks book opening, a page turn and saved progress, plus settings navigation and
