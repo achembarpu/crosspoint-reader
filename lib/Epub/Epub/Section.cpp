@@ -603,6 +603,7 @@ sectionCache::AnchorResult Section::findAnchor(const std::string& anchor) const 
 }
 
 int Section::getTocIndexForPage(const int page) const {
+  if (epub->getTocItemsCount() == 0) return -1;
   int selected = epub->getTocIndexForSpineIndex(spineIndex);
   int latestPage = -1;
   struct TocAnchor {
