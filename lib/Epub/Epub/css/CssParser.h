@@ -48,6 +48,7 @@ class CssParser {
     Missing,
     Complete,
     Partial,
+    LowMemory,
     Invalid,
   };
 
@@ -58,7 +59,7 @@ class CssParser {
   };
 
   // Bump when CSS cache format or rules change; section caches are invalidated when this changes
-  static constexpr uint8_t CSS_CACHE_VERSION = 19;
+  static constexpr uint8_t CSS_CACHE_VERSION = 20;
 
   explicit CssParser(std::string cachePath) : cachePath(std::move(cachePath)) {}
   ~CssParser() = default;
@@ -131,7 +132,7 @@ class CssParser {
    */
   bool hasCache() const;
 
-  /** Read the cache header without hydrating its rule map. */
+  /** Validate the cache without hydrating its rule map. */
   CacheStatus inspectCache() const;
 
   /**
