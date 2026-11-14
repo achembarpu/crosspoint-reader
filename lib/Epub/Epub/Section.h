@@ -119,7 +119,8 @@ class Section {
   // estimate (pages so far scaled by totalBytes/bytesConsumed, damped by an EMA) while a giant spine
   // is still building, so "page X of Y" / progress don't read off the small build watermark.
   uint16_t estimatedTotalPages() const;
-  void abandonBuild();
+  // Setup failures can retain the last readable partial for a later retry.
+  void abandonBuild(bool discardPartial = true);
   // A read failure makes the in-progress file unsafe to publish. Stop the
   // build without replacing the last committed section or removing its temp.
   void stopBuildAfterReadFailure();
