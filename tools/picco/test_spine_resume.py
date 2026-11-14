@@ -2,6 +2,7 @@
 """Verify first-open and saved-position behavior for an EPUB text reference."""
 
 import shutil
+import struct
 import tempfile
 import zipfile
 from pathlib import Path
@@ -70,15 +71,27 @@ def main() -> None:
             raise RuntimeError("legacy text progress was not backed up during the format upgrade")
     progress.write_bytes(b"\1\0\0\0")
     check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
-    # An old derived CSS cache is rebuilt without resetting the saved spine.
+    # Recreate a version 19 CSS cache and keep its existing section and legacy
+    # position: the automatic format upgrade must not force repagination.
     css_cache = cache_dirs[0] / "css_rules.cache"
-    css = bytearray(css_cache.read_bytes())
-    css[0] = 19
-    css_cache.write_bytes(css)
-    check("css-cache-upgrade", [r"CSS cache missing, partial, or invalid", r"Loaded cache: 1, 0",
-                                r"SCREEN:.*BODY.*TOKEN"])
-    if css_cache.read_bytes()[0] != 20:
-        raise RuntimeError("old CSS cache was not rebuilt")
+    compact = css_cache.read_bytes()
+    rule_count, style_count = struct.unpack_from("<HH", compact, 2)
+    style_size = 88
+    styles = [compact[6 + i * style_size:6 + (i + 1) * style_size] for i in range(style_count)]
+    pos = 6 + style_count * style_size
+    legacy = bytearray(bytes((19, compact[1])) + struct.pack("<H", rule_count))
+    for _ in range(rule_count):
+        length, style_index = struct.unpack_from("<HH", compact, pos)
+        pos += 4
+        legacy.extend(struct.pack("<H", length) + compact[pos:pos + length] + styles[style_index])
+        pos += length
+    css_cache.write_bytes(legacy)
+    section = cache_dirs[0] / "sections/1.bin"
+    section_before = section.read_bytes()
+    progress.write_bytes(b"\1\0\0\0")
+    check("css-cache-upgrade", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
+    if css_cache.read_bytes()[0] != 20 or section.read_bytes() != section_before:
+        raise RuntimeError("CSS upgrade failed or replaced an unchanged section")
     progress.write_bytes(b"\0\0\0")
     error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]
     run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
