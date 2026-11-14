@@ -13,6 +13,30 @@ constexpr size_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) + s
                                sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 + sizeof(int8_t) +
                                sizeof(uint8_t) + sizeof(uint8_t);
 
+// Read the page and visible-text lookup offsets from the same header read.
+// On success the file is positioned at the requested page. Inline to avoid
+// an extra stack frame on embedded targets.
+template <typename File>
+__attribute__((always_inline)) inline bool seekToPage(File& file, uint32_t page, uint32_t& visibleTextOffset) {
+  const size_t fileSize = file.size();
+  uint32_t offsets[5];
+  if (!file.seek(HEADER_SIZE - sizeof(offsets)) ||
+      file.read(offsets, sizeof(offsets)) != static_cast<int>(sizeof(offsets)))
+    return false;
+
+  const uint64_t pageEntry = static_cast<uint64_t>(offsets[0]) + sizeof(uint32_t) * static_cast<uint64_t>(page);
+  const uint64_t visibleEntry = static_cast<uint64_t>(offsets[4]) + sizeof(uint32_t) * static_cast<uint64_t>(page);
+  uint32_t pagePos = 0;
+  if (offsets[0] < HEADER_SIZE || pageEntry + sizeof(uint32_t) > fileSize || !file.seek(pageEntry) ||
+      file.read(&pagePos, sizeof(pagePos)) != static_cast<int>(sizeof(pagePos)))
+    return false;
+  if (offsets[4] < HEADER_SIZE || visibleEntry + sizeof(uint32_t) > fileSize || !file.seek(visibleEntry) ||
+      file.read(&visibleTextOffset, sizeof(visibleTextOffset)) != static_cast<int>(sizeof(visibleTextOffset)) ||
+      pagePos < HEADER_SIZE || pagePos >= fileSize)
+    return false;
+  return file.seek(pagePos);
+}
+
 enum class LoadResult { Loaded, Rebuild, Unavailable };
 struct Header {
   uint16_t pageCount = 0;
