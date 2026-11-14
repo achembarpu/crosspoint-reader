@@ -7,10 +7,8 @@
 #include <ZipFile.h>
 
 #include <cstring>
-#include <deque>
 #include <limits>
 #include <mutex>
-#include <optional>
 
 #include "FsHelpers.h"
 
@@ -25,6 +23,28 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
+
+// Chunked so book indexing does not require a single large contiguous block.
+class TocSpineMap {
+  static constexpr size_t SLAB_SIZE = 256;
+  std::unique_ptr<std::unique_ptr<int16_t[]>[]> slabs;
+
+ public:
+  bool allocate(const size_t count) {
+    const size_t slabCount = (count + SLAB_SIZE - 1) / SLAB_SIZE;
+    slabs = makeUniqueNoThrow<std::unique_ptr<int16_t[]>[]>(slabCount);
+    if (!slabs) return false;
+    for (size_t i = 0; i < slabCount; ++i) {
+      const size_t entries = std::min(SLAB_SIZE, count - i * SLAB_SIZE);
+      slabs[i] = makeUniqueNoThrow<int16_t[]>(entries);
+      if (!slabs[i]) return false;
+      std::fill_n(slabs[i].get(), entries, -1);
+    }
+    return true;
+  }
+
+  int16_t& operator[](const size_t index) { return slabs[index / SLAB_SIZE][index % SLAB_SIZE]; }
+};
 
 // Entry (de)serializers, templated so they run over HalFile and the Buffered*
 // wrappers alike (two instantiations each -- a few hundred bytes of flash, in
@@ -471,8 +491,12 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     std::unique_ptr<TocSpinePair[]> sparseMap;
     if (tocCount > 0 && static_cast<uint32_t>(tocCount) * 2 < spineCount)
       sparseMap = makeUniqueNoThrow<TocSpinePair[]>(tocCount);
-    std::optional<std::deque<int16_t>> denseMap;
-    if (tocCount > 0 && !sparseMap) denseMap.emplace(spineCount, -1);
+    TocSpineMap denseMap;
+    const bool useDenseMap = tocCount > 0 && !sparseMap;
+    if (useDenseMap && !denseMap.allocate(spineCount)) {
+      LOG_ERR("BMC", "Could not allocate TOC-to-spine map");
+      return failBuild();
+    }
     size_t sparseCount = 0;
     tocHref.reserve(maxTocHref);
     if (!prepareHrefIndex()) return failBuild();
@@ -484,8 +508,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
       if (spineIndex < 0 || spineIndex >= spineCount) continue;
       if (sparseMap) {
         sparseMap[sparseCount++] = {static_cast<uint16_t>(spineIndex), static_cast<uint16_t>(j)};
-      } else if ((*denseMap)[spineIndex] == -1) {
-        (*denseMap)[spineIndex] = static_cast<int16_t>(j);
+      } else if (denseMap[spineIndex] == -1) {
+        denseMap[spineIndex] = static_cast<int16_t>(j);
       }
     }
     if (sparseMap) {
@@ -541,8 +565,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
         while (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex < i) ++sparsePosition;
         if (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex == i)
           spineEntry.tocIndex = static_cast<int16_t>(sparseMap[sparsePosition].tocIndex);
-      } else if (denseMap) {
-        spineEntry.tocIndex = (*denseMap)[i];
+      } else if (useDenseMap) {
+        spineEntry.tocIndex = denseMap[i];
       }
       if (spineEntry.tocIndex == -1) {
         if (isZip) {

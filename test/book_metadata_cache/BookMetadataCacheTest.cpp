@@ -180,8 +180,9 @@ TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan)
           writer.createTocEntry("reverse", chapterHref(i == count - 1 ? 5 : i), "", 1);
       }
       ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
-      // Three buffered build streams allocate before the index's slab table.
-      heap::failNothrowArrayAfter = failure >= 0 ? 3 + failure : -1;
+      // Three stream buffers and, for the dense case, the TOC map precede the index.
+      const int denseAllocations = count == 257 ? 1 + (count + 255) / 256 : 0;
+      heap::failNothrowArrayAfter = failure >= 0 ? 3 + denseAllocations + failure : -1;
       const bool checkRelease = count == 5000 && failure == -1;
       if (checkRelease) {
         heap::live = heap::liveAtReplace = 0;
@@ -206,6 +207,45 @@ TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan)
         EXPECT_EQ(bytes, expected);
       std::filesystem::remove_all(dir);
     }
+  }
+}
+
+TEST(BookMetadataCacheIndex, DenseMapAllocationFailurePreservesOldCacheAndCanRetry) {
+  constexpr int spineCount = 513;
+  for (int failure = 0; failure < 4; ++failure) {
+    const auto dir = cacheDir() + "_" + std::to_string(failure);
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    zipEntrySizes.clear();
+    BookMetadataCache writer(dir);
+    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+    for (int i = 0; i < spineCount; ++i) {
+      zipEntrySizes[chapterHref(i)] = 1000;
+      writer.createSpineEntry(chapterHref(i));
+    }
+    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+    for (int i = 0; i < 257; ++i) writer.createTocEntry("chapter", chapterHref(i), "", 1);
+    ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+    std::ofstream(dir + "/book.bin", std::ios::binary) << "old book";
+    std::ofstream(dir + "/progress.bin", std::ios::binary) << "saved position";
+
+    // Fail the slab table or one of its three data slabs, after the stream buffers.
+    heap::failNothrowArrayAfter = 3 + failure;
+    EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
+    EXPECT_EQ(heap::failNothrowArrayAfter, -1);
+    std::ifstream book(dir + "/book.bin", std::ios::binary);
+    std::ifstream progress(dir + "/progress.bin", std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(book), {}), "old book");
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(progress), {}), "saved position");
+    EXPECT_FALSE(std::filesystem::exists(dir + "/book.bin.tmp"));
+
+    ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+    BookMetadataCache reader(dir);
+    ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
+    EXPECT_EQ(reader.getSpineEntry(0).tocIndex, 0);
+    EXPECT_EQ(reader.getSpineEntry(255).tocIndex, 255);
+    EXPECT_EQ(reader.getSpineEntry(256).tocIndex, 256);
+    EXPECT_EQ(reader.getSpineEntry(512).tocIndex, 256);
   }
 }
 
