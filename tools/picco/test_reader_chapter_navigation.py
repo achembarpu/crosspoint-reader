@@ -22,7 +22,8 @@ def make_fixture(path: Path, *omitted: int) -> None:
             target.writestr(item, data)
 
 
-def make_anchor_fixture(path: Path) -> None:
+def make_anchor_fixture(path: Path, *, omit_first: bool = False, missing: bool = False, duplicate: bool = False,
+                        extra: bool = False) -> None:
     with zipfile.ZipFile(smoke.FIXTURE) as source, zipfile.ZipFile(path, "w") as target:
         for item in source.infolist():
             data = source.read(item.filename)
@@ -30,12 +31,23 @@ def make_anchor_fixture(path: Path) -> None:
                 parts = data.split(b"<p>", 4)
                 assert len(parts) == 5
                 data = b"<p>".join(parts[:4]) + b'<p id="middle">' + parts[4]
+                if extra:
+                    head, marker, tail = data.partition(b'<p id="middle">')
+                    assert marker and b"<p>" in tail
+                    data = head + marker + tail.replace(b"<p>", b'<p id="other">', 1)
+                if duplicate:
+                    data = data.replace(b"<p>", b'<span id="middle"></span><p>', 1)
             elif item.filename == "OEBPS/toc.ncx":
                 marker = b'<navPoint id="navPoint-2"'
+                anchor = b"missing" if missing else b"middle"
                 entry = (b'<navPoint id="mid" playOrder="2"><navLabel><text>Middle</text></navLabel>'
-                         b'<content src="chapter0.xhtml#middle"/></navPoint>')
+                         b'<content src="chapter0.xhtml#' + anchor + b'"/></navPoint>')
                 assert data.count(marker) == 1
                 data = data.replace(marker, entry + marker)
+                if omit_first:
+                    data, count = re.subn(rb'\s*<navPoint id="navPoint-1".*?</navPoint>', b'', data,
+                                          flags=re.DOTALL)
+                    assert count == 1
             target.writestr(item, data)
 
 
@@ -54,10 +66,18 @@ def main() -> None:
     front_single = root / "front-single.epub"
     middle = root / "middle.epub"
     anchored = root / "anchored.epub"
+    first_anchor = root / "first-anchor.epub"
+    missing_anchor = root / "missing-anchor.epub"
+    duplicate_anchor = root / "duplicate-anchor.epub"
+    corrupt_anchor = root / "corrupt-anchor.epub"
     make_fixture(front, 1)
     make_fixture(front_single, 1, 3)
     make_fixture(middle, 2)
     make_anchor_fixture(anchored)
+    make_anchor_fixture(first_anchor, omit_first=True)
+    make_anchor_fixture(missing_anchor, omit_first=True, missing=True)
+    make_anchor_fixture(duplicate_anchor, omit_first=True, duplicate=True)
+    make_anchor_fixture(corrupt_anchor, omit_first=True, extra=True)
 
     enter = ["0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
              "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/[0-9]+",
@@ -79,6 +99,34 @@ def main() -> None:
         "500:TAP:37,650", "0:WAIT:Progress saved: spine=0 offset=0 page=0", "500:QUIT",
     ], [], [], anchored)
     assert_position(root, "same-spine-anchors", 0)
+    smoke.run_scenario(root, "first-anchor-next", enter + [
+        "500:TAP:442,650", "0:WAIT:Progress saved: spine=0 offset=[1-9][0-9]* page=[1-9][0-9]*", "1000:QUIT",
+    ], [], [], first_anchor)
+    assert_position(root, "first-anchor-next", 0)
+    first_progress, = (root / "first-anchor-next").rglob("progress.bin")
+    assert int.from_bytes(first_progress.read_bytes()[2:4], "little") > 0
+    smoke.run_scenario(root, "missing-anchor-next", enter + [
+        "500:TAP:442,650", "0:WAIT:Progress saved: spine=1", "1000:QUIT",
+    ], [], [], missing_anchor)
+    assert_position(root, "missing-anchor-next", 1)
+    duplicate_enter = enter[:-2] + ["500:DOWN", "0:WAIT:SCREEN:.*2/7", "500:DOWN", "0:WAIT:SCREEN:.*3/7"] + enter[-2:]
+    smoke.run_scenario(root, "duplicate-anchor-next", duplicate_enter + [
+        "500:TAP:442,650", "0:WAIT:Progress saved: spine=1", "1000:QUIT",
+    ], [], [], duplicate_anchor)
+    assert_position(root, "duplicate-anchor-next", 1)
+    smoke.run_scenario(root, "corrupt-anchor-next", enter + ["500:QUIT"], [], [], corrupt_anchor)
+    section, = (root / "corrupt-anchor-next").rglob("sections/0.bin")
+    data = bytearray(section.read_bytes())
+    marker = b"\x06\x00\x00\x00middle"
+    position = data.find(marker)
+    assert position >= 2 and data.find(marker, position + 1) == -1
+    assert int.from_bytes(data[position - 2:position], "little") == 2
+    data[position - 2:position] = (1).to_bytes(2, "little")
+    section.write_bytes(data)
+    smoke.run_scenario(root, "corrupt-anchor-next", enter + [
+        "500:TAP:442,650", "0:WAIT:Progress saved: spine=1", "1000:QUIT",
+    ], [], [], corrupt_anchor)
+    assert_position(root, "corrupt-anchor-next", 1)
     for orientation in range(4):
         name = f"front-orientation-{orientation}"
         settings = root / name / "sd/.crosspoint/settings.json"

@@ -606,7 +606,8 @@ sectionCache::AnchorResult Section::findAnchor(const std::string& anchor) const 
   return getPageForAnchor(anchor);
 }
 
-int Section::getTocIndexForPage(const int page) const {
+int Section::getTocIndexForPage(const int page, bool* fallbackAnchorAhead) const {
+  if (fallbackAnchorAhead) *fallbackAnchorAhead = false;
   if (epub->getTocItemsCount() == 0) return -1;
   int selected = epub->getTocIndexForSpineIndex(spineIndex);
   const int fallback = selected;
@@ -630,11 +631,15 @@ int Section::getTocIndexForPage(const int page) const {
   size_t maxAnchorLength = 0;
   size_t count = 0;
   bool diskValid = true;
+  bool mapComplete = true;
+  bool foundFutureFallback = false;
   const auto considerAnchor = [&](std::string_view anchor, const uint16_t anchorPage, const bool fromDisk) {
     const size_t hash = std::hash<std::string_view>{}(anchor);
     for (size_t i = 0; i < count; ++i) {
       if (targets[i].hash != hash || epub->getTocItem(targets[i].index).anchor != anchor) continue;
       const int resolvedPage = fromDisk ? findAnchorDuringBuild(anchor).value_or(anchorPage) : anchorPage;
+      if (fallbackAnchorAhead && fromDisk && targets[i].index == fallback && resolvedPage > page)
+        foundFutureFallback = true;
       if (resolvedPage <= page &&
           (resolvedPage > latestPage || (resolvedPage == latestPage && targets[i].index > selected))) {
         selected = targets[i].index;
@@ -690,6 +695,7 @@ int Section::getTocIndexForPage(const int page) const {
         }
         if (key && anchorPage < anchorPages) considerAnchor(std::string_view(key, length), anchorPage, true);
       }
+      if (fallbackAnchorAhead && diskValid && anchorReader->position() != anchorEnd) mapComplete = false;
       if (!diskValid) LOG_ERR("SCT", "Failed to read TOC anchor map");
     }
     count = 0;
@@ -723,6 +729,10 @@ int Section::getTocIndexForPage(const int page) const {
     }
   }
   if (count > 0) resolveBatch();
+  // A live rebuild can still be replacing the old map's page numbers.
+  if (fallbackAnchorAhead && !build_ && anchorReader && diskValid && mapComplete && page >= 0 && page < anchorPages &&
+      latestPage < 0 && selected == fallback && foundFutureFallback)
+    *fallbackAnchorAhead = true;
   return selected;
 }
 
