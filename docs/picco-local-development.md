@@ -47,6 +47,7 @@ mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-image-reflow # verify image positions through layout changes
 mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-picco-diagnostics # diagnostic protocol, controls and analysis
+mise run test-picco-image-version # image descriptor revision and dirty-state checks
 mise run test-picco-developer-web # developer settings web API and save failure
 mise run test-picco-upload # fake uploader and nonexistent port only
 mise run test-host      # upstream and Picco host regression tests
@@ -61,6 +62,12 @@ reports that it can overwrite the vendor bootloader and part of NVS. The
 app-only web flasher is not affected by that issue. Picco cannot use the
 firmware's SD or Wi-Fi updater. Preserve a stock flash backup and verify the
 selected device and mode before separately authorized flashing.
+
+The ESP-IDF image descriptor reports the CrossPoint version and the first 12
+characters of the Git commit; `-dirty` means the checkout had local changes at
+build time. This is separate from the version displayed in CrossPoint. Picco
+builds require Git and a readable commit, and check the descriptor before
+writing their install manifest.
 
 For an explicitly authorized app-only install over native USB Serial/JTAG, use:
 
