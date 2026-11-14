@@ -6,6 +6,7 @@
 #include <Utf8.h>
 #include <ZipFile.h>
 
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -495,58 +496,83 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
 /* ============= READING / LOADING FUNCTIONS ================ */
 
-bool BookMetadataCache::load() {
+BookMetadataCache::LoadResult BookMetadataCache::load() {
   loaded = false;
-  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
-    return false;
-  }
+  windowFirst = -1;
+  windowStartCount = 0;
+  bookSize = 0;
+  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) return LoadResult::Rebuild;
 
-  const auto rejectCache = [&] {
-    // Explicit close() required: member variable persists beyond function scope
+  const auto fail = [this](const LoadResult result) {
     bookFile.close();
-    return false;
+    return result;
   };
+  const size_t fileSize = bookFile.size();
+  constexpr size_t minHeaderBytes =
+      sizeof(BOOK_CACHE_VERSION) + sizeof(lutOffset) + sizeof(spineCount) + sizeof(tocCount) + 5 * sizeof(uint32_t);
+  if (fileSize < minHeaderBytes) return fail(LoadResult::Rebuild);
+
   uint8_t version = 0;
-  if (!serialization::tryReadPod(bookFile, version) || version != BOOK_CACHE_VERSION) {
+  if (!serialization::tryReadPod(bookFile, version)) return fail(LoadResult::Unavailable);
+  if (version != BOOK_CACHE_VERSION) {
     LOG_DBG("BMC", "Cache version mismatch: expected %d, got %d", BOOK_CACHE_VERSION, version);
-    return rejectCache();
+    return fail(LoadResult::Rebuild);
   }
 
   if (!serialization::tryReadPod(bookFile, lutOffset) || !serialization::tryReadPod(bookFile, spineCount) ||
-      !serialization::tryReadPod(bookFile, tocCount) ||
-      !serialization::tryReadString(bookFile, coreMetadata.title, lutOffset) ||
-      !serialization::tryReadString(bookFile, coreMetadata.author, lutOffset) ||
-      !serialization::tryReadString(bookFile, coreMetadata.language, lutOffset) ||
-      !serialization::tryReadString(bookFile, coreMetadata.coverItemHref, lutOffset) ||
-      !serialization::tryReadString(bookFile, coreMetadata.textReferenceHref, lutOffset) ||
-      bookFile.position() != lutOffset) {
-    return rejectCache();
-  }
+      !serialization::tryReadPod(bookFile, tocCount))
+    return fail(LoadResult::Unavailable);
 
-  // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
-  const size_t fileSize = bookFile.size();
   const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
-  if (lutOffset > fileSize || lutSize > fileSize - lutOffset || !bookFile.seek(lutOffset + lutSize)) {
-    return rejectCache();
-  }
-  windowStarts.clear();
-  bookSize = 0;
-  windowFirst = -1;
-  windowStarts.reserve((spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW);
-  for (uint16_t i = 0; i < spineCount; i++) {
-    if (i % SIZE_WINDOW == 0) windowStarts.push_back(bookSize);
-    uint32_t hrefLen;
-    int16_t tocIndex;
-    if (!serialization::tryReadPod(bookFile, hrefLen) || hrefLen > fileSize - bookFile.position() ||
-        !bookFile.seekCur(hrefLen) || !serialization::tryReadPod(bookFile, bookSize) ||
-        !serialization::tryReadPod(bookFile, tocIndex)) {
-      return rejectCache();
+  if (lutOffset < minHeaderBytes || lutOffset > fileSize || lutSize > fileSize - lutOffset)
+    return fail(LoadResult::Rebuild);
+  const auto readMetadata = [this](std::string& value) {
+    const size_t pos = bookFile.position();
+    return pos <= lutOffset && lutOffset - pos >= sizeof(uint32_t) &&
+           serialization::tryReadString(bookFile, value, lutOffset - pos - sizeof(uint32_t));
+  };
+  if (!readMetadata(coreMetadata.title) || !readMetadata(coreMetadata.author) || !readMetadata(coreMetadata.language) ||
+      !readMetadata(coreMetadata.coverItemHref) || !readMetadata(coreMetadata.textReferenceHref))
+    return fail(LoadResult::Unavailable);
+
+  if (bookFile.position() != lutOffset) return fail(LoadResult::Rebuild);
+
+  // Spine entries follow the LUTs in index order. Skip hrefs without loading them.
+  size_t pos = static_cast<size_t>(lutOffset) + lutSize;
+  constexpr size_t trailerBytes = sizeof(uint32_t) + sizeof(int16_t);
+  constexpr size_t minSpineEntryBytes = sizeof(uint32_t) + trailerBytes;
+  if (spineCount > (fileSize - pos) / minSpineEntryBytes) return fail(LoadResult::Rebuild);
+
+  const uint16_t neededWindows = (spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW;
+  if (neededWindows > windowStartCapacity) {
+    windowStarts.reset();
+    windowStartCapacity = 0;
+    windowStarts = makeUniqueNoThrow<uint32_t[]>(neededWindows);
+    if (!windowStarts) {
+      LOG_ERR("BMC", "Could not allocate chapter size windows");
+      return fail(LoadResult::Unavailable);
     }
+    windowStartCapacity = neededWindows;
+  }
+  if (!bookFile.seek(pos)) return fail(LoadResult::Unavailable);
+  for (uint16_t i = 0; i < spineCount; i++) {
+    if (fileSize - pos < minSpineEntryBytes) return fail(LoadResult::Rebuild);
+    if (i % SIZE_WINDOW == 0) windowStarts[i / SIZE_WINDOW] = bookSize;
+    uint32_t hrefLength = 0;
+    if (!serialization::tryReadPod(bookFile, hrefLength)) return fail(LoadResult::Unavailable);
+    if (hrefLength > fileSize - pos - minSpineEntryBytes) return fail(LoadResult::Rebuild);
+    const size_t trailerPos = pos + sizeof(hrefLength) + hrefLength;
+    uint8_t trailer[trailerBytes];
+    if (!bookFile.seek(trailerPos) || bookFile.read(trailer, sizeof(trailer)) != sizeof(trailer))
+      return fail(LoadResult::Unavailable);
+    memcpy(&bookSize, trailer, sizeof(bookSize));
+    pos = trailerPos + sizeof(trailer);
   }
 
+  windowStartCount = neededWindows;
   loaded = true;
   LOG_DBG("BMC", "Loaded cache data: %d spine, %d TOC entries", spineCount, tocCount);
-  return true;
+  return LoadResult::Loaded;
 }
 
 uint32_t BookMetadataCache::getCumulativeSize(const int index) const {
@@ -585,8 +611,9 @@ int BookMetadataCache::getSpineIndexForSize(const uint32_t size) const {
   if (!loaded || spineCount == 0 || size > bookSize) return -1;
   // windowStarts[w] is the total through item w * SIZE_WINDOW - 1, so the answer lies in the window
   // before the first start that reaches `size`. Its last total comes from RAM and always reaches it.
-  const auto next = std::lower_bound(windowStarts.begin() + 1, windowStarts.end(), size);
-  const int first = static_cast<int>(next - windowStarts.begin() - 1) * SIZE_WINDOW;
+  const auto* begin = windowStarts.get();
+  const auto* next = std::lower_bound(begin + 1, begin + windowStartCount, size);
+  const int first = static_cast<int>(next - begin - 1) * SIZE_WINDOW;
   const int last = std::min<int>(spineCount, first + SIZE_WINDOW) - 1;
   std::lock_guard<std::mutex> lock(sizeWindowLock);
   // One refill attempt; on failure every total in the window falls back below `size`, as before.

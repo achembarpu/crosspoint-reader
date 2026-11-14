@@ -123,12 +123,51 @@ TEST(BookMetadataCacheBuild, TocMapFailurePreservesBookAndProgressAndAllowsRetry
 
   ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
   BookMetadataCache reader(dir);
-  ASSERT_TRUE(reader.load());
+  ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(reader.getSpineEntry(254).tocIndex, 0);
   EXPECT_EQ(reader.getSpineEntry(255).tocIndex, 1);
   EXPECT_EQ(reader.getSpineEntry(256).tocIndex, 2);
   EXPECT_EQ(reader.getSpineEntry(511).tocIndex, 2);
   EXPECT_EQ(reader.getSpineEntry(512).tocIndex, 4);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+}
+
+TEST(BookMetadataCacheSizes, ChapterWindowAllocationFailurePreservesFilesAndAllowsRetry) {
+  const ScopedTempDir tempDir;
+  const auto dir = tempDir.path().string();
+  buildBook(dir, 3);
+  BookMetadataCache cache(dir);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+
+  constexpr int savedSpine = 4096;
+  const auto cumulative = buildBook(dir, 5000);
+  const std::string previousBook = readFile(dir + "/book.bin");
+  const std::string progress("\x00\x10\x08\x00\x21\x00\x38\x01\x00\x00", 10);
+  std::ofstream(dir + "/progress.bin", std::ios::binary) << progress;
+
+  heap::failNothrowArrayAfter = 0;
+  const auto failed = cache.load();
+  const int pendingFault = heap::failNothrowArrayAfter;
+  heap::failNothrowArrayAfter = -1;
+  EXPECT_EQ(failed, BookMetadataCache::LoadResult::Unavailable);
+  EXPECT_EQ(pendingFault, -1);
+  EXPECT_FALSE(cache.isLoaded());
+  EXPECT_EQ(cache.getSpineIndexForSize(cumulative[savedSpine - 1] + 1), -1);
+  EXPECT_EQ(readFile(dir + "/book.bin"), previousBook);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
+
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(cache.getSpineEntry(savedSpine).href, chapterHref(savedSpine));
+  EXPECT_EQ(cache.getSpineIndexForSize(cumulative[savedSpine - 1] + 1), savedSpine);
+
+  // A later load of the same-sized book should reuse the array.
+  heap::failNothrowArrayAfter = 0;
+  const auto reloaded = cache.load();
+  const int unusedFault = heap::failNothrowArrayAfter;
+  heap::failNothrowArrayAfter = -1;
+  EXPECT_EQ(reloaded, BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(unusedFault, 0);
+  EXPECT_EQ(cache.getCumulativeSize(4999), cumulative.back());
   EXPECT_EQ(readFile(dir + "/progress.bin"), progress);
 }
 
@@ -142,7 +181,7 @@ TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
     BookMetadataCache cache(cacheDir);
     heap::live = 0;
     heap::counting = true;
-    EXPECT_TRUE(cache.load());
+    EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
     const size_t loaded = heap::live;
     for (int i = 0; i < spineCount; i++) EXPECT_EQ(cache.getCumulativeSize(i), cumulative[i]) << "spine " << i;
     EXPECT_EQ(heap::live, loaded) << spineCount << " chapters";
@@ -163,7 +202,7 @@ TEST(BookMetadataCacheSizes, TruncatedWindowFallsBackToTheTotalBeforeIt) {
   const size_t href = bytes.find(chapterHref(64));
   ASSERT_NE(href, std::string::npos);
   BookMetadataCache cache(cacheDir);
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getCumulativeSize(0), cumulative[0]);
   std::filesystem::resize_file(path, href + chapterHref(64).size());  // just before item 64's size
   EXPECT_EQ(cache.getCumulativeSize(63), cumulative[63]);
@@ -178,13 +217,14 @@ TEST(BookMetadataCacheSizes, TruncatedWindowFallsBackToTheTotalBeforeIt) {
 
 // The lookup answers what a scan of every item answers, for every boundary, and reads at most one window.
 TEST(BookMetadataCacheSizes, SpineIndexForSizeMatchesLinearScan) {
-  for (const int spineCount : {100, 5000}) {
+  for (const int spineCount : {1, 31, 32, 33, 100, 5000}) {
     const ScopedTempDir tempDir;
     const auto cacheDir = tempDir.path().string();
     const std::vector<uint32_t> cumulative = buildBook(cacheDir, spineCount);
     BookMetadataCache scanned(cacheDir);
     BookMetadataCache cache(cacheDir);
-    ASSERT_TRUE(scanned.load() && cache.load());
+    ASSERT_EQ(scanned.load(), BookMetadataCache::LoadResult::Loaded);
+    ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
     std::vector<uint32_t> totals;
     for (int i = 0; i < spineCount; i++) totals.push_back(scanned.getCumulativeSize(i));
     const uint32_t bookSize = cumulative.back();
@@ -220,6 +260,6 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
       chapterHref(0), "", 1);
   ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
   ASSERT_TRUE(cache.buildBookBin("book.epub", {}));
-  ASSERT_TRUE(cache.load());
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
 }

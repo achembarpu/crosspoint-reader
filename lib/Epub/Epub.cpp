@@ -498,8 +498,9 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     return false;
   }
 
-  // Try to load existing cache first
-  if (bookMetadataCache->load()) {
+  const auto metadataResult = bookMetadataCache->load();
+  if (metadataResult == BookMetadataCache::LoadResult::Unavailable) return false;
+  if (metadataResult == BookMetadataCache::LoadResult::Loaded) {
     if (Txt::isTxtOrMd(filepath)) {
       if (!Txt::validateCache(filepath, cachePath, bookMetadataCache->getCumulativeSize(0))) {
         LOG_DBG("EBP", "TXT/MD cache invalid or outdated: %s", filepath.c_str());
@@ -544,7 +545,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
         }
         bookMetadataCache.reset();
         bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
-        if (!bookMetadataCache || !bookMetadataCache->load()) {
+        if (!bookMetadataCache || bookMetadataCache->load() != BookMetadataCache::LoadResult::Loaded) {
           LOG_ERR("EBP", "Failed to reload cache after CSS rebuild");
           return false;
         }
@@ -672,7 +673,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // Reload the cache from disk so it's in the correct state
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
-  if (!bookMetadataCache || !bookMetadataCache->load()) {
+  if (!bookMetadataCache || bookMetadataCache->load() != BookMetadataCache::LoadResult::Loaded) {
     LOG_ERR("EBP", "Failed to reload cache after writing");
     return false;
   }
@@ -691,7 +692,7 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
   }
 
   auto metadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
-  if (metadataCache && metadataCache->load()) {
+  if (metadataCache && metadataCache->load() == BookMetadataCache::LoadResult::Loaded) {
     title = metadataCache->coreMetadata.title;
     author = metadataCache->coreMetadata.author;
     return true;

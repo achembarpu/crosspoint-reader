@@ -226,7 +226,7 @@ bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePat
   bookMetadataCache->cleanupTmpFiles();
 
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
-  if (!bookMetadataCache || !bookMetadataCache->load()) {
+  if (!bookMetadataCache || bookMetadataCache->load() != BookMetadataCache::LoadResult::Loaded) {
     LOG_ERR("TXT", "Failed to reload cache after build");
     return false;
   }

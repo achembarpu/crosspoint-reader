@@ -7,7 +7,6 @@
 #include <deque>
 #include <memory>
 #include <string>
-#include <vector>
 
 class BookMetadataCache {
  public:
@@ -65,7 +64,9 @@ class BookMetadataCache {
 
   // Cumulative spine sizes stay in book.bin; RAM holds every SIZE_WINDOW-th one and one window.
   static constexpr int SIZE_WINDOW = 32;
-  std::vector<uint32_t> windowStarts;  // total before item w * SIZE_WINDOW
+  std::unique_ptr<uint32_t[]> windowStarts;  // total before item w * SIZE_WINDOW
+  uint16_t windowStartCount = 0;
+  uint16_t windowStartCapacity = 0;
   uint32_t bookSize = 0;
   mutable int windowFirst = -1;
   mutable uint32_t window[SIZE_WINDOW] = {};
@@ -119,7 +120,8 @@ class BookMetadataCache {
   bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
 
   // Reading phase (read mode)
-  bool load();
+  enum class LoadResult { Loaded, Rebuild, Unavailable };
+  LoadResult load();
   SpineEntry getSpineEntry(int index);
   TocEntry getTocEntry(int index);
   // Cumulative byte size up to and including the given spine item (0 if out of range
