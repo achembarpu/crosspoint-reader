@@ -18,6 +18,7 @@
 
 bool XtcReaderActivity::loadBook() {
   loadProgressError = false;
+  lastSavedPage.reset();
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
   if (!loadedXtc) {
     LOG_ERR("XTR", "Failed to allocate XTC object");
@@ -42,6 +43,7 @@ bool XtcReaderActivity::loadBook() {
   if (dataSize >= 4) {
     currentPage = static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
                   (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+    if (dataSize == 4 && currentPage < xtc->getPageCount()) lastSavedPage = currentPage;
     if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) currentPage = xtc->getPageCount() - 1;
     LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
   }
@@ -114,8 +116,7 @@ void XtcReaderActivity::renderBook() {
     return;
   }
 
-  renderPage();
-  saveProgress();
+  if (renderPage()) saveProgress();
 }
 
 XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
@@ -189,7 +190,7 @@ void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const Stat
   GUI.drawStatusBar(renderer, progress, pageInfo.currentPage, pageInfo.pageCount, pageInfo.title, paddingBottom);
 }
 
-void XtcReaderActivity::renderPage() {
+bool XtcReaderActivity::renderPage() {
   const uint16_t pageWidth = xtc->getPageWidth();
   const uint16_t pageHeight = xtc->getPageHeight();
   const uint8_t bitDepth = xtc->getBitDepth();
@@ -207,7 +208,7 @@ void XtcReaderActivity::renderPage() {
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_MEMORY_ERROR), true, EpdFontFamily::BOLD);
     renderer.displayBuffer();
-    return;
+    return false;
   }
 
   size_t bytesRead = xtc->loadPage(currentPage, pageBuffer, pageBufferSize);
@@ -218,7 +219,7 @@ void XtcReaderActivity::renderPage() {
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
     renderer.displayBuffer();
-    return;
+    return false;
   }
 
   renderer.clearScreen();
@@ -305,7 +306,7 @@ void XtcReaderActivity::renderPage() {
 
     LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale)", currentPage + 1, xtc->getPageCount());
     markPageRendered();
-    return;
+    return true;
   } else {
     const size_t srcRowBytes = (pageWidth + 7) / 8;
 
@@ -336,6 +337,7 @@ void XtcReaderActivity::renderPage() {
 
   LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", currentPage + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();
+  return true;
 }
 
 bool XtcReaderActivity::pageTurn(bool isForward) {
@@ -376,16 +378,19 @@ void XtcReaderActivity::onReturnFromEndOfBook() {
   }
 }
 
-void XtcReaderActivity::saveProgress() const {
-  if (!xtc) return;
+void XtcReaderActivity::saveProgress() {
+  if (!xtc || (lastSavedPage && *lastSavedPage == currentPage)) return;
   uint8_t data[4];
   data[0] = currentPage & 0xFF;
   data[1] = (currentPage >> 8) & 0xFF;
   data[2] = (currentPage >> 16) & 0xFF;
   data[3] = (currentPage >> 24) & 0xFF;
   if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
+    lastSavedPage.reset();
     LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
     GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+  } else {
+    lastSavedPage = currentPage;
   }
 }
 
