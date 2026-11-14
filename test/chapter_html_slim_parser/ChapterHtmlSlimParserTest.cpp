@@ -2125,8 +2125,56 @@ TEST_F(ChapterWidowOrphanTest, CarriedReferenceKeepsItsFootnote) {
     EXPECT_EQ(pages[0]->footnotes.size(), repeated ? 2u : 1u);
     EXPECT_TRUE(std::any_of(pages[0]->footnotes.begin(), pages[0]->footnotes.end(),
                             [](const auto& note) { return strcmp(note.href, "#other") == 0; }));
+    ASSERT_EQ(parser.currentPage->links.size(), 1u);
+    ASSERT_EQ(pages[0]->links.size(), repeated ? 2u : 1u);
+    EXPECT_STREQ(parser.currentPage->links[0].href, "#note");
     EXPECT_EQ(parser.currentPage->links[0].y, 0);
   }
+}
+
+TEST_F(ChapterWidowOrphanTest, CarriedLinksKeepOrderAndCoordinates) {
+  paragraph(1);
+  paragraph(1);
+  parser.currentPageNextY = 32;
+  parser.recentLineCount = 2;
+  parser.recentLineOffsets[0] = 0;
+  parser.recentLineOffsets[1] = 10;
+  ASSERT_TRUE(parser.currentPage->addLink("#stay", 1, 0, 8, 16));
+  ASSERT_TRUE(parser.currentPage->addLink("#first", 2, 16, 9, 12));
+  ASSERT_TRUE(parser.currentPage->addLink("#second", 3, 20, 10, 12));
+  ASSERT_TRUE(parser.canCarry(1));
+  parser.breakPageCarryingLines(1, 1, 20);
+  ASSERT_EQ(pages.size(), 1u);
+  ASSERT_EQ(pages[0]->links.size(), 1u);
+  EXPECT_STREQ(pages[0]->links[0].href, "#stay");
+  ASSERT_EQ(parser.currentPage->links.size(), 2u);
+  EXPECT_STREQ(parser.currentPage->links[0].href, "#first");
+  EXPECT_EQ(parser.currentPage->links[0].x, 2);
+  EXPECT_EQ(parser.currentPage->links[0].y, 0);
+  EXPECT_STREQ(parser.currentPage->links[1].href, "#second");
+  EXPECT_EQ(parser.currentPage->links[1].x, 3);
+  EXPECT_EQ(parser.currentPage->links[1].y, 4);
+}
+
+TEST_F(ChapterWidowOrphanTest, StopAfterEmittingPageDiscardsCarriedLinks) {
+  paragraph(1);
+  paragraph(1);
+  parser.currentPageNextY = 32;
+  parser.recentLineCount = 2;
+  parser.recentLineOffsets[0] = 0;
+  parser.recentLineOffsets[1] = 10;
+  ASSERT_TRUE(parser.currentPage->addLink("#stay", 1, 0, 8, 16));
+  ASSERT_TRUE(parser.currentPage->addLink("#carry", 2, 16, 9, 12));
+  parser.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+    pages.push_back(std::move(page));
+    parser.requestStop();
+  };
+  ASSERT_TRUE(parser.canCarry(1));
+  parser.breakPageCarryingLines(1, 1, 20);
+  ASSERT_EQ(pages.size(), 1u);
+  ASSERT_EQ(pages[0]->links.size(), 1u);
+  EXPECT_STREQ(pages[0]->links[0].href, "#stay");
+  EXPECT_FALSE(parser.currentPage);
 }
 
 TEST_F(ChapterPageBreakTest, TerminalBreakAfterDoesNotCreateEmptyPage) {
