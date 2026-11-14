@@ -77,6 +77,15 @@ def main() -> None:
         "500:SWITCH_ON", "800:SWITCH_OFF", "1200:QUIT",
     ], [r"Entering activity: SettingsList", r"Slide switch on", r"Slide switch off"],
         ["settings.bmp"])
+    run_scenario(root, "backup-instructions", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,560",
+        "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
+        "0:WAIT:SCREEN:.*Prepare USB backup", "200:TAP:180,450",
+        "0:WAIT:SCREEN:.*This screen does not confirm download",
+        "300:SHOT:{output}/backup.bmp", "400:TAP:25,60",
+        "0:WAIT:SCREEN:.*USB diagnostics.*Prepare USB backup", "500:QUIT",
+    ], [r"Entering activity: PiccoBackup", r"SCREEN:.*docs/picco-backup-recovery",
+        r"SCREEN:.*does not confirm download"], ["backup.bmp"])
     # Reopen the same simulated card to verify both persistence and UI control.
     settings_steps = [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
