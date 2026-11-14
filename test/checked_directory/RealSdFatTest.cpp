@@ -56,6 +56,19 @@ void check(const char* path, bool exfat) {
   }
   FsVolume volume;
   assert(volume.begin(&dev));
+  auto source = volume.open("/source.bin", O_CREAT | O_RDWR);
+  auto destination = volume.open("/destination.bin", O_CREAT | O_RDWR);
+  assert(source && destination && source.write("old", 3) == 3 && destination.write("new", 3) == 3);
+  assert(source.close() && destination.close());
+  assert(!volume.rename("/source.bin", "/destination.bin"));
+  source = volume.open("/source.bin");
+  destination = volume.open("/destination.bin");
+  char oldBytes[3], newBytes[3];
+  assert(source.read(oldBytes, sizeof(oldBytes)) == 3 && destination.read(newBytes, sizeof(newBytes)) == 3);
+  assert(memcmp(oldBytes, "old", 3) == 0 && memcmp(newBytes, "new", 3) == 0);
+  assert(source.close() && destination.close());
+  assert(volume.rename("/source.bin", "/moved.bin"));
+  assert(volume.remove("/moved.bin") && volume.remove("/destination.bin"));
   assert(volume.mkdir("/My Books"));
   auto book = volume.open("/My Books/Book.epub", O_CREAT | O_RDWR);
   assert(book && book.close());
@@ -100,6 +113,20 @@ void check(const char* path, bool exfat) {
   }));
   assert(count == 60);
   assert(checked_destination::definitelyAbsent(cache, volume.fatType(), "a-new-book.epub", false));
+  assert(checked_destination::definitelyAbsentPair(cache, volume.fatType(), "0.bin", "0.bin.bak", name, sizeof(name),
+                                                   false));
+  assert(!checked_destination::definitelyAbsentPair(cache, volume.fatType(), "0.bin", "backup.bin", name, sizeof(name),
+                                                    false));
+  auto section = volume.open("/.crosspoint/epub_123/0.bin", O_CREAT | O_RDWR);
+  assert(section && section.close());
+  assert(!checked_destination::definitelyAbsentPair(cache, volume.fatType(), "0.bin", "0.bin.bak", name, sizeof(name),
+                                                    false));
+  assert(volume.remove("/.crosspoint/epub_123/0.bin"));
+  auto backup = volume.open("/.crosspoint/epub_123/0.bin.bak", O_CREAT | O_RDWR);
+  assert(backup && backup.close());
+  assert(!checked_destination::definitelyAbsentPair(cache, volume.fatType(), "0.bin", "0.bin.bak", name, sizeof(name),
+                                                    false));
+  assert(volume.remove("/.crosspoint/epub_123/0.bin.bak"));
   assert(!checked_destination::definitelyAbsent(cache, volume.fatType(), "LONG_FILENAME_0.CACHE", false));
   const char* unicodePath = "/.crosspoint/epub_123/\xc3\xa4rger.epub";
   auto unicode = volume.open(unicodePath, O_CREAT | O_RDWR);
@@ -124,6 +151,8 @@ void check(const char* path, bool exfat) {
     auto byAlias = volume.open(path.c_str());
     assert(byAlias && byAlias.close());
     assert(!checked_destination::definitelyAbsent(cache, volume.fatType(), alias.c_str(), false));
+    assert(!checked_destination::definitelyAbsentPair(cache, volume.fatType(), alias.c_str(), "0.bin.bak", name,
+                                                      sizeof(name), false));
   }
   assert(cache.close());
   auto root = volume.open("/");
@@ -150,10 +179,18 @@ void check(const char* path, bool exfat) {
   assert(faultDir && faultDir.isDirectory());
   dev.failReads = true;
   assert(!checked_destination::definitelyAbsent(faultDir, faultVolume.fatType(), "new-book.epub", false));
+  assert(!checked_destination::definitelyAbsentPair(faultDir, faultVolume.fatType(), "0.bin", "0.bin.bak", name,
+                                                    sizeof(name), false));
   dev.failReads = false;
   faultDir.close();
 }
 int main(int argc, char** argv) {
+  assert(checked_destination::validAbsolutePath("/dir/book.epub"));
+  assert(checked_destination::validAbsolutePath("/book.epub"));
+  for (const auto path : {"", "/", "relative", "/dir/", "/dir//book", "/ dir/book", "/dir./book", "/dir/a?b"})
+    assert(!checked_destination::validAbsolutePath(path));
+  const std::string embeddedNull("/dir/a\0b", 8);
+  assert(!checked_destination::validAbsolutePath(embeddedNull));
   assert(argc == 3);
   check(argv[1], false);
   check(argv[2], true);

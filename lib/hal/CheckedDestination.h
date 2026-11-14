@@ -9,10 +9,28 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 
 #include "CheckedDirectory.h"
 
 namespace checked_destination {
+inline bool validAbsolutePath(std::string_view path) {
+  if (path.size() < 2 || path.front() != '/' || path.back() == '/' || path.find('\0') != std::string_view::npos)
+    return false;
+  size_t start = 1;
+  while (start < path.size()) {
+    const auto end = path.find('/', start);
+    const size_t stop = end == std::string_view::npos ? path.size() : end;
+    if (stop == start || path[start] == ' ' || path[stop - 1] == ' ' || path[stop - 1] == '.') return false;
+    for (size_t i = start; i < stop; ++i) {
+      const uint8_t c = static_cast<uint8_t>(path[i]);
+      if (c < 0x80 && lfnReservedChar(c)) return false;
+    }
+    start = stop + 1;
+  }
+  return true;
+}
+
 // Compare UTF-16 units using the same uppercase table as pinned SdFat.
 inline bool equivalent(const char* lhs, const char* rhs, bool& valid) {
 #if !USE_UTF8_LONG_NAMES
@@ -86,6 +104,31 @@ bool definitelyAbsent(File& dir, uint8_t type, const char* leaf, bool root, chec
       },
       hasAlias ? alias : nullptr, &aliasCollision, root, service);
   return complete && valid && !collision && !aliasCollision;
+}
+
+// The second leaf must not have an 8.3 spelling; this lets one raw FAT scan
+// detect the first leaf's short alias while checking both long names.
+template <typename File>
+bool definitelyAbsentPair(File& dir, uint8_t type, const char* first, const char* second, char* name, size_t nameSize,
+                          bool root, checked_directory::Service service = {}) {
+  uint8_t firstAlias[11], secondAlias[11];
+  const bool hasFirstAlias = shortName(first, firstAlias);
+  if (shortName(second, secondAlias)) return false;
+  bool valid = true, firstFound = false, secondFound = false, aliasFound = false;
+  (void)equivalent(first, first, valid);
+  if (!valid) return false;
+  (void)equivalent(second, second, valid);
+  if (!valid) return false;
+  if (!name || nameSize < 768) return false;
+  const bool complete = checked_directory::visit(
+      dir, type, name, nameSize,
+      [&](const char* entry, bool) {
+        if (equivalent(first, entry, valid)) firstFound = true;
+        if (valid && equivalent(second, entry, valid)) secondFound = true;
+        return valid;
+      },
+      hasFirstAlias ? firstAlias : nullptr, &aliasFound, root, service);
+  return complete && valid && !firstFound && !secondFound && !aliasFound;
 }
 
 // Cache and progress keys are hashes of the path spelling, while FAT lookup is
