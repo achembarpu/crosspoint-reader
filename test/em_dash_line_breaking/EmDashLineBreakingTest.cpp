@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -336,6 +337,28 @@ TEST(Justification, BalancedOptionAvoidsVeryShortLastLines) {
   text.layoutAndExtractLines(renderer, 0, 160,
                              [&](std::unique_ptr<TextBlock> line, auto) { lineSizes.push_back(line->wordCount()); });
   EXPECT_EQ(lineSizes, (std::vector<size_t>{5, 2}));
+}
+
+TEST(Alignment, RaggedTextAvoidsSingleWordFinalLineWithoutStretchingGaps) {
+  for (const auto alignment : {CssTextAlign::Left, CssTextAlign::Right}) {
+    GfxRenderer renderer;
+    BlockStyle style;
+    style.alignment = alignment;
+    style.textIndentDefined = true;
+    ParsedText text(false, false, style, 0);
+    for (const char* word : {"aaaaa", "bbbbbb", "ccccccc", "dddddd", "eeeeee", "fff", "g", "hhhh"}) {
+      text.addWord(word, EpdFontFamily::REGULAR);
+    }
+    std::vector<size_t> lineSizes;
+    text.layoutAndExtractLines(renderer, 0, 160, [&](std::unique_ptr<TextBlock> line, auto) {
+      lineSizes.push_back(line->wordCount());
+      for (size_t i = 1; i < line->wordCount(); ++i) {
+        const int naturalAdvance = static_cast<int>(std::strlen(line->wordText(i - 1))) * 8 + 4;
+        EXPECT_EQ(line->wordXpos(i) - line->wordXpos(i - 1), naturalAdvance);
+      }
+    });
+    EXPECT_EQ(lineSizes, (std::vector<size_t>{3, 3, 2}));
+  }
 }
 
 TEST(Justification, SparseRtlLineStaysAnchoredAtRight) {
