@@ -41,6 +41,7 @@ def make_fixture(root: Path, kind: str) -> Path:
 def setup(root: Path, name: str, gray: bool) -> Path:
     config = root / name / 'sd/.crosspoint'
     config.mkdir(parents=True)
+    (config / ".image-cache-v3").write_text("crosspoint-image-cache-v3")
     (config / 'settings.json').write_text(json.dumps({'uiTheme': 4, 'homeCoverGrayscale': int(gray)}))
     (config / 'recent.json').write_text(json.dumps({'books': [{'path': '/books/sample.epub',
         'title': 'Synthetic cover', 'author': 'Test', 'coverBmpPath': ''}]}))
@@ -63,6 +64,20 @@ def main() -> None:
         run(root, kind + '-mono', fixture, False)
         mono_cache, = mono_config.glob('epub_*')
         mono, = mono_cache.glob('thumb_[0-9]*.bmp')
+
+        corrupt = root / (kind + '-corrupt.epub')
+        with zipfile.ZipFile(fixture) as source, zipfile.ZipFile(corrupt, 'w') as output:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename.startswith('OPS/images/preferred art.'):
+                    data = b'not a valid image'
+                output.writestr(item, data)
+        corrupt_config = setup(root, kind + '-corrupt', True)
+        run(root, kind + '-corrupt', corrupt, False)
+        log = (root / (kind + '-corrupt') / 'simulator.log').read_text()
+        assert log.count(f'Converting {kind.upper() if kind == "gif" else "JPEG"} to ') == 1
+        corrupt_cache, = corrupt_config.glob('epub_*')
+        assert not list(corrupt_cache.glob('thumb_[0-9]*.bmp'))
 
         failed_config = setup(root, kind + '-mono-only-fails', False)
         failed_cache = failed_config / mono_cache.name

@@ -17,7 +17,7 @@ bool clearBookDerivedCache(const std::string& cacheRoot);
 bool invalidateBookDerivedCache(const std::string& path);
 
 // Recovery after the affected path is unreadable: remove only known derived
-// files from every generated book-cache directory, preserving saved state.
+// files from every generated book-cache directory and root image caches, preserving saved state.
 // The caller must hold exclusive storage access and retain the recovery record
 // unless this returns true.
 bool invalidateAllBookDerivedCaches();
@@ -27,3 +27,9 @@ bool isBookCacheDirectoryName(const char* name);
 
 // Delete a local book and its local clipping state after the file is removed.
 bool removeBookFile(const std::string& path);
+
+// Removes recognized generated image caches, preserving book state and original user files.
+bool clearAllImageCaches();
+
+// Remove only the generated JPEG sleep-image scratch files.
+bool clearSleepImageScratch();

@@ -43,6 +43,7 @@ def fixture_for(root: Path, name: str, size: tuple[int, int]) -> Path:
 def setup(root: Path, name: str, gray: bool) -> Path:
     config = root / name / 'sd/.crosspoint'
     config.mkdir(parents=True)
+    (config / ".image-cache-v3").write_text("crosspoint-image-cache-v3")
     (config / 'settings.json').write_text(json.dumps({'uiTheme': 4, 'homeCoverGrayscale': int(gray)}))
     (config / 'recent.json').write_text(json.dumps({'books': [{'path': '/books/sample.epub',
         'title': 'Synthetic cover', 'author': 'Test', 'coverBmpPath': ''}]}))

@@ -13,8 +13,7 @@ The source notices are in [licenses/fonts.txt](../licenses/fonts.txt).
 
 ## Installing Fonts
 
-There are three ways to install `.cpfont` fonts. Direct TTF/OTF/TTC loading uses
-the manual SD card copy method below.
+There are three ways to install `.cpfont` fonts. Devices with external RAM can also load direct TTF/OTF/TTC fonts.
 
 ### Option 1: Download from device (recommended)
 
@@ -36,7 +35,7 @@ it. If a different file size reveals a pending update, the menu says **Update**.
 1. Start **File Transfer** and connect through **Join Network** or **Create Hotspot**
 2. Open the web interface URL shown on the reader
 3. Navigate to the **Fonts** tab
-4. Upload `.cpfont` files using the upload form
+4. Upload `.cpfont` files using the upload form. Devices with external RAM also accept `.ttf` and `.otf` files; choose the folder containing the family. Copy `.ttc` files manually.
 
 ### Option 3: Manual SD card copy
 
@@ -90,9 +89,7 @@ file in the same family folder takes priority over TTF/OTF/TTC files, so keep
 the two formats in separate folders. If both font roots contain the same family
 name, the copy in `/.fonts/` takes priority.
 
-Direct fonts use the standard reader sizes: 12, 14, 16, and 18 pt. The **Fonts**
-tab in File Transfer accepts `.cpfont` files only. Copy direct fonts to the SD
-card instead. To remove a loose font file, delete that file from the SD card.
+Direct fonts offer whole-point sizes from 8 through 22 pt. The **Fonts** tab in File Transfer accepts `.ttf` and `.otf` uploads on devices with external RAM; copy `.ttc` files to the SD card instead. To remove a loose font file, delete that file from the SD card.
 The Fonts page can delete families stored in subfolders.
 
 ## Non-Latin Scripts Fallback in the User Interface

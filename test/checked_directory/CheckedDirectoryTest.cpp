@@ -75,9 +75,9 @@ int main() {
   assert(classify("progress.bin.tmp", false) == Kind::Keep);
   assert(classify("links.bin", false) == Kind::Keep);
   assert(classify("notes.txt", false) == Kind::Keep);
-  assert(classify("img_4_2.PNG", false) == Kind::File);
+  assert(classify("img_4_2.PNG", false) == Kind::ImageFile);
   assert(classify("img_4_user.PNG", false) == Kind::Keep);
-  assert(classify("thumb_240.bmp", false) == Kind::File);
+  assert(classify("thumb_240.bmp", false) == Kind::ImageFile);
   assert(classify("sections", true) == Kind::Directory);
   assert(classify("unknown", true) == Kind::Keep);
   Dir fatDir{{fat(".", 0x10), fat("..", 0x10), fat("BOOK    BIN"), fat("PROGRESSBIN")},

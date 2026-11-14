@@ -1,5 +1,6 @@
 #include "ChapterHtmlSlimParser.h"
 
+#include <CheckedImageFile.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -697,7 +698,7 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
   if (effectivePreserveWhitespace) {
     currentTextBlock->suppressFirstLineIndent();
     auto& style = currentTextBlock->getBlockStyle();
-    if (style.alignment == CssTextAlign::Justify) style.alignment = CssTextAlign::Left;
+    if (cssIsJustified(style.alignment)) style.alignment = CssTextAlign::Left;
   }
 
   // Determine font style from depth-based tracking and CSS effective style
@@ -1733,16 +1734,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->imagePopupFired = true;
                   self->popupFn();
                 }
-                HalFile cachedImageFile;
+                CheckedImageFile cachedImageFile("EHP", cachedImagePath);
                 bool extractSuccess = false;
-                if (Storage.openFileForWrite("EHP", cachedImagePath, cachedImageFile)) {
+                if (cachedImageFile.open()) {
                   {
                     // Same 32 KB inflate window as the probe; the popup is already up.
                     GfxRenderer::FrameBufferLoan extractLoan(self->renderer);
                     extractSuccess = self->epub->readItemContentsToStream(resolvedPath, cachedImageFile, 4096);
                   }
-                  cachedImageFile.flush();
-                  cachedImageFile.close();
+                  extractSuccess = extractSuccess && cachedImageFile.publishReplacing();
                 }
                 if (extractSuccess) {
                   // Retry to absorb SD-card sync latency on slow cards, and to close

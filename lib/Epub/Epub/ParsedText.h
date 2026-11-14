@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "WordStore.h"
@@ -56,6 +57,9 @@ class ParsedText {
   int32_t sizeSlotFontIds[MAX_SIZE_SLOTS] = {};
   uint8_t sizeSlotCount = 1;
   int wordFontId(size_t wordIndex, int blockFontId) const;
+  int boundaryAdvance(const GfxRenderer& renderer, int blockFontId, size_t leftIndex, size_t rightIndex,
+                      std::string_view left, std::string_view right, EpdFontFamily::Style leftStyle, bool continues,
+                      bool noSpaceBefore) const;
   std::vector<std::string> linkTargets;
   // Zero-based visible Unicode-codepoint offsets in the spine body, stored as
   // uint16_t deltas from a shared base to keep this layout-only metadata small.

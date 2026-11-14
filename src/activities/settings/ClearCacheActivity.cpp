@@ -15,11 +15,12 @@ void ClearCacheActivity::onEnter() {
 
   state = WARNING;
   const char* options[] = {tr(STR_CANCEL), tr(STR_CLEAR_BUTTON)};
-  confirmPopup.showMessage(tr(STR_CLEAR_READING_CACHE), tr(STR_CLEAR_CACHE_WARNING_2), options, 2, 0, [this](int idx) {
-    if (idx == 1) {
-      beginClear();
-    }
-  });
+  confirmPopup.showMessage(tr(STR_CLEAR_READING_CACHE), tr(STR_CLEAR_CACHE_PRESERVES_PROGRESS), options, 2, 0,
+                           [this](int idx) {
+                             if (idx == 1) {
+                               beginClear();
+                             }
+                           });
   requestUpdate();
 }
 
@@ -47,11 +48,6 @@ void ClearCacheActivity::render(RenderLock&&) {
 
   if (state == SUCCESS) {
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - 20, tr(STR_CACHE_CLEARED), true, EpdFontFamily::BOLD);
-    std::string resultText = std::to_string(clearedCount) + " " + std::string(tr(STR_ITEMS_REMOVED));
-    if (failedCount > 0) {
-      resultText += ", " + std::to_string(failedCount) + " " + std::string(tr(STR_FAILED_LOWER));
-    }
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 10, resultText.c_str());
 
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -82,49 +78,17 @@ void ClearCacheActivity::beginClear() {
 }
 
 void ClearCacheActivity::clearCache() {
-  LOG_DBG("CLEAR_CACHE", "Clearing cache...");
-
-  // Open .crosspoint directory
-  auto root = Storage.open("/.crosspoint");
-  if (!root || !root.isDirectory()) {
-    LOG_DBG("CLEAR_CACHE", "Failed to open cache directory");
-    if (root) root.close();
-    state = FAILED;
-    requestUpdate();
-    return;
+  LOG_DBG("CLEAR_CACHE", "Clearing derived reading caches");
+  bool cleared;
+  {
+    HalStorage::ExclusiveStorage lock;
+    cleared = invalidateAllBookDerivedCaches();
   }
-
-  clearedCount = 0;
-  failedCount = 0;
-  char name[128];
-
-  // Iterate through all entries in the directory
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
-    file.getName(name, sizeof(name));
-    String itemName(name);
-
-    // Only delete directories matching known book cache names.
-    if (file.isDirectory() && isBookCacheDirectoryName(itemName.c_str())) {
-      String fullPath = "/.crosspoint/" + itemName;
-      LOG_DBG("CLEAR_CACHE", "Removing cache: %s", fullPath.c_str());
-
-      file.close();  // Close before attempting to delete
-
-      if (Storage.removeDir(fullPath.c_str())) {
-        clearedCount++;
-      } else {
-        LOG_ERR("CLEAR_CACHE", "Failed to remove: %s", fullPath.c_str());
-        failedCount++;
-      }
-    } else {
-      file.close();
-    }
+  {
+    RenderLock lock(*this);
+    state = cleared ? SUCCESS : FAILED;
   }
-  root.close();
-
-  LOG_DBG("CLEAR_CACHE", "Cache cleared: %d removed, %d failed", clearedCount, failedCount);
-
-  state = SUCCESS;
+  if (!cleared) LOG_ERR("CLEAR_CACHE", "Failed to clear derived reading caches");
   requestUpdate();
 }
 

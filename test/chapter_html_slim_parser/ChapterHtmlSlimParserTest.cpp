@@ -79,7 +79,10 @@ class ChapterHtmlSlimParserTest : public ::testing::TestWithParam<const char*> {
                                &cssParser};
 
   void SetUp() override { parser.currentTextBlock = std::make_unique<ParsedText>(); }
-  void TearDown() override { Epub::enableGifProbeForTest = false; }
+  void TearDown() override {
+    Epub::enableGifProbeForTest = false;
+    Epub::imageDecoderCalls = 0;
+  }
 
   // Lays out a body fragment through the cached-page path and joins its words the way a
   // clipping does: '\n' at a paragraph start, ' ' across a source gap, nothing otherwise.
@@ -194,6 +197,26 @@ TEST_F(ChapterHtmlSlimParserTest, StreamsGifDimensionsWithoutExtractingPayload) 
   EXPECT_EQ(parser.epub->fullExtractions, 0u);
   EXPECT_FALSE(std::filesystem::exists(imagePath));
   std::filesystem::remove(imagePath);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, FailedImageExtractionCloseDoesNotPublishCache) {
+  parser.epub = std::make_shared<Epub>();
+  parser.epub->imageBytes = {'X'};  // Force both header probes to fail and exercise extraction.
+  parser.imageRendering = 0;
+  const auto imagePath = std::filesystem::temp_directory_path() / "crosspoint-gif-close-failure-0.gif";
+  std::filesystem::remove(imagePath);
+  std::filesystem::remove(imagePath.string() + ".tmp");
+  parser.imageBasePath = imagePath.string().substr(0, imagePath.string().size() - 5);
+  Epub::enableGifProbeForTest = true;
+  HalFileTest::failNextClose = true;
+  const char* attrs[] = {"src", "probe.gif", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "body", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "img", attrs);
+  HalFileTest::failNextClose = false;
+  EXPECT_EQ(parser.epub->fullExtractions, 1u);
+  EXPECT_EQ(Epub::imageDecoderCalls, 0u);
+  EXPECT_FALSE(std::filesystem::exists(imagePath));
+  EXPECT_FALSE(std::filesystem::exists(imagePath.string() + ".tmp"));
 }
 
 TEST(ImageSourcePosition, ReadsTaggedNamesAndFindsImagesAfterText) {

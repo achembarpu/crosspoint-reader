@@ -105,7 +105,12 @@ class GfxRenderer {
     const auto found = fontAscenders.find(fontId);
     return found == fontAscenders.end() ? 12 : found->second;
   }
-  int getSpaceWidth(int, EpdFontFamily::Style) const { return 4; }
+  std::map<int, int> fontSpaceWidths;
+  std::map<int, int> fontKerningAdjustments;
+  int getSpaceWidth(int fontId, EpdFontFamily::Style) const {
+    const auto found = fontSpaceWidths.find(fontId);
+    return found == fontSpaceWidths.end() ? 4 : found->second;
+  }
   bool sdFont = false;
   mutable size_t coldMeasurements = 0;
   mutable std::set<std::tuple<int, uint8_t, uint32_t>> preparedAdvances;
@@ -123,13 +128,16 @@ class GfxRenderer {
     }
     return width;
   }
-  int getKerning(int, uint32_t left, uint32_t right, EpdFontFamily::Style style, int8_t tracking = 0) const {
+  int getKerning(int fontId, uint32_t left, uint32_t right, EpdFontFamily::Style style, int8_t tracking = 0) const {
     ++kerningCalls;
-    return trackingBetween(left, right, tracking) +
+    const auto found = fontKerningAdjustments.find(fontId);
+    return (found == fontKerningAdjustments.end() ? 0 : found->second) + trackingBetween(left, right, tracking) +
            (boundarySensitive ? static_cast<int>((left + right + static_cast<int>(style)) % 3) - 1 : 0);
   }
-  int getSpaceAdvance(int, uint32_t left, uint32_t right, EpdFontFamily::Style style) const {
+  int getSpaceAdvance(int fontId, uint32_t left, uint32_t right, EpdFontFamily::Style style) const {
     ++spaceAdvanceCalls;
+    const auto found = fontSpaceWidths.find(fontId);
+    if (found != fontSpaceWidths.end()) return found->second;
     return boundarySensitive ? 2 + (left + right + static_cast<int>(style)) % 5 : 4;
   }
   bool isSdCardFont(int) const { return sdFont; }

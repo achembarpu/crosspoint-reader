@@ -3,6 +3,7 @@
 #include <Bitmap.h>
 #include <BitmapHelpers.h>
 #include <BmpToBmpConverter.h>
+#include <CheckedImageFile.h>
 #include <Epub.h>
 #include <Epub/converters/PngToFramebufferConverter.h>
 #include <FontCacheManager.h>
@@ -689,13 +690,8 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
                             (thresholds ? "|t" : "") + "|dither2";
     const std::string cachePath = "/.crosspoint/sleep_" + std::to_string(std::hash<std::string>{}(key)) + ".bmp";
     if (!Storage.exists(cachePath.c_str())) {
-      const std::string tmpPath = cachePath + ".tmp";
-      HalFile out;
-      bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
-                BmpToBmpConverter::bmpFileToBmpStream(file, out, crop, thresholds);
-      if (out.isOpen()) ok = out.close() && ok;
-      ok = ok && Storage.rename(tmpPath.c_str(), cachePath.c_str());
-      if (!ok) Storage.remove(tmpPath.c_str());
+      CheckedImageFile output("SLP", cachePath);
+      if (output.open() && BmpToBmpConverter::bmpFileToBmpStream(file, output, crop, thresholds)) output.publish();
     }
     HalFile cached;
     if (Storage.openFileForRead("SLP", cachePath, cached)) {

@@ -78,13 +78,47 @@ bool removeDerived(const char* name, bool isDir, void* context) {
   const auto kind = book_cache_derived::classify(name, isDir);
   if (kind == book_cache_derived::Kind::Keep) return true;
   const std::string path = static_cast<DerivedRoot*>(context)->path + "/" + name;
-  if (kind == book_cache_derived::Kind::File) return Storage.remove(path.c_str());
+  if (kind == book_cache_derived::Kind::File || kind == book_cache_derived::Kind::ImageFile)
+    return Storage.remove(path.c_str());
   GeneratedDirectory directory{path, !strcasecmp(name, "sections")};
   return Storage.visitDirectoryChecked(path.c_str(), removeGeneratedChild, &directory);
 }
 
+bool removeImageCache(const char* name, bool isDir, void* context) {
+  if (book_cache_derived::classify(name, isDir) != book_cache_derived::Kind::ImageFile) return true;
+  const auto& root = static_cast<DerivedRoot*>(context)->path;
+  return Storage.remove((root + "/" + name).c_str());
+}
+
+bool removeSleepImageScratch(const char* name, bool isDir, void*) {
+  if (isDir || strncasecmp(name, "sleep_image_", 12)) return true;
+  const char* suffix = name + 12;
+  if (!book_cache_derived::digits(suffix) || *suffix++ != '_' || !book_cache_derived::digits(suffix) ||
+      (strcasecmp(suffix, ".pxc") && strcasecmp(suffix, ".pxc.tmp")))
+    return true;
+  return Storage.remove((std::string("/.crosspoint/") + name).c_str());
+}
+
+bool clearImageCacheEntry(const char* name, bool isDir, void*) {
+  if (!isDir) {
+    if (!strncasecmp(name, "sleep_image_", 12)) return removeSleepImageScratch(name, isDir, nullptr);
+    if (strncasecmp(name, "sleep_", 6)) return true;
+    const char* suffix = name + 6;
+    if (!book_cache_derived::digits(suffix) || (strcasecmp(suffix, ".bmp") && strcasecmp(suffix, ".bmp.tmp")))
+      return true;
+    return Storage.remove((std::string("/.crosspoint/") + name).c_str());
+  }
+  const char* suffix = nullptr;
+  if (!strncasecmp(name, "epub_", 5)) suffix = name + 5;
+  if (!strncasecmp(name, "xtc_", 4) || !strncasecmp(name, "txt_", 4)) suffix = name + 4;
+  if (!suffix || !book_cache_derived::digits(suffix) || *suffix != '\0') return true;
+  const std::string root = std::string("/.crosspoint/") + name;
+  DerivedRoot context{root};
+  return Storage.visitDirectoryChecked(root.c_str(), removeImageCache, &context);
+}
+
 bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
-  if (!isDir) return true;
+  if (!isDir) return clearImageCacheEntry(name, false, nullptr);
   const char* suffix = nullptr;
   if (!strncasecmp(name, "epub_", 5)) suffix = name + 5;
   if (!strncasecmp(name, "xtc_", 4) || !strncasecmp(name, "txt_", 4)) suffix = name + 4;
@@ -128,6 +162,16 @@ bool invalidateBookDerivedCache(const std::string& path) {
   }
 
   return clearBookDerivedCache(root);
+}
+
+bool clearSleepImageScratch() {
+  HalStorage::ExclusiveStorage lock;
+  return Storage.visitDirectoryChecked("/.crosspoint", removeSleepImageScratch, nullptr);
+}
+
+bool clearAllImageCaches() {
+  HalStorage::ExclusiveStorage lock;
+  return Storage.visitDirectoryChecked("/.crosspoint", clearImageCacheEntry, nullptr);
 }
 
 bool invalidateAllBookDerivedCaches() {
