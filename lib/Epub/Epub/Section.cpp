@@ -1211,34 +1211,12 @@ std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
-    return std::nullopt;
-  }
-
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (page >= count) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  const uint32_t entryOffset = visibleLutOffset + static_cast<uint32_t>(page) * sizeof(uint32_t);
-  if (visibleLutOffset < HEADER_SIZE || entryOffset + sizeof(uint32_t) > f.size()) {
-    return std::nullopt;
-  }
-
-  f.seek(entryOffset);
+  if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
   uint32_t result;
-  serialization::readPod(f, result);
+  if (!sectionCache::readVisibleTextOffset(f, page, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, result)) {
+    LOG_ERR("SCT", "Failed to read visible-text offset for page %u", page);
+    return std::nullopt;
+  }
   return result;
 }
 
@@ -1267,30 +1245,16 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
+  if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
+  sectionCache::VisibleTextHeader header;
+  if (!sectionCache::readVisibleTextHeader(f, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header)) {
+    LOG_ERR("SCT", "Failed to read visible-text lookup header");
     return std::nullopt;
   }
-
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
-  }
-  const bool partial = version == SECTION_FILE_PARTIAL_VERSION;
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  if (visibleLutOffset < HEADER_SIZE || visibleLutOffset + static_cast<uint32_t>(count) * sizeof(uint32_t) > f.size()) {
-    return std::nullopt;
-  }
+  if (header.pageCount == 0) return std::nullopt;
+  const bool partial = header.partial;
+  const uint16_t count = header.pageCount;
+  const uint32_t visibleLutOffset = header.tableOffset;
 
   if (!f.seek(visibleLutOffset)) {
     LOG_ERR("SCT", "Failed to seek visible-text LUT");

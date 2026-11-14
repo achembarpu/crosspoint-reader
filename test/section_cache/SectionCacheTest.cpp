@@ -406,3 +406,53 @@ TEST(SectionReplacement, MissingSectionAndBackupUseOnePairedCheck) {
   EXPECT_EQ(storage.pairChecks, 1);
   EXPECT_EQ(storage.absentChecks, 0);
 }
+
+TEST(SectionVisibleText, ReadsTheRequestedOffsetWithOneHeaderRead) {
+  ReaderRenderSpec spec;
+  auto file = fixture(spec, false);
+  const uint32_t first = 120, second = 240;
+  std::memcpy(file.data.data() + 48, &first, sizeof(first));
+  std::memcpy(file.data.data() + 52, &second, sizeof(second));
+  uint32_t result = 999;
+  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 1, 74, 208, result));
+  EXPECT_EQ(result, 240u);
+  EXPECT_EQ(file.reads, 2u);
+  EXPECT_EQ(file.seeks, 1u);
+
+  file = fixture(spec, true);
+  std::memcpy(file.data.data() + 48, &first, sizeof(first));
+  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+  EXPECT_EQ(result, 120u);
+}
+
+TEST(SectionVisibleText, RejectsShortReadsFailedSeeksAndInvalidBounds) {
+  ReaderRenderSpec spec;
+  uint32_t result = 999;
+  for (int failedRead : {0, 1}) {
+    auto file = fixture(spec, false);
+    file.failReadAt = failedRead;
+    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+    EXPECT_EQ(result, 999u);
+  }
+  for (size_t limit : {size_t(43), size_t(47)}) {
+    auto file = fixture(spec, false);
+    file.limit = limit;
+    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+    EXPECT_EQ(result, 999u);
+  }
+  auto file = fixture(spec, false);
+  file.failSeek = true;
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+  EXPECT_EQ(result, 999u);
+
+  file = fixture(spec, false);
+  const uint32_t wrapped = 0xfffffffcu;
+  std::memcpy(file.data.data() + sectionCache::HEADER_SIZE - sizeof(wrapped), &wrapped, sizeof(wrapped));
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 1, 74, 208, result));
+  EXPECT_EQ(result, 999u);
+  file = fixture(spec, false);
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 2, 74, 208, result));
+  file = fixture(spec, false);
+  file.data[0] = 1;
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+}
