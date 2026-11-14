@@ -525,6 +525,15 @@ bool EpubReaderActivity::anyButtonPressed() const {
   return false;
 }
 
+bool EpubReaderActivity::hasPendingReaderInput() const {
+  int touchX = 0, touchY = 0;
+  return gpio.wasAnyPressed() || gpio.wasAnyReleased() || mappedInput.hasRemoteClick() ||
+         mappedInput.homeButtonAction() != HomeButtonAction::Ignore ||
+         mappedInput.wasReleased(MappedInputManager::Button::Confirm) || anyButtonPressed() || buttonContactClosed() ||
+         mappedInput.isScreenTouchHeld(touchX, touchY) || mappedInput.wasScreenTouchReleased() ||
+         gpio.wasTouchActivity() || pendingManualTurn != 0;
+}
+
 #if FREEINK_DEVICE_PICCO
 void EpubReaderActivity::invalidateRasterCache() {
   rasterPendingPage.reset();
@@ -1087,26 +1096,6 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  {
-    RenderLock lock(RenderLock::Mode::Try);
-    // Never next to the radio: once the reader reaches the watermark, the build starts in
-    // renderBook(), which stops the radio first.
-    if (lock.ownsLock() && section && !section->isBuilding() && section->isPartial() && buildViewportWidth > 0 &&
-        !partialRebuildStartFailed && !bleturner::holdsHeap() &&
-        section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount)) {
-      const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
-#if FREEINK_DEVICE_PICCO
-      invalidateRasterCache();
-#endif
-      if (!section->startBuild(buildSpec)) {
-        partialRebuildStartFailed = true;
-        LOG_ERR("ERS", "Failed to start deferred partial extension build");
-      } else {
-        LOG_DBG("ERS", "Reader near partial watermark (%d/%d), resuming extension build", section->currentPage,
-                section->pageCount);
-      }
-    }
-  }
 
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
@@ -1406,7 +1395,27 @@ void EpubReaderActivity::loop() {
   prevTriggered = prevTriggered || touch.prev;
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
-    // Input takes priority over background layout and caching.
+    // Input has priority over both the build and idle rendering.
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      // At the watermark, renderBook starts the required build after releasing the radio.
+      if (lock.ownsLock() && overlay == Overlay::None && section && !section->isBuilding() && section->isPartial() &&
+          buildViewportWidth > 0 && !partialRebuildStartFailed && !bleturner::holdsHeap() &&
+          section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount) &&
+          !hasPendingReaderInput()) {
+        const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+#if FREEINK_DEVICE_PICCO
+        invalidateRasterCache();
+#endif
+        if (!section->startBuild(buildSpec)) {
+          partialRebuildStartFailed = true;
+          LOG_ERR("ERS", "Failed to start deferred partial extension build");
+        } else {
+          LOG_DBG("ERS", "Reader near partial watermark (%d/%d), resuming extension build", section->currentPage,
+                  section->pageCount);
+        }
+      }
+    }
     if (!backgroundBuildTick()) {
 #if FREEINK_DEVICE_PICCO
       idleRasterTick();
@@ -1939,7 +1948,7 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   bleturner::acknowledgeLinkNote();
   clearDeferredReposition();
   if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
+    if (section->currentPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
       section->currentPage++;
       lastPageTurnTime = millis();
       return true;
