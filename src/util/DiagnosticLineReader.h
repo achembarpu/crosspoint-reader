@@ -7,6 +7,11 @@ class DiagnosticLineReader {
  public:
   static constexpr size_t CAPACITY = 96;
 
+  void discardUntilNewline() {
+    length = 0;
+    overflow = true;
+  }
+
   const char* push(char c) {
     if (c == '\n') {
       if (overflow) {

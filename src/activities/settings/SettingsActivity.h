@@ -33,6 +33,8 @@ enum class SettingAction {
   HomeButton,
   Restart,
   Developer,
+  BooxRecovery,
+  UsbDownload,
   About,
 };
 
@@ -193,6 +195,9 @@ class SettingsActivity final : public UiListActivity {
   bool quickResumeTimeoutAutoEnabled = false;
 
   OptionPopup optionPopup;
+#if FREEINK_DEVICE_PICCO
+  bool recoveryRequested = false;
+#endif
 
   // Row structure (label/actionValue), rebuilt only when the setting list
   // changes; rowValues_ holds the live value text, refreshed every
