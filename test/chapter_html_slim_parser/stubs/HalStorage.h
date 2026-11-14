@@ -7,6 +7,8 @@
 
 namespace HalFileTest {
 inline bool failNextWrite = false;
+inline int writesBeforeFailure = -1;
+inline int writesBeforeShort = -1;
 inline bool failNextClose = false;
 inline bool failNextSeek = false;
 inline bool failNextRead = false;
@@ -68,10 +70,17 @@ class HalFile {
   }
   size_t write(const void* buffer, size_t count) {
     ++HalFileTest::writeCalls;
-    if (HalFileTest::failNextWrite) {
+    if (HalFileTest::failNextWrite || HalFileTest::writesBeforeFailure == 0) {
       HalFileTest::failNextWrite = false;
+      HalFileTest::writesBeforeFailure = -1;
       return 0;
     }
+    if (HalFileTest::writesBeforeFailure > 0) --HalFileTest::writesBeforeFailure;
+    if (HalFileTest::writesBeforeShort == 0) {
+      HalFileTest::writesBeforeShort = -1;
+      return file_ && count ? std::fwrite(buffer, 1, count - 1, file_) : 0;
+    }
+    if (HalFileTest::writesBeforeShort > 0) --HalFileTest::writesBeforeShort;
     const size_t allowed = count < writeBytesLeft_ ? count : writeBytesLeft_;
     const size_t written = file_ ? std::fwrite(buffer, 1, allowed, file_) : 0;
     writeBytesLeft_ -= written;
