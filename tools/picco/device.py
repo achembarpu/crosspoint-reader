@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -97,6 +98,74 @@ class Device:
         self.record("stats", **result)
         return result
 
+    def state(self):
+        fields = self.request("D STATE", "state")
+        if len(fields) != 5:
+            raise RuntimeError("Malformed state response")
+        return dict(zip(("activity", "orientation", "width", "height", "ready"), fields, strict=True))
+
+    def render_status(self):
+        values = self.request("D RENDER", "render")
+        if len(values) != 3:
+            raise RuntimeError("Malformed render response")
+        sequence, ready, stack = (int(value) for value in values)
+        if ready not in (0, 1):
+            raise RuntimeError("Malformed render readiness")
+        return {"sequence": sequence, "ready": bool(ready), "render_stack_low_water_bytes": stack}
+
+    def measure_input(self, command: str, expected: str, timeout: float = 30, interval: float = 0.1,
+                      until_activity: str | None = None):
+        """Measure sampled heap and utilization through the next completed render."""
+        if not math.isfinite(timeout) or not math.isfinite(interval) or timeout <= 0 or interval < 0.05:
+            raise ValueError("measurement requires a finite positive timeout and interval of at least 0.05s")
+        before = self.stats()
+        initial_render = self.render_status()
+        if not initial_render["ready"]:
+            raise RuntimeError("Device is busy; wait for the screen to settle")
+        try:
+            acknowledgment = self.request(command, expected)
+        except (TimeoutError, serial.SerialException) as exc:
+            raise RuntimeError("Input acknowledgment failed; input may still have been applied") from exc
+        if acknowledgment != ["accepted"]:
+            raise RuntimeError("Malformed input acknowledgment; input may still have been applied")
+        deadline = time.monotonic() + timeout
+        fields = ("ram_free", "ram_largest", "psram_free", "psram_largest")
+        sampled_minima = {name: before[name] for name in fields}
+        sample_count = 1
+
+        def sample():
+            nonlocal sample_count
+            current = self.stats()
+            sample_count += 1
+            for name in fields:
+                sampled_minima[name] = min(sampled_minima[name], current[name])
+            return current
+
+        while time.monotonic() < deadline:
+            sample()
+            status = self.render_status()
+            if status["sequence"] != initial_render["sequence"] and status["ready"]:
+                if until_activity and self.state()["activity"] != until_activity:
+                    time.sleep(min(interval, max(0, deadline - time.monotonic())))
+                    continue
+                after = sample()
+                if after["clock_us"] <= before["clock_us"] or after["uptime_ms"] < before["uptime_ms"]:
+                    raise RuntimeError("Device restarted during the measurement")
+                report = {
+                    "command": command, "before": before, "after": after,
+                    "elapsed_ms": (after["clock_us"] - before["clock_us"]) / 1000,
+                    "cpu_busy_percent": cpu_busy(before, after),
+                    "render_sequence_before": initial_render["sequence"],
+                    "render_sequence_after": status["sequence"],
+                    "render_stack_low_water_bytes": status["render_stack_low_water_bytes"],
+                    "samples": sample_count,
+                    **{f"sampled_min_{name}": sampled_minima[name] for name in fields},
+                }
+                self.record("measurement", **report)
+                return report
+            time.sleep(min(interval, max(0, deadline - time.monotonic())))
+        raise TimeoutError("No completed render observed; input may still have been applied")
+
     def frame(self, destination: Path):
         metadata = self.request("D FRAME", "frame")
         if len(metadata) != 5:
@@ -131,6 +200,18 @@ class Device:
                 pass
 
 
+def measurement_command(kind: str, values: list[str]) -> tuple[str, str]:
+    if kind == "key":
+        if len(values) != 1 or values[0] not in ("confirm", "back", "next", "previous"):
+            raise ValueError("measure key needs confirm, back, next or previous")
+    else:
+        count = 2 if kind == "tap" else 4
+        if len(values) != count:
+            raise ValueError(f"measure {kind} needs {count} coordinates")
+        values = [str(int(value)) for value in values]
+    return "D " + kind.upper() + " " + " ".join(values), "key" if kind == "key" else "touch"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", help="Explicit USB serial port")
@@ -139,6 +220,13 @@ def main():
     for name in ("on", "off", "status", "stats", "state"):
         subs.add_parser(name)
     subs.add_parser("restart")
+    measure = subs.add_parser("measure", help="Measure an input through the next completed render")
+    measure.add_argument("kind", choices=("key", "tap", "swipe"))
+    measure.add_argument("values", nargs="+")
+    measure.add_argument("--timeout", type=float, default=30)
+    measure.add_argument("--interval", type=float, default=0.1)
+    measure.add_argument("--until-activity", help="Wait for this activity as well as a completed render")
+    measure.add_argument("--repeat", type=int, default=1, help="Repeat the input up to 100 times on one connection")
     key = subs.add_parser("key")
     key.add_argument("button", choices=("confirm", "back", "next", "previous"))
     tap = subs.add_parser("tap")
@@ -176,6 +264,14 @@ def main():
             return 1
     if not args.port:
         parser.error("--port is required for device commands")
+    if args.action == "measure":
+        try:
+            command, expected = measurement_command(args.kind, args.values)
+            if (not math.isfinite(args.timeout) or not math.isfinite(args.interval) or args.timeout <= 0 or
+                    args.interval < 0.05 or not 1 <= args.repeat <= 100):
+                raise ValueError("measurement needs finite positive timeout, interval >= 0.05s and repeat 1–100")
+        except ValueError as exc:
+            parser.error(str(exc))
     trace = args.trace.open("x", encoding="utf-8") if args.trace else None
     device = None
     try:
@@ -185,6 +281,10 @@ def main():
             if result not in (["0"], ["1"]):
                 raise RuntimeError("Malformed status response")
             print(json.dumps({"enabled": result == ["1"]}))
+        elif args.action == "measure":
+            for _ in range(args.repeat):
+                print(json.dumps(device.measure_input(command, expected, args.timeout, args.interval,
+                                                      args.until_activity)), flush=True)
         elif args.action == "key":
             device.request("D KEY " + args.button, "key")
             print(json.dumps({"accepted": True}))
@@ -197,10 +297,7 @@ def main():
         elif args.action == "stats":
             print(json.dumps(device.stats()))
         elif args.action == "state":
-            fields = device.request("D STATE", "state")
-            if len(fields) != 5:
-                raise RuntimeError("Malformed state response")
-            print(json.dumps(dict(zip(("activity", "orientation", "width", "height", "ready"), fields, strict=True))))
+            print(json.dumps(device.state()))
         elif args.action == "restart":
             device.request("D RESTART", "restarting")
             print(json.dumps({"restart_requested": True}))

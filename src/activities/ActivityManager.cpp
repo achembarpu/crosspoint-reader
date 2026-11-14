@@ -460,6 +460,12 @@ bool ActivityManager::diagnosticsReady() const {
          !diagnosticsRenders.busy() && !RenderLock::peek();
 }
 
+uint32_t ActivityManager::diagnosticsCompletedRenders() const { return diagnosticsRenders.completedRenders(); }
+
+uint32_t ActivityManager::diagnosticsRenderStackLowWater() const {
+  return renderTaskHandle ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(renderTaskHandle)) : 0;
+}
+
 bool ActivityManager::diagnosticsCanRestart() const {
   return isForegroundHomeShown() && diagnosticsReady() && mappedInput.canInjectDiagnosticInput();
 }
