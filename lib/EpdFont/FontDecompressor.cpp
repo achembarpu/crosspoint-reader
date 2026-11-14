@@ -510,16 +510,25 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
       continue;
     }
 
-    // Extract needed glyphs directly from the byte-aligned temp buffer, compacting on the fly.
-    // The aligned offset was computed in step 3b — no full-group compact scan needed.
-    for (uint16_t i = 0; i < slot.glyphCount; i++) {
-      if (slot.glyphs[i].extracted) continue;  // already extracted
-      if (getGroupIndex(fontData, slot.glyphs[i].glyphIndex) != groupIdx) continue;
+    // With more than two contiguous groups, narrow the sorted glyph range.
+    // Keep the simpler scan for small group sets and frequency-grouped fonts.
+    auto* first = slot.glyphs;
+    auto* end = slot.glyphs + slot.glyphCount;
+    if (!fontData->glyphToGroup && groupCount > 2) {
+      first = std::lower_bound(first, end, group.firstGlyphIndex,
+                               [](const PageGlyphEntry& glyph, uint32_t index) { return glyph.glyphIndex < index; });
+      end = std::partition_point(first, end, [&group](const PageGlyphEntry& glyph) {
+        return glyph.glyphIndex - group.firstGlyphIndex < group.glyphCount;
+      });
+    }
+    for (auto* entry = first; entry != end; ++entry) {
+      if (entry->extracted) continue;
+      if (getGroupIndex(fontData, entry->glyphIndex) != groupIdx) continue;
 
-      const EpdGlyph& glyph = fontData->glyphAt(slot.glyphs[i].glyphIndex, scratch);
-      compactSingleGlyph(&tempBuf[slot.glyphs[i].offset], &slot.buffer[writeOffset], glyph.width, glyph.height);
-      slot.glyphs[i].offset = writeOffset;
-      slot.glyphs[i].extracted = 1;
+      const EpdGlyph& glyph = fontData->glyphAt(entry->glyphIndex, scratch);
+      compactSingleGlyph(&tempBuf[entry->offset], &slot.buffer[writeOffset], glyph.width, glyph.height);
+      entry->offset = writeOffset;
+      entry->extracted = 1;
       writeOffset += glyph.dataLength;
     }
 
