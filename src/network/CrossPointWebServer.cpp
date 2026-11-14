@@ -41,6 +41,7 @@
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
+#include "PluginManifestReader.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
@@ -2125,10 +2126,10 @@ void CrossPointWebServer::handlePluginList() const {
     obj["dir"] = e.dir;         // the plugin keeps its own files here
     obj["title"] = e.name;      // overridden by manifest below
     obj["mount"] = "settings";  // default mount point
-    std::string manifest;
-    if (e.hasManifest && Storage.readFileToString("WEB", e.dir + "/manifest.json", 64 * 1024, manifest)) {
+    HalFile manifest;
+    if (e.hasManifest && Storage.openFileForRead("WEB", e.dir + "/manifest.json", manifest)) {
       JsonDocument m;
-      if (deserializeJson(m, manifest) == DeserializationError::Ok) {
+      if (parsePluginManifest(manifest, m)) {
         if (m["title"].is<const char*>()) obj["title"] = m["title"];
         if (m["mount"].is<const char*>()) obj["mount"] = m["mount"];
       }

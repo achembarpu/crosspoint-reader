@@ -54,3 +54,7 @@ run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build b
 [tasks.test-font-manifest]
 description = "Test font catalog streaming and failure handling after a Picco build"
 run = "sh test/font_manifest/run.sh"
+
+[tasks.test-plugin-manifest]
+description = "Test plugin manifest parsing with bounded streaming"
+run = "sh test/plugin_manifest/run.sh"
