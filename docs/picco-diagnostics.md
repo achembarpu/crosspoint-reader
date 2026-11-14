@@ -1,8 +1,8 @@
 # Picco USB diagnostics
 
 This interface is for a Picco running this project's firmware. It is disabled
-by default. Enable **Settings → System → USB diagnostics**, or use `on` below;
-both change the same saved setting. `off` stops CrossPoint serial logging,
+by default. Enable **Settings → System → Developer → USB diagnostics**, or use
+`on` below; both change the same saved setting. `off` stops CrossPoint serial logging,
 diagnostic snapshots and injected input. Crash-report error history remains
 enabled. ROM, ESP-IDF and SDK messages outside CrossPoint's logger can still
 appear, particularly during boot. The regular on-device screenshot feature is
@@ -56,7 +56,9 @@ restart action. It does not erase storage or restore settings. It is rejected
 away from a settled Home screen so it does not interrupt a book or transfer.
 Reconnect after the device boots; a lost acknowledgment does not prove the
 restart failed. A software restart is not a cold power cycle, and caches and
-settings on the SD card survive it. The UI restart action remains available.
+settings on the SD card survive it. The UI restart action is under Settings →
+System → Developer.
+
 
 ## Recording and analysis
 

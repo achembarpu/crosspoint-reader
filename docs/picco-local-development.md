@@ -47,6 +47,7 @@ mise run test-spine-resume # verify saved EPUB positions and first-open behavior
 mise run test-image-reflow # verify image positions through layout changes
 mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-picco-diagnostics # diagnostic protocol, controls and analysis
+mise run test-picco-developer-web # developer settings web API and save failure
 mise run test-picco-upload # fake uploader and nonexistent port only
 mise run test-host      # upstream and Picco host regression tests
 ```
