@@ -44,6 +44,17 @@ def cpu_busy(previous: dict, current: dict) -> list[float] | None:
     return busy
 
 
+def task_busy(previous: dict, current: dict) -> list[float | None] | None:
+    elapsed = current["clock_us"] - previous["clock_us"]
+    if not 0 < elapsed < 2**32:
+        return None
+    result = []
+    for name in ("loop_runtime_us", "render_runtime_us"):
+        delta = (current[name] - previous[name]) % 2**32
+        result.append(round(100 * delta / elapsed, 2) if delta <= elapsed else None)
+    return result
+
+
 def analyze_trace(entries: list[dict]) -> dict:
     samples = [entry for entry in entries if entry.get("kind") == "stats"]
     turns = [entry for entry in entries if entry.get("kind") == "page_turn"]
@@ -66,7 +77,8 @@ def analyze_trace(entries: list[dict]) -> dict:
                                                       for gap in gaps),
                    "sequence_resets": sum(entry.get("kind") == "trace_reset" for entry in entries)}
         for name in ("total_us", "input_to_accept_us", "accept_to_render_us", "render_us", "read_us", "read_bytes",
-                     "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us"):
+                     "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us",
+                     "page_load_us", "page_loads", "page_draw_us", "page_draws", "font_prewarm_us", "font_prewarms"):
             if completed:
                 values = sorted(turn[name] for turn in completed)
                 summary[name] = {"min": values[0], "median": statistics.median(values),
@@ -130,13 +142,47 @@ class Device:
         self.record("stats", **result)
         return result
 
+    def cpu(self):
+        values = self.request("D CPU", "cpu")
+        if len(values) != 3:
+            raise RuntimeError("Malformed CPU response")
+        result = dict(zip(("clock_us", "loop_runtime_us", "render_runtime_us"), map(int, values), strict=True))
+        self.record("task_cpu", **result)
+        return result
+
+    def heap_info(self):
+        values = self.request("D HEAP INFO", "heap_info")
+        names = ("active", "records", "capacity", "allocations", "frees", "overflow", "groups",
+                 "omitted_bytes", "omitted_allocations", "internal_bytes")
+        if len(values) != len(names):
+            raise RuntimeError("Malformed heap profile summary")
+        result = dict(zip(names, map(int, values), strict=True))
+        if (any(value < 0 or value > 0xffffffff for value in result.values()) or
+                result["active"] not in (0, 1) or result["overflow"] not in (0, 1) or
+                result["groups"] > 512 or result["records"] > result["capacity"]):
+            raise RuntimeError("Invalid heap profile summary")
+        self.record("heap_info", **result)
+        return result
+
+    def heap_group(self, index: int):
+        values = self.request(f"D HEAP GROUP {index}", "heap_group")
+        if len(values) != 7 or int(values[0]) != index:
+            raise RuntimeError("Malformed heap owner group")
+        result = {"index": index, "bytes": int(values[1]), "allocations": int(values[2]),
+                  "stack": [int(value, 16) for value in values[3:]]}
+        if any(value < 0 or value > 0xffffffff for value in (result["bytes"], result["allocations"], *result["stack"])):
+            raise RuntimeError("Invalid heap owner group")
+        self.record("heap_group", **result)
+        return result
+
     def page_turn_trace(self, sequence: int = 0, record: bool = True):
         values = self.request(f"D PERF GET {sequence}", "perf")
         if values == ["none"]:
             return None
         names = ("sequence", "input_time_us", "forward", "rendered", "input_to_accept_us", "accept_to_render_us", "render_us",
                  "read_us", "read_bytes", "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes",
-                 "display_us", "display_calls", "replaced_inputs")
+                 "display_us", "display_calls", "replaced_inputs", "page_load_us", "page_loads", "page_draw_us",
+                 "page_draws", "font_prewarm_us", "font_prewarms")
         if len(values) != len(names):
             raise RuntimeError("Malformed page-turn trace")
         try:
@@ -293,10 +339,15 @@ def main():
         subs.add_parser(name)
     subs.add_parser("restart")
     perf = subs.add_parser("perf", help="Control and read the page-turn trace")
-    perf.add_argument("operation", choices=("on", "off", "status", "clear", "get", "watch"))
+    perf.add_argument("operation", choices=("on", "off", "status", "clear", "get", "watch", "background"))
     perf.add_argument("--sequence", type=int, default=0, help="Trace sequence to read; zero is newest")
     perf.add_argument("--seconds", type=float, default=30, help="Watch duration")
     perf.add_argument("--interval", type=float, default=0.5, help="Watch polling interval")
+    heap = subs.add_parser("heap", help="Capture and report live internal heap allocations")
+    heap.add_argument("operation", choices=("start", "stop", "info", "report"))
+    cpu = subs.add_parser("cpu", help="Sample loop and render task runtime")
+    cpu.add_argument("--seconds", type=float, default=30)
+    cpu.add_argument("--interval", type=float, default=2)
     measure = subs.add_parser("measure", help="Measure an input through the next completed render")
     measure.add_argument("kind", choices=("key", "tap", "swipe"))
     measure.add_argument("values", nargs="+")
@@ -334,6 +385,9 @@ def main():
             return 1
     if not args.port:
         parser.error("--port is required for device commands")
+    if args.action == "cpu" and (not math.isfinite(args.seconds) or not math.isfinite(args.interval) or
+                                 args.seconds <= 0 or args.interval < 0.5):
+        parser.error("cpu requires finite positive seconds and interval of at least 0.5s")
     if args.action == "measure":
         try:
             command, expected = measurement_command(args.kind, args.values)
@@ -367,6 +421,14 @@ def main():
                 if device.request("D PERF CLEAR", "perf_cleared"):
                     raise RuntimeError("Malformed trace-clear response")
                 print(json.dumps({"cleared": True}))
+            elif args.operation == "background":
+                values = device.request("D PERF BACKGROUND", "perf_background")
+                names = ("page_load_us", "page_loads", "page_draw_us", "page_draws", "font_prewarm_us", "font_prewarms")
+                if len(values) != len(names):
+                    raise RuntimeError("Malformed background phase response")
+                stats = dict(zip(names, map(int, values), strict=True))
+                device.record("background_phases", **stats)
+                print(json.dumps(stats))
             elif args.operation == "get":
                 print(json.dumps(device.page_turn_trace(args.sequence)))
             else:
@@ -397,6 +459,30 @@ def main():
                         print(json.dumps(newest), flush=True)
                         previous = newest["sequence"]
                     time.sleep(max(0, min(args.interval, deadline - time.monotonic())))
+        elif args.action == "heap":
+            if args.operation in ("start", "stop"):
+                result = device.request("D HEAP " + args.operation.upper(), "heap_ok")
+                expected = "started" if args.operation == "start" else "stopped"
+                if result != [expected]:
+                    raise RuntimeError("Malformed heap profile response")
+                print(json.dumps({"status": expected}))
+            else:
+                info = device.heap_info()
+                if args.operation == "report":
+                    if info["active"]:
+                        raise RuntimeError("Stop the heap profile before reading owner groups")
+                    info["owners"] = [device.heap_group(i) for i in range(info["groups"])]
+                print(json.dumps(info))
+        elif args.action == "cpu":
+            deadline = time.monotonic() + args.seconds
+            previous = None
+            while time.monotonic() < deadline:
+                started = time.monotonic()
+                current = device.cpu()
+                current["task_busy_percent"] = task_busy(previous, current) if previous else None
+                previous = current
+                print(json.dumps(current), flush=True)
+                time.sleep(max(0, min(deadline - time.monotonic(), args.interval - (time.monotonic() - started))))
         elif args.action == "measure":
             for _ in range(args.repeat):
                 print(json.dumps(device.measure_input(command, expected, args.timeout, args.interval,

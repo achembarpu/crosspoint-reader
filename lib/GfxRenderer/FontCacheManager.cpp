@@ -1,5 +1,9 @@
 #include "FontCacheManager.h"
 
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPerformanceTrace.h>
+#endif
+
 #include <FontDecompressor.h>
 #include <Logging.h>
 #include <SdCardFont.h>
@@ -42,6 +46,9 @@ void FontCacheManager::releaseSdFontCaches() {
 }
 
 void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate) {
+#if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::StageScope performanceStage(HalPerformanceTrace::Io::FontPrewarm);
+#endif
   // TTF (vector) font prewarm path. This is the single dispatch every draw path
   // funnels through (reader endScanAndPrewarm, the settings preview, UI text),
   // so building here covers them all. accumulate=false means "this is the whole

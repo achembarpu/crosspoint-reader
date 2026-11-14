@@ -32,7 +32,7 @@ int main() {
   assert(std::strcmp(reply.data(), "data 42 abcd\n") == 0);
   reply.advance(reply.remaining());
   assert(!reply.pending());
-  assert(!reply.format("%0256d", 0));
+  assert(!reply.format("%0*d", static_cast<int>(DiagnosticReplyBuffer::CAPACITY), 0));
   assert(!reply.pending());
 
   DiagnosticRenderTracker renders;

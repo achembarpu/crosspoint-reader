@@ -13,7 +13,8 @@ spec.loader.exec_module(device)
 class DeviceTests(unittest.TestCase):
     def test_analyze_page_turns_separates_failed_renders(self):
         fields = ("total_us", "input_to_accept_us", "accept_to_render_us", "render_us", "read_us", "read_bytes",
-                  "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us")
+                  "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us",
+                  "page_load_us", "page_loads", "page_draw_us", "page_draws", "font_prewarm_us", "font_prewarms")
         turns = [{"kind": "page_turn", "rendered": True, "replaced_inputs": 1, **dict.fromkeys(fields, value)}
                  for value in (10, 30, 20)]
         turns.append({"kind": "page_turn", "rendered": False, "replaced_inputs": 0, **dict.fromkeys(fields, 999)})
@@ -27,13 +28,13 @@ class DeviceTests(unittest.TestCase):
         reader = device.Device.__new__(device.Device)
         reader.record = lambda *args, **kwargs: None
         reader.request = lambda command, expected: ["7", "123456", "1", "1", "10", "20", "300", "40", "1024", "3",
-                                                     "5", "2", "6", "8", "1", "200", "2", "0"]
+                                                     "5", "2", "6", "8", "1", "200", "2", "0", "10", "1", "20", "2", "30", "3"]
         sample = reader.page_turn_trace()
         self.assertEqual(sample["total_us"], 330)
         self.assertEqual(sample["read_bytes"], 1024)
         self.assertEqual(sample["display_us"], 200)
         self.assertTrue(sample["forward"] and sample["rendered"])
-        reader.request = lambda command, expected: ["7", "123456", "2", "1"] + ["0"] * 14
+        reader.request = lambda command, expected: ["7", "123456", "2", "1"] + ["0"] * 20
         with self.assertRaisesRegex(RuntimeError, "Malformed"):
             reader.page_turn_trace()
         reader.request = lambda command, expected: ["none"]
@@ -70,6 +71,28 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(device.cpu_busy(previous, current), [25.0, 75.0])
         current["uptime_ms"] = 0
         self.assertIsNone(device.cpu_busy(previous, current))
+
+    def test_task_runtime_wrap_and_invalid_counter(self):
+        previous = {"clock_us": 1_000_000, "loop_runtime_us": 0xffffff00, "render_runtime_us": 10}
+        current = {"clock_us": 2_000_000, "loop_runtime_us": (0xffffff00 + 250_000) % 2**32,
+                   "render_runtime_us": 750_010}
+        self.assertEqual(device.task_busy(previous, current), [25.0, 75.0])
+        current["render_runtime_us"] = 1_000_011
+        self.assertEqual(device.task_busy(previous, current), [25.0, None])
+        current["clock_us"] = 0
+        self.assertIsNone(device.task_busy(previous, current))
+
+    def test_heap_groups_and_bounds(self):
+        reader = device.Device.__new__(device.Device)
+        reader.record = lambda *args, **kwargs: None
+        reader.request = lambda command, expected: (["0", "4", "2048", "8", "4", "1", "1", "0", "0", "42"]
+                                                     if expected == "heap_info" else
+                                                     ["0", "42", "2", "123", "456", "0", "0"])
+        self.assertEqual(reader.heap_info()["internal_bytes"], 42)
+        self.assertEqual(reader.heap_group(0)["stack"], [0x123, 0x456, 0, 0])
+        reader.request = lambda command, expected: ["0", "4", "2048", "8", "4", "0", "513", "0", "0", "42"]
+        with self.assertRaisesRegex(RuntimeError, "Invalid"):
+            reader.heap_info()
 
     def test_measurement_command_validates_input(self):
         self.assertEqual(device.measurement_command("tap", ["150", "140"]), ("D TAP 150 140", "touch"))

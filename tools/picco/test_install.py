@@ -22,7 +22,7 @@ def partition_table() -> bytes:
 
 
 class InstallTest(unittest.TestCase):
-    def run_install(self, table: bytes, *, error: str = "", revision: str = "0.2") -> list[tuple[str, ...]]:
+    def run_install(self, table: bytes, *, error: str = "", revision: str = "0.2", environment: str = "picco") -> list[tuple[str, ...]]:
         commands = []
 
         def fake_esptool(*args: str) -> str:
@@ -51,7 +51,7 @@ class InstallTest(unittest.TestCase):
             manifest = {
                 "format": 1,
                 "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
-                "environment": "picco",
+                "environment": environment,
                 "mcu": "esp32s3",
                 "memory_type": "dio_opi",
                 "board": "esp32-s3-devkitc1-n16r8",
@@ -81,6 +81,11 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(write[write.index("--after") + 1], "watchdog-reset")
         self.assertEqual(write[-2], "0xe0000")
         self.assertNotIn("--erase-all", write)
+
+    def test_diagnostic_image_keeps_app_only_checks(self):
+        commands = self.run_install(partition_table(), environment="picco_heap_diag")
+        self.assertEqual(commands[-1][-2], "0xe0000")
+        self.assertNotIn("--erase-all", commands[-1])
 
     def test_corrupt_partition_table_prevents_write(self):
         table = bytearray(partition_table())
