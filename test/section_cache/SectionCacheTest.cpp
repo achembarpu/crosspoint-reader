@@ -105,10 +105,10 @@ TEST(SectionCacheHeader, ValidAndSettingsMismatch) {
 TEST(SectionCacheHeader, PreviousLayoutVersionsAreRebuilt) {
   ReaderRenderSpec spec;
   sectionCache::Header out;
-  for (const uint8_t oldVersion : {uint8_t(75), uint8_t(207)}) {
+  for (const uint8_t oldVersion : {uint8_t(75), uint8_t(76), uint8_t(206), uint8_t(207)}) {
     auto file = fixture(spec, false);
     file.data[0] = oldVersion;
-    EXPECT_EQ(sectionCache::readHeader(file, spec, 76, 206, out), sectionCache::LoadResult::Rebuild);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 77, 205, out), sectionCache::LoadResult::Rebuild);
   }
 }
 

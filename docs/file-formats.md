@@ -113,6 +113,11 @@ interrupted and the section is missing and a backup exists, the reader restores 
 cannot safely distinguish recovery files, it leaves them in place and stops the
 rebuild. The book and reading progress are stored separately.
 
+### Version 77
+
+Version 77 rebuilds sections after the change to line breaking for left- and
+right-aligned text. Clipping layout signatures also change; reading progress is kept.
+
 ### Version 76
 
 Version 76 rebuilds sections after the change to full justification and balanced
