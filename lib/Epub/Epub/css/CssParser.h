@@ -47,6 +47,7 @@ class CssParser {
   enum class CacheStatus : uint8_t {
     Missing,
     Complete,
+    LegacyComplete,
     Partial,
     LowMemory,
     Invalid,
