@@ -3381,7 +3381,6 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   }
   std::unique_ptr<PageElement> carried[MAX_CARRIED_LINES];
   uint32_t carriedOffsets[MAX_CARRIED_LINES] = {};
-  std::vector<PageLink> carriedLinks;
   int16_t carriedTop = 0;
   const int16_t carriedBottom = currentPageNextY;
   for (size_t i = 0; i < carry; ++i) {
@@ -3392,10 +3391,12 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   if (carry > 0) {
     carriedTop = carried[0]->yPos;
     auto& links = currentPage->links;
+    const auto carriedLinkCount = std::count_if(
+        links.begin(), links.end(), [carriedTop](const PageLink& link) { return link.y + link.height > carriedTop; });
+    if (carriedLinkCount) nextPage->links.reserve(carriedLinkCount);
     for (auto it = links.begin(); it != links.end();) {
       if (it->y + it->height > carriedTop) {
-        if (carriedLinks.empty()) carriedLinks.reserve(links.size());
-        carriedLinks.push_back(*it);
+        nextPage->addLink(it->href, it->x, static_cast<int16_t>(it->y - carriedTop), it->width, it->height);
         it = links.erase(it);
       } else {
         ++it;
@@ -3404,7 +3405,7 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
     auto& footnotes = currentPage->footnotes;
     for (auto it = footnotes.begin(); it != footnotes.end();) {
       const auto refersToNote = [&it](const PageLink& link) { return strcmp(link.href, it->href) == 0; };
-      if (std::any_of(carriedLinks.begin(), carriedLinks.end(), refersToNote)) {
+      if (std::any_of(nextPage->links.begin(), nextPage->links.end(), refersToNote)) {
         if (nextPage->footnotes.empty()) nextPage->footnotes.reserve(footnotes.size());
         nextPage->addFootnote(it->number, it->href);
         if (std::none_of(links.begin(), links.end(), refersToNote)) {
@@ -3433,9 +3434,6 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   if (carry > 0) {
     currentPageNextY = static_cast<int16_t>(carriedBottom - carriedTop);
     noteContent(0, currentPageNextY);
-  }
-  for (const PageLink& link : carriedLinks) {
-    currentPage->addLink(link.href, link.x, static_cast<int16_t>(link.y - carriedTop), link.width, link.height);
   }
   paragraphLinesOnPage = static_cast<uint8_t>(paragraphLines);
 }
