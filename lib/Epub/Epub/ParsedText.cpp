@@ -1206,7 +1206,19 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 
   const size_t totalWordCount = words.size();
   const bool hasRubyMetadata = rubyTexts && !rubyTexts->empty();
-  const bool justify = cssIsJustified(blockStyle.alignment);
+  const bool justify = cssDistributesSpaces(blockStyle.alignment);
+  const bool avoidShortLastLine =
+      justify || blockStyle.alignment == CssTextAlign::Left || blockStyle.alignment == CssTextAlign::Right;
+  // Keep cumulative costs below the sentinel without growing the DP table.
+  // A line's penalty is at most 16 times its squared width in normal layout.
+  const int costBudget = static_cast<int>((MAX_COST - 1) / (totalWordCount + 1));
+  const long long widestLine = std::max<long long>(pageWidth, static_cast<long long>(pageWidth) - firstLineIndent);
+  long long worstLineCost = 16LL * widestLine * widestLine;
+  unsigned costShift = 0;
+  while (worstLineCost > costBudget) {
+    worstLineCost >>= 1;
+    ++costShift;
+  }
   const int maxJustifyExtra =
       justify
           ? justifyExtraLimit(scaleSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent),
@@ -1231,9 +1243,11 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
       sizeSlotCount == 1 && !renderer.isSdCardFont(fontId) && !renderer.getTtfFonts().count(fontId);
 
   // Base Case
-  dp[totalWordCount - 1] = blockStyle.alignment == CssTextAlign::BalancedJustify && totalWordCount > 1
-                               ? shortLastLinePenalty(pageWidth, wordWidths.back())
-                               : 0;
+  dp[totalWordCount - 1] =
+      avoidShortLastLine && totalWordCount > 1
+          ? static_cast<int>(std::min<long long>(
+                static_cast<long long>(shortLastLinePenalty(pageWidth, wordWidths.back())) >> costShift, costBudget))
+          : 0;
   ans[totalWordCount - 1] = totalWordCount - 1;
 
   for (int i = totalWordCount - 2; i >= 0; --i) {
@@ -1301,8 +1315,11 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 
       int cost;
       if (j == totalWordCount - 1) {
-        cost = blockStyle.alignment == CssTextAlign::BalancedJustify && i > 0
-                   ? shortLastLinePenalty(effectivePageWidth, currlen + extraEndOffset)
+        cost = avoidShortLastLine && i > 0
+                   ? static_cast<int>(std::min<long long>(
+                         static_cast<long long>(shortLastLinePenalty(effectivePageWidth, currlen + extraEndOffset)) >>
+                             costShift,
+                         costBudget))
                    : 0;
       } else {
         const int remainingSpace = effectivePageWidth - currlen - extraEndOffset;
