@@ -8,6 +8,62 @@ because this document exists. The device was previously
 observed running CrossPoint; a flash dump taken now is a backup of its current
 state, not necessarily a BOOX factory image.
 
+The capture contains a checksum-valid `safeboot` application with BOOX-style
+Recovery and SD-update strings. The captured bootloader differs from this
+checkout's PlatformIO bootloader, but that comparison alone does not prove its
+origin or that recovery will boot. CrossPoint explicitly excludes Picco from
+its Power + Up SD-recovery shortcut. The ESP32 ROM download mode is separate
+from the vendor recovery application and cannot draw the BOOX screen itself.
+
+Restoring a BOOX-style recovery shortcut requires checking how the captured
+bootloader selects `safeboot`, how that recovery returns to the app, and how a
+failed transition is recovered. In the pinned ESP-IDF, selecting a factory
+partition with `esp_ota_set_boot_partition()` erases the OTA-selection region;
+it is a persistent flash operation. Do not invoke it on the device without a
+separately reviewed procedure and authorization.
+
+The captured `safeboot` application and the ESP32 ROM downloader are separate
+programs. BOOX's browser installer can use the ROM transport when installing an
+image; it does not follow that the ROM itself renders the recovery screen. An
+e-ink panel may retain an earlier image without power, so the screen alone does
+not identify which program is running. It remains unverified whether this unit's
+BOOX recovery can be entered and can return to CrossPoint without reflashing.
+
+The captured factory app contains `Recovery v1.0` and app/recovery boot-selection
+messages. This is evidence that a BOOX-style recovery image remains in flash,
+not proof of its origin, entry mechanism, or successful operation with the
+current bootloader. Replacing the stock reader app removes its app-side behavior;
+an earlier PlatformIO upload may also have replaced the bootloader as described
+in issue #4248. The capture does not establish which happened on this device.
+
+BOOX's [Picco firmware catalog](https://en-data.boox.com/api/firmware/nano/list?limit=0&sortBy=createdAt&order=-1)
+listed version 1.0.5 (build 2959) when checked on 2026-11-14. Its download
+is one checksum-valid ESP application image, not a complete flash image with
+separate bootloader and `safeboot` partitions. The application contains the text
+“Enter System Recovery Mode” and messages for verifying and selecting a
+recovery partition. The captured `safeboot` image contains messages for selecting
+and restarting the main app. These strings support the intended design but do
+not establish that either transition works on this unit. Reinstalling the public
+app update would replace CrossPoint and would not by itself restore a missing
+bootloader or recovery partition. BOOX may be able to supply a suitable full
+image; its availability and compatibility are not established.
+
+For a future implementation, validate the actual partition layout and both app
+images, then establish BOOX recovery's return-to-app and interrupted-selection
+behavior before exposing a settings action or Power + Up shortcut. A foreground
+shortcut alone is insufficient: short-power sleep can start before Up arrives,
+and the USB charging sleep path blocks the normal input loop. The chord must
+also handle startup-held buttons and avoid triggering a screenshot or page turn.
+
+For a long Power hold, CrossPoint currently displays the sleep screen at its
+normal sleep threshold, before the button is released. The Picco charger setup
+attempts to configure an eight-second reset delay and a two-second power interruption.
+The [SGM41562A/B datasheet](https://www.sg-micro.com/rect/assets/1c14fdb4-a0e1-4a7d-8dee-4edece2ef2b0/SGM41562A_SGM41562B.pdf)
+describes this reset when its nINT input is held low. This is consistent with a
+roughly ten-second forced restart, but the button-to-charger wiring and exact
+charger variant have not been verified. The forced reset remains valuable when
+firmware is unresponsive; a power cut can interrupt unsaved operations.
+
 ## What must be protected
 
 - The internal flash contains the bootloader, partition table, NVS, boot
@@ -25,10 +81,10 @@ state, not necessarily a BOOX factory image.
 
 ## Prepare and identify
 
-On Picco, Settings → System → Prepare USB backup displays guidance before the
-host reset. It does not initiate or confirm download mode. The instruction
-image may remain visible after reset, but retention has not been verified;
-normal auto-sleep still applies while the reader is running.
+CrossPoint currently has no verified on-device action for entering BOOX recovery.
+The ROM download procedure below is a separate computer-controlled path; it does
+not display the BOOX recovery screen. If no ROM port appears, stop and seek
+model-specific help; do not attempt an erase or flash as a fallback.
 
 1. Finish any book or file operation and save the reading position. Record the
    currently displayed firmware version and a private device identifier. Have a
@@ -149,17 +205,19 @@ prove that the flash was stock, unencrypted, complete, or recoverable.
 ## Leave download mode
 
 After the reads finish, a non-flashing reset can be requested on the verified
-port with the command below. The command reports a hard reset; whether this
-returns the particular reader to its usual screen must be checked physically.
-On the connected Picco the reset was issued, but normal display return has not
-yet been confirmed. If the usual reader does not appear, stop and seek
-model-specific help rather than attempting erase or write commands.
+port with the command below. The watchdog performs a full system reset; whether
+this returns the reader to its usual screen must be checked physically.
+The ordinary USB hard reset did not reliably exit download mode on this Picco;
+Espressif documents a watchdog reset for this USB Serial/JTAG limitation. Its
+return to the reader after the watchdog reset was confirmed by the owner. If
+the usual reader does not appear, stop and seek model-specific help rather than
+attempting erase or write commands. See [Espressif's reset limitations](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/troubleshooting.html#leaving-download-mode-in-usb-serial-jtag-mode).
 
 ```sh
 cd /Users/dev/Devel/projects/xpoint/crosspoint-dev
 PICCO_PORT=/dev/cu.usbmodem21101 # Verify the intended port again.
 .cache/platformio/penv/bin/python .cache/platformio/packages/tool-esptoolpy/esptool.py \
-  --chip esp32s3 --port "$PICCO_PORT" --before no-reset --after hard-reset \
+  --chip esp32s3 --port "$PICCO_PORT" --before no-reset --after watchdog-reset \
   --no-stub --connect-attempts 1 get-security-info
 ```
 

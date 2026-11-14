@@ -213,7 +213,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            StrId::STR_CAT_SYSTEM));
 #if FREEINK_DEVICE_PICCO
   emit(SettingInfo::Toggle(StrId::STR_DIAGNOSTICS, &CrossPointSettings::diagnosticsEnabled, "diagnosticsEnabled",
-                           StrId::STR_CAT_SYSTEM));
+                           StrId::STR_DEVELOPER_SETTINGS));
 #endif
   emit(SettingInfo::Toggle(StrId::STR_LIBRARY_USE_METADATA, &CrossPointSettings::libraryUseMetadata,
                            "libraryUseMetadata", StrId::STR_CAT_SYSTEM));

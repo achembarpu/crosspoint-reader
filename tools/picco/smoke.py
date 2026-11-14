@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = ROOT / ".pio/build/simulator_picco/program"
@@ -79,26 +79,54 @@ def main() -> None:
         "500:SWITCH_ON", "800:SWITCH_OFF", "1200:QUIT",
     ], [r"Entering activity: SettingsList", r"Slide switch on", r"Slide switch off"],
         ["settings.bmp"])
-    run_scenario(root, "backup-instructions", [
+    developer_steps = [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
-        "0:WAIT:SCREEN:.*Prepare USB backup", "200:TAP:180,450",
-        "0:WAIT:SCREEN:.*This screen does not confirm download",
-        "300:SHOT:{output}/backup.bmp", "400:TAP:25,60",
-        "0:WAIT:SCREEN:.*USB diagnostics.*Prepare USB backup", "500:QUIT",
-    ], [r"Entering activity: PiccoBackup", r"SCREEN:.*docs/picco-backup-recovery",
-        r"SCREEN:.*does not confirm download"], ["backup.bmp"])
-    # Reopen the same simulated card to verify both persistence and UI control.
-    settings_steps = [
-        "0:WAIT:Entering activity: Home", "200:TAP:180,560",
-        "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
-        "0:WAIT:SCREEN:.*USB diagnostics", "200:TAP:180,325", "1000:QUIT",
+        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,385",
+        "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart",
     ]
+    run_scenario(root, "developer", developer_steps + [
+        "300:SHOT:{output}/developer.bmp", "500:QUIT",
+    ], [], ["developer.bmp"])
+    developer_log = (root / "developer/simulator.log").read_text()
+    if "Prepare USB backup" in developer_log or "Restart to download mode" in developer_log:
+        raise RuntimeError("Developer settings exposed the removed USB download screen")
+    # Reopen the same simulated card to verify both persistence and UI control.
     for expected in (1, 0):
-        run_scenario(root, "diagnostics-setting", settings_steps, [], [])
+        run_scenario(root, "diagnostics-setting", developer_steps + ["200:TAP:180,140", "1000:QUIT"], [], [])
         settings = json.loads((root / "diagnostics-setting/sd/.crosspoint/settings.json").read_text())
         if settings.get("diagnosticsEnabled") != expected:
             raise RuntimeError(f"diagnostics setting was not saved as {expected}")
+
+    # A file in place of the settings directory forces the save to fail.
+    failure_sd = root / "diagnostics-save-failure/sd"
+    failure_sd.mkdir(parents=True)
+    (failure_sd / ".crosspoint").write_text("block settings directory")
+    run_scenario(root, "diagnostics-save-failure", developer_steps + [
+        "200:TAP:180,140", "0:WAIT:SCREEN:.*Could not save settings",
+        "300:SHOT:{output}/error.bmp", "500:QUIT",
+    ], [r"Failed to save USB diagnostics setting"], ["error.bmp"])
+    original = Image.open(root / "developer/developer.png").convert("1").crop((415, 125, 440, 151))
+    failed = Image.open(root / "diagnostics-save-failure/error.png").convert("1").crop((415, 125, 440, 151))
+    if ImageChops.difference(original, failed).getbbox() is not None:
+        raise RuntimeError("diagnostics checkbox changed after its save failed")
+
+    run_scenario(root, "restart-cancel", developer_steps + [
+        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart", "500:QUIT",
+    ], [], [])
+    if "Silent restart (target=home)" in (root / "restart-cancel/simulator.log").read_text():
+        raise RuntimeError("canceling restart unexpectedly requested a reboot")
+    run_scenario(root, "restart-confirm", developer_steps + [
+        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:200,465", r"0:WAIT:Silent restart \(target=home\)", "500:QUIT",
+    ], [r"Silent restart \(target=home\)"], [])
+    for name in ("restart-cancel",):
+        log = (root / name / "simulator.log").read_text()
+        screens = re.findall(r"^\[SIM\] SCREEN: (.*)$", log, re.MULTILINE)
+        if not screens or "Developer" not in screens[-1] or "Cancel" in screens[-1]:
+            raise RuntimeError(f"{name} did not return to Developer settings")
+
 
 
 if __name__ == "__main__":

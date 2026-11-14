@@ -32,7 +32,7 @@ enum class SettingAction {
   KeyboardLayouts,
   HomeButton,
   Restart,
-  PrepareUsbBackup,
+  Developer,
   About,
 };
 
