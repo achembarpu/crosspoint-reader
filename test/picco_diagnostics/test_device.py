@@ -11,6 +11,34 @@ spec.loader.exec_module(device)
 
 
 class DeviceTests(unittest.TestCase):
+    def test_analyze_page_turns_separates_failed_renders(self):
+        fields = ("total_us", "input_to_accept_us", "accept_to_render_us", "render_us", "read_us", "read_bytes",
+                  "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us")
+        turns = [{"kind": "page_turn", "rendered": True, "replaced_inputs": 1, **dict.fromkeys(fields, value)}
+                 for value in (10, 30, 20)]
+        turns.append({"kind": "page_turn", "rendered": False, "replaced_inputs": 0, **dict.fromkeys(fields, 999)})
+        turns.extend([{"kind": "trace_gap", "lost_at_least": 2}, {"kind": "trace_gap", "lost_sequence": 4}])
+        summary = device.analyze_trace(turns)["page_turns"]
+        self.assertEqual((summary["recorded"], summary["completed"], summary["not_completed"]), (4, 3, 1))
+        self.assertEqual(summary["total_us"], {"min": 10, "median": 20, "p95": 30, "max": 30})
+        self.assertEqual((summary["coalesced_inputs_at_least"], summary["trace_records_lost_at_least"]), (3, 3))
+
+    def test_page_turn_trace_fields(self):
+        reader = device.Device.__new__(device.Device)
+        reader.record = lambda *args, **kwargs: None
+        reader.request = lambda command, expected: ["7", "123456", "1", "1", "10", "20", "300", "40", "1024", "3",
+                                                     "5", "2", "6", "8", "1", "200", "2", "0"]
+        sample = reader.page_turn_trace()
+        self.assertEqual(sample["total_us"], 330)
+        self.assertEqual(sample["read_bytes"], 1024)
+        self.assertEqual(sample["display_us"], 200)
+        self.assertTrue(sample["forward"] and sample["rendered"])
+        reader.request = lambda command, expected: ["7", "123456", "2", "1"] + ["0"] * 14
+        with self.assertRaisesRegex(RuntimeError, "Malformed"):
+            reader.page_turn_trace()
+        reader.request = lambda command, expected: ["none"]
+        self.assertIsNone(reader.page_turn_trace())
+
     def test_request_resynchronizes_incomplete_input(self):
         class FakeSerial:
             def __init__(self, **kwargs):
@@ -50,6 +78,36 @@ class DeviceTests(unittest.TestCase):
             device.measurement_command("swipe", ["1", "2"])
         with self.assertRaises(ValueError):
             device.measurement_command("key", ["invalid"])
+
+    def test_measure_can_include_a_turn_trace(self):
+        class FakeDevice(device.Device):
+            def __init__(self):
+                self.trace_calls = 0
+                self.stats_calls = 0
+                self.render_calls = 0
+
+            def request(self, command, expected, timeout=5):
+                return ["1"] if command == "D PERF STATUS" else ["accepted"]
+
+            def page_turn_trace(self, sequence=0, record=True):
+                self.trace_calls += 1
+                return None if self.trace_calls == 1 else {"sequence": 3, "input_time_us": 1500000}
+
+            def stats(self):
+                self.stats_calls += 1
+                return {"clock_us": self.stats_calls * 1000000, "uptime_ms": self.stats_calls * 1000,
+                        "idle0_us": 0, "idle1_us": 0, "ram_free": 1, "ram_largest": 1,
+                        "psram_free": 1, "psram_largest": 1}
+
+            def render_status(self):
+                self.render_calls += 1
+                return {"sequence": self.render_calls, "ready": True, "render_stack_low_water_bytes": 1}
+
+            def record(self, *args, **kwargs):
+                pass
+
+        result = FakeDevice().measure_input("D KEY next", "key", page_trace=True)
+        self.assertEqual(result["page_turn_trace"]["sequence"], 3)
 
     def test_measure_waits_for_completed_render_and_reports_sampled_memory(self):
         class FakeDevice(device.Device):
