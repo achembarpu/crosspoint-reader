@@ -937,7 +937,14 @@ void EpubReaderActivity::openClippings() {
 
 void EpubReaderActivity::loop() {
   if (loadFailurePopup.isActive()) {
-    loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
+    OptionPopup::DeferredSelection selection;
+    bool redraw = false;
+    {
+      RenderLock lock;
+      loadFailurePopup.handleInputDeferred(mappedInput, [&redraw] { redraw = true; }, selection);
+    }
+    selection.run();
+    if (redraw) requestUpdate();
     if (cacheClearExitPending && !loadFailurePopup.isActive()) onGoHome();
     return;
   }
@@ -1643,7 +1650,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       if (clearFailed) {
         LOG_ERR("ERS", "Failed to clear generated book cache");
         const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
-        loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLEAR_CACHE_FAILED), options, 1, 0, [](int) {});
+        {
+          RenderLock lock;
+          loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLEAR_CACHE_FAILED), options, 1, 0, [](int) {});
+        }
         requestUpdate();
         return;
       }
@@ -1897,7 +1907,10 @@ bool EpubReaderActivity::handleLoadFailure() {
     const StrId message = imageProgressUnavailable ? StrId::STR_IMAGE_PROGRESS_UNAVAILABLE
                           : loadProgressError      ? StrId::STR_READING_PROGRESS_UNAVAILABLE
                                                    : StrId::STR_FILE_OPEN_FAILED;
-    loadFailurePopup.showMessage("", I18N.get(message), options, 1, 0, [this](int) { finish(); });
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(message), options, 1, 0, [this](int) { finish(); });
+    }
     requestUpdate();
     return true;
   }
@@ -1912,13 +1925,16 @@ bool EpubReaderActivity::handleLoadFailure() {
   }
   const char* options[2] = {I18N.get(offerSync ? StrId::STR_CLOCK_SYNC_NOW : StrId::STR_OK_BUTTON),
                             I18N.get(StrId::STR_OK_BUTTON)};
-  loadFailurePopup.showMessage("", I18N.get(msg), options, offerSync ? 2 : 1, 0, [this, offerSync](const int index) {
-    if (offerSync && index == 0) {
-      beginLoanTimeSync();
-      return;
-    }
-    finish();
-  });
+  {
+    RenderLock lock;
+    loadFailurePopup.showMessage("", I18N.get(msg), options, offerSync ? 2 : 1, 0, [this, offerSync](const int index) {
+      if (offerSync && index == 0) {
+        beginLoanTimeSync();
+        return;
+      }
+      finish();
+    });
+  }
   requestUpdate();
   return true;  // stay alive; the popup's Back dismiss lands in loop()'s !epub finish
 }
@@ -1942,13 +1958,16 @@ void EpubReaderActivity::beginLoanTimeSync() {
     if (!synced) {
       // Reopening would hit the same unverified-time refusal: offer a retry.
       const char* options[2] = {I18N.get(StrId::STR_RETRY), I18N.get(StrId::STR_OK_BUTTON)};
-      loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLOCK_SYNC_FAIL), options, 2, 0, [this](const int index) {
-        if (index == 0) {
-          beginLoanTimeSync();
-          return;
-        }
-        finish();
-      });
+      {
+        RenderLock lock;
+        loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLOCK_SYNC_FAIL), options, 2, 0, [this](const int index) {
+          if (index == 0) {
+            beginLoanTimeSync();
+            return;
+          }
+          finish();
+        });
+      }
       requestUpdate();
       return;
     }
@@ -3479,6 +3498,7 @@ void EpubReaderActivity::applyTextSettingLive() {
 // Settings-style option pickers for the Text panel's enum rows. Every
 // selection applies immediately to the page under the sheet.
 void EpubReaderActivity::showTextRowPopup(const int row) {
+  RenderLock lock;
   switch (static_cast<TextRow>(row)) {
     case TextRow::Size: {
       // The point sizes the active family actually ships.
@@ -3564,6 +3584,7 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
     default:
       return;
   }
+  lock.unlock();
   paintOverlayPopup();
 }
 
@@ -3810,7 +3831,14 @@ void EpubReaderActivity::handleOverlayInput() {
 
   // A modal option picker over the panel owns all input while open.
   if (overlayPopup.isActive()) {
-    overlayPopup.handleInput(mappedInput, [this] {
+    OptionPopup::DeferredSelection selection;
+    bool redraw = false;
+    {
+      RenderLock lock;
+      overlayPopup.handleInputDeferred(mappedInput, [&redraw] { redraw = true; }, selection);
+    }
+    selection.run();
+    if (redraw) {
       if (overlayPopup.isActive()) {
         paintOverlayPopup();  // highlight moved
         return;
@@ -3827,7 +3855,7 @@ void EpubReaderActivity::handleOverlayInput() {
       } else {
         requestUpdate();
       }
-    });
+    }
     return;
   }
   const auto fastRedraw = [this] {
@@ -4235,12 +4263,15 @@ void EpubReaderActivity::activateMoreRow(int row) {
       static constexpr StrId kOrientIds[] = {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
                                              StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
       static_assert(std::size(kOrientIds) == CrossPointSettings::ORIENTATION_COUNT, "orientation options");
-      overlayPopup.show(StrId::STR_ORIENTATION, kOrientIds, static_cast<int>(std::size(kOrientIds)),
-                        SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT, [this](int idx) {
-                          if (idx == SETTINGS.orientation) return;
-                          applyOrientation(static_cast<uint8_t>(idx));
-                          requestUpdate();
-                        });
+      {
+        RenderLock lock;
+        overlayPopup.show(StrId::STR_ORIENTATION, kOrientIds, static_cast<int>(std::size(kOrientIds)),
+                          SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT, [this](int idx) {
+                            if (idx == SETTINGS.orientation) return;
+                            applyOrientation(static_cast<uint8_t>(idx));
+                            requestUpdate();
+                          });
+      }
       paintOverlayPopup();
       return;
     }
@@ -4249,11 +4280,14 @@ void EpubReaderActivity::activateMoreRow(int row) {
       labels.reserve(std::size(PAGE_TURN_RATES));
       labels.emplace_back(tr(STR_STATE_OFF));
       for (size_t i = 1; i < std::size(PAGE_TURN_RATES); ++i) labels.push_back(std::to_string(PAGE_TURN_RATES[i]));
-      overlayPopup.show(StrId::STR_AUTO_TURN_PAGES_PER_MIN, labels, automaticPageTurnActive ? autoTurnOption : 0,
-                        [this](int idx) {
-                          autoTurnOption = idx;
-                          toggleAutoPageTurn(static_cast<uint8_t>(idx));
-                        });
+      {
+        RenderLock lock;
+        overlayPopup.show(StrId::STR_AUTO_TURN_PAGES_PER_MIN, labels, automaticPageTurnActive ? autoTurnOption : 0,
+                          [this](int idx) {
+                            autoTurnOption = idx;
+                            toggleAutoPageTurn(static_cast<uint8_t>(idx));
+                          });
+      }
       paintOverlayPopup();
       return;
     }

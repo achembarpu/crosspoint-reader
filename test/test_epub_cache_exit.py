@@ -17,10 +17,13 @@ program = r"""
 #include <functional>
 struct RenderLock {};
 struct Renderer { void clearScreen() {} };
+struct OptionPopup { struct DeferredSelection { void run() {} }; };
 struct Popup {
   bool active = false, dismiss = false;
   bool isActive() const { return active; }
-  void handleInput(int&, const std::function<void()>&) { if (dismiss) active = false; }
+  void handleInputDeferred(int&, const std::function<void()>&, OptionPopup::DeferredSelection&) {
+    if (dismiss) active = false;
+  }
   void processRender(Renderer&, int&) {}
 };
 struct Reader {
