@@ -191,3 +191,59 @@ that sample; avoid concurrent input when attributing it to the injected action.
 maximum values, and counts unsuccessful renders, coalesced input and known
 history gaps separately. A percentile from only a few turns is not a reliable
 estimate of a device's typical behavior.
+
+
+## Heap owners and reader CPU
+
+The normal Picco build can sample task runtime and page stages. To capture heap
+allocation stacks, build the separate diagnostic firmware with
+`mise run build-picco-diagnostics` and install its app image using the normal
+app-only method. The diagnostic profile links the pinned ESP-IDF standalone tracer against the
+normal USB-capable core; its allocation wrappers add CPU and memory overhead
+even when capture is stopped. It does not
+change the regular `mise run build-picco` profile. Keep the `firmware.elf` from
+the exact diagnostic build; another build cannot reliably resolve its addresses.
+
+With USB diagnostics and page-turn tracing enabled, return to Home, start a
+capture, then open a book and read normally:
+
+```sh
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" heap start
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" cpu --seconds 60 --interval 2
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" heap stop
+.venv/bin/python tools/picco/device.py --port "$PICCO_PORT" heap report > /private/tmp/picco-heap-report.json
+.venv/bin/python tools/picco/symbolize_heap.py /private/tmp/picco-heap-report.json \
+  --elf .pio/build/picco_heap_diag/firmware.elf \
+  --addr2line .cache/platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp-elf-addr2line
+```
+
+Start and stop are explicit and do not inject reading input. A capture stops
+after three minutes when diagnostic polling runs; USB Drive mode can delay that
+stop. Disabling USB diagnostics cancels an active capture. The trace holds at most 2,048 live allocations, recording both
+memory pools; a full buffer discards old records and sets `overflow`. Up to 512
+internal-RAM call stacks are grouped after stop; `omitted_bytes` and
+`omitted_allocations` disclose groups that did not fit. The trace and group
+storage are allocated in PSRAM on the first capture and retained until reboot.
+The trace adds locking, stack walking and allocation overhead and can change
+latency. The IDF tracer may omit interrupt allocations with a PSRAM buffer. Calls that
+bypass the wrapped IDF allocator entry points or are bound inside the same
+compiled object may also be absent; failed reallocations can lose an old trace
+record. Capture starts at the command, so it cannot attribute allocations already alive, such
+as pre-existing system buffers and stacks. `internal_bytes` is the sum of
+recorded requested bytes, not total internal memory use or allocator overhead.
+Compare it with `stats` and treat overflow or missing stacks as incomplete data.
+It describes live allocations at stop, not temporary peak ownership or leaks.
+
+The `cpu` command reports loop and render task runtime as a percentage of one
+core over each interval. Runtime counters can lag while a task is running,
+wrap, and include scheduler and diagnostic overhead; invalid deltas are null.
+The page-turn trace additionally records elapsed time and calls for page load,
+page drawing and font prewarming on the render task. `perf background` returns
+cumulative measurements of those same stages outside traced turns, including
+speculative work and work on other tasks; `perf clear` resets these totals.
+These intervals can include I/O, waits and nested phases; they are not CPU
+cycles and overlap the existing display, read and total durations. The background
+counters can change while read, and each 32-bit counter wraps. Combine them
+with task runtime and compare matched runs before treating a phase as a CPU
+hotspot. Serial logs and saved reports may contain private data;
+keep them local and remove them when no longer needed.

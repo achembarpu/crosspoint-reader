@@ -90,6 +90,7 @@ class ActivityManager {
   bool diagnosticsReady() const;
   uint32_t diagnosticsCompletedRenders() const;
   uint32_t diagnosticsRenderStackLowWater() const;
+  TaskHandle_t diagnosticsRenderTaskHandle() const { return renderTaskHandle; }
   bool diagnosticsCanRestart() const;
   bool diagnosticsClick(RemoteButton button);
   bool diagnosticsTouch(int x, int y, int endX, int endY);

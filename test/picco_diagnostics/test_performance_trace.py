@@ -51,6 +51,9 @@ int main() {
     task=reinterpret_cast<void*>(1);
     clockUs=170; start=ioStart();
     clockUs=180; ioEnd(Io::Display, start);
+    start=ioStart(); clockUs=185; ioEnd(Io::PageLoad, start);
+    start=ioStart(); clockUs=190; ioEnd(Io::PageDraw, start);
+    start=ioStart(); clockUs=195; ioEnd(Io::FontPrewarm, start);
     rendered();
     clockUs=200;
   }
@@ -60,6 +63,9 @@ int main() {
   assert(sample.inputToAcceptUs==20 && sample.acceptToRenderUs==30 && sample.renderUs==50);
   assert(sample.readUs==7 && sample.readBytes==100 && sample.reads==1);
   assert(sample.displayUs==10 && sample.displayCalls==1);
+  assert(sample.pageLoadUs==5 && sample.pageLoads==1);
+  assert(sample.pageDrawUs==5 && sample.pageDraws==1);
+  assert(sample.fontPrewarmUs==5 && sample.fontPrewarms==1);
   input(false); accepted(false);
   { RenderScope scope; }
   assert(get(0, sample) && sample.sequence==1);
@@ -90,6 +96,17 @@ int main() {
     assert(ioStart()==0);
   }
   assert(!get(0, sample));
+  clockUs=300;
+  { StageScope background(Io::PageDraw); clockUs=330; }
+  auto background=backgroundStats();
+  assert(background.pageDrawUs==30 && background.pageDraws==1);
+  {
+    StageScope discarded(Io::PageLoad);
+    clear();
+    clockUs=350;
+  }
+  background=backgroundStats();
+  assert(background.pageDraws==0 && background.pageLoads==0);
   clockUs=(1LL<<32)+100;
   input(true); clockUs+=20; accepted(true);
   clockUs+=30;
