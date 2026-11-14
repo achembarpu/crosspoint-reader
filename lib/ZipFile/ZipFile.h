@@ -65,7 +65,6 @@ class ZipFile {
   bool isOpen() const { return !!file; }
   bool open();
   bool close();
-  bool loadAllFileStatSlims();
   // Start the next lookup at the first archive member, as a fresh open does.
   void restartMemberSearch() {
     lastCentralDirPosValid = false;
