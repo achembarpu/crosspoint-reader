@@ -291,7 +291,9 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 
 - **Reader Screen Margin**: Controls the screen margins in Reading Mode between 5 and 40 pixels in 5-pixel increments.
 
-- **Reader Paragraph Alignment**: Choose Justify (default), Left, Center, Right, Book's Style, or Balanced justify. Both justified options limit large word gaps, so sparse lines may stop short of the margin. Balanced justify keeps gaps tighter and, when laying out a whole paragraph without hyphenation, gives them more weight when choosing line breaks and tries to avoid very short final lines.
+- **Reader Paragraph Alignment**: Choose Justify (default), Left, Center, Right, Book's Style, or Balanced spacing. Justify fills both margins on non-final lines when there are spaces to expand; narrow lines can have large gaps, especially with hyphenation off. Balanced spacing limits gap expansion, so lines can stop short of the margin. When laying out a whole paragraph without hyphenation, these two options weigh gap size when choosing breaks. Left and Right keep natural word spacing. All four try to avoid very short final lines in this whole-paragraph layout.
+
+  On the Picco, try Left if large word gaps distract you. Balanced spacing is an alternative if you prefer a more even right edge.
 
 - **Embedded Style**: Whether to use the EPUB file's embedded HTML and CSS stylisation and formatting; options are "ON" or "OFF".
 
