@@ -19,6 +19,10 @@ class HalFile {
     return file_ != nullptr;
   }
 
+  size_t position() const { return file_ ? static_cast<size_t>(std::ftell(file_)) : 0; }
+
+  size_t size() const { return position() + static_cast<size_t>(available()); }
+
   int available() const {
     if (!file_) return 0;
     const long position = std::ftell(file_);
@@ -36,6 +40,8 @@ class HalFile {
   size_t write(const void* buffer, size_t count) { return file_ ? std::fwrite(buffer, 1, count, file_) : 0; }
 
   size_t write(uint8_t byte) { return write(&byte, 1); }
+
+  bool seek(size_t pos) { return file_ && std::fseek(file_, static_cast<long>(pos), SEEK_SET) == 0; }
 
   bool seekCur(size_t count) { return file_ && std::fseek(file_, static_cast<long>(count), SEEK_CUR) == 0; }
 
