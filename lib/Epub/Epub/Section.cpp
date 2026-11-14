@@ -586,7 +586,7 @@ bool Section::hasHtmlCache() const {
   return Storage.exists(htmlPath.c_str());
 }
 
-std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor) const {
+std::optional<uint16_t> Section::findAnchorDuringBuild(std::string_view anchor) const {
   if (!build_ || !build_->parser) return std::nullopt;
   for (const auto& [key, page] : build_->parser->getAnchors()) {
     if (key == anchor) return page;
@@ -594,12 +594,11 @@ std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor
   return std::nullopt;
 }
 
-std::optional<uint16_t> Section::findAnchor(const std::string& anchor) const {
+sectionCache::AnchorResult Section::findAnchor(const std::string& anchor) const {
   if (const auto page = findAnchorDuringBuild(anchor)) {
-    return page;
+    return {sectionCache::AnchorStatus::Found, *page};
   }
-  // Fall back to the on-disk anchor map: a finalized section, or a partial whose map
-  // covers everything up to its watermark (nullopt past it -- build further and retry).
+  // A partial map covers only anchors reached before its watermark.
   return getPageForAnchor(anchor);
 }
 
@@ -619,17 +618,23 @@ int Section::getTocIndexForPage(const int page) const {
   }
   HalFile anchorFile;
   uint16_t anchorCount = 0;
+  uint16_t anchorPages = 0;
+  uint32_t anchorEnd = 0;
   std::optional<serialization::BufferedFileReader> anchorReader;
   uint32_t anchorStart = 0;
-  if (openAnchorMap(anchorFile, anchorCount)) {
+  if (openAnchorMap(anchorFile, anchorCount, anchorEnd, anchorPages)) {
     anchorStart = anchorFile.position();
     // Reuse one 1 KB buffer across batches and interleaved TOC metadata reads.
     anchorReader.emplace(anchorFile, 1024);
   }
-  std::string cachedAnchor;
+  char smallAnchor[64];
+  std::unique_ptr<char[]> largeAnchor;
+  size_t largeCapacity = 0;
+  size_t maxAnchorLength = 0;
   size_t count = 0;
-  const auto considerAnchor = [&](const std::string& anchor, const uint16_t anchorPage, const bool fromDisk) {
-    const size_t hash = std::hash<std::string>{}(anchor);
+  bool diskValid = true;
+  const auto considerAnchor = [&](std::string_view anchor, const uint16_t anchorPage, const bool fromDisk) {
+    const size_t hash = std::hash<std::string_view>{}(anchor);
     for (size_t i = 0; i < count; ++i) {
       if (targets[i].hash != hash || epub->getTocItem(targets[i].index).anchor != anchor) continue;
       const int resolvedPage = fromDisk ? findAnchorDuringBuild(anchor).value_or(anchorPage) : anchorPage;
@@ -646,15 +651,52 @@ int Section::getTocIndexForPage(const int page) const {
         considerAnchor(anchor, anchorPage, false);
       }
     }
-    if (anchorReader && anchorReader->seek(anchorStart)) {
-      for (uint16_t i = 0; i < anchorCount; ++i) {
+    if (anchorReader && diskValid) {
+      diskValid = anchorReader->seek(anchorStart);
+      for (uint16_t i = 0; diskValid && i < anchorCount; ++i) {
+        uint32_t length;
+        if (anchorReader->position() > anchorEnd || anchorEnd - anchorReader->position() < sizeof(length) ||
+            anchorReader->read(&length, sizeof(length)) != sizeof(length)) {
+          diskValid = false;
+          break;
+        }
+        const size_t pos = anchorReader->position();
+        if (pos > anchorEnd || anchorEnd - pos < sizeof(uint16_t) || length > anchorEnd - pos - sizeof(uint16_t)) {
+          diskValid = false;
+          break;
+        }
+        char* key = smallAnchor;
+        if (length > maxAnchorLength) {
+          diskValid = anchorReader->seek(pos + length);
+          key = nullptr;
+        } else {
+          if (length > sizeof(smallAnchor)) {
+            if (length > largeCapacity) {
+              largeAnchor.reset();
+              largeCapacity = 0;
+              largeAnchor = makeUniqueNoThrow<char[]>(length);
+              if (!largeAnchor) {
+                LOG_ERR("SCT", "OOM: TOC anchor lookup (%u bytes)", length);
+                diskValid = false;
+                break;
+              }
+              largeCapacity = length;
+            }
+            key = largeAnchor.get();
+          }
+          diskValid = anchorReader->read(key, length) == length;
+        }
         uint16_t anchorPage;
-        serialization::readString(*anchorReader, cachedAnchor);
-        serialization::readPod(*anchorReader, anchorPage);
-        considerAnchor(cachedAnchor, anchorPage, true);
+        if (!diskValid || anchorReader->read(&anchorPage, sizeof(anchorPage)) != sizeof(anchorPage)) {
+          diskValid = false;
+          break;
+        }
+        if (key && anchorPage < anchorPages) considerAnchor(std::string_view(key, length), anchorPage, true);
       }
+      if (!diskValid) LOG_ERR("SCT", "Failed to read TOC anchor map");
     }
     count = 0;
+    maxAnchorLength = 0;
   };
   const int first = std::max(0, selected);
   for (int i = first; i < epub->getTocItemsCount(); ++i) {
@@ -666,7 +708,8 @@ int Section::getTocIndexForPage(const int page) const {
         latestPage = 0;
       }
     } else {
-      targets[count++] = {std::hash<std::string>{}(item.anchor), i};
+      targets[count++] = {std::hash<std::string_view>{}(item.anchor), i};
+      maxAnchorLength = std::max(maxAnchorLength, item.anchor.size());
       if (count == BATCH_SIZE) resolveBatch();
     }
   }
@@ -1069,39 +1112,29 @@ std::optional<uint16_t> Section::getCachedPageCount() const {
   return count;
 }
 
-bool Section::openAnchorMap(HalFile& f, uint16_t& count) const {
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
+bool Section::openAnchorMap(HalFile& f, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const {
+  if (!Storage.openFileForRead("SCT", filePath, f)) return false;
+  const size_t fileSize = f.size();
+  uint8_t header[HEADER_SIZE];
+  if (fileSize < HEADER_SIZE || f.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+      (header[0] != SECTION_FILE_VERSION && header[0] != SECTION_FILE_PARTIAL_VERSION))
     return false;
-  }
-
-  const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 4);
-  uint32_t anchorMapOffset;
-  serialization::readPod(f, anchorMapOffset);
-  if (anchorMapOffset == 0 || anchorMapOffset >= fileSize) {
+  uint32_t mapStart;
+  std::memcpy(&mapPages, header + HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t), sizeof(mapPages));
+  std::memcpy(&mapStart, header + HEADER_SIZE - sizeof(uint32_t) * 4, sizeof(mapStart));
+  std::memcpy(&mapEnd, header + HEADER_SIZE - sizeof(uint32_t) * 3, sizeof(mapEnd));
+  if (mapStart < HEADER_SIZE || mapEnd > fileSize || mapStart > mapEnd || mapEnd - mapStart < sizeof(count) ||
+      !f.seek(mapStart) || f.read(&count, sizeof(count)) != static_cast<int>(sizeof(count)))
     return false;
-  }
-
-  f.seek(anchorMapOffset);
-  serialization::readPod(f, count);
   return true;
 }
 
-std::optional<uint16_t> Section::getPageForAnchor(const std::string& anchor) const {
+sectionCache::AnchorResult Section::getPageForAnchor(const std::string& anchor) const {
   HalFile f;
-  uint16_t count;
-  if (!openAnchorMap(f, count)) return std::nullopt;
-  for (uint16_t i = 0; i < count; i++) {
-    std::string key;
-    uint16_t page;
-    serialization::readString(f, key);
-    serialization::readPod(f, page);
-    if (key == anchor) {
-      return page;
-    }
-  }
-
-  return std::nullopt;
+  uint16_t count, mapPages;
+  uint32_t mapEnd;
+  if (!openAnchorMap(f, count, mapEnd, mapPages)) return {sectionCache::AnchorStatus::Unavailable};
+  return sectionCache::findAnchorInMap(f, mapEnd, count, mapPages, anchor);
 }
 
 std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex) const {

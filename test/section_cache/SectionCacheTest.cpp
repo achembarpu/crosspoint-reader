@@ -6,6 +6,7 @@
 #include <set>
 #include <vector>
 
+#include "SectionAnchorMap.h"
 #include "SectionCacheHeader.h"
 #include "SectionPath.h"
 #include "SectionReplacement.h"
@@ -33,6 +34,7 @@ struct File {
     return true;
   }
   size_t size() const { return data.size(); }
+  size_t position() const { return pos; }
 };
 
 template <typename T>
@@ -456,4 +458,72 @@ TEST(SectionVisibleText, RejectsShortReadsFailedSeeksAndInvalidBounds) {
   file = fixture(spec, false);
   file.data[0] = 1;
   EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+}
+
+TEST(SectionAnchorMap, MatchesLongAndDuplicateAnchorsWithoutAllocatingTheKey) {
+  File file;
+  const std::string longAnchor(180, 'x');
+  for (const auto& [key, page] :
+       std::vector<std::pair<std::string, uint16_t>>{{"first", 1}, {longAnchor, 2}, {longAnchor, 3}, {"last", 4}}) {
+    append(file.data, static_cast<uint32_t>(key.size()));
+    file.data.insert(file.data.end(), key.begin(), key.end());
+    append(file.data, page);
+  }
+  const auto longResult = sectionCache::findAnchorInMap(file, file.size(), 4, 5, longAnchor);
+  EXPECT_EQ(longResult.status, sectionCache::AnchorStatus::Found);
+  EXPECT_EQ(longResult.page, 2);
+  file.pos = 0;
+  const auto missing = sectionCache::findAnchorInMap(file, file.size(), 4, 5, "absent");
+  EXPECT_EQ(missing.status, sectionCache::AnchorStatus::NotFound);
+}
+
+TEST(SectionAnchorMap, RejectsTruncatedRecordsBadPagesAndReadFailures) {
+  File original;
+  append(original.data, uint32_t(3));
+  original.data.insert(original.data.end(), {'k', 'e', 'y'});
+  append(original.data, uint16_t(1));
+  for (size_t end = 0; end < original.size(); ++end) {
+    auto file = original;
+    EXPECT_EQ(sectionCache::findAnchorInMap(file, end, 1, 2, "key").status, sectionCache::AnchorStatus::Unavailable);
+  }
+  for (int read = 0; read < 3; ++read) {
+    auto file = original;
+    file.failReadAt = read;
+    EXPECT_EQ(sectionCache::findAnchorInMap(file, file.size(), 1, 2, "key").status,
+              sectionCache::AnchorStatus::Unavailable);
+  }
+  auto file = original;
+  EXPECT_EQ(sectionCache::findAnchorInMap(file, file.size(), 1, 1, "key").status,
+            sectionCache::AnchorStatus::Unavailable);
+  file = original;
+  const uint32_t huge = 0xffffffffu;
+  std::memcpy(file.data.data(), &huge, sizeof(huge));
+  EXPECT_EQ(sectionCache::findAnchorInMap(file, file.size(), 1, 2, "key").status,
+            sectionCache::AnchorStatus::Unavailable);
+}
+
+TEST(SectionAnchorMap, SkipsNonmatchingLongKeysAndInvalidUnrelatedPages) {
+  File file;
+  append(file.data, uint32_t(128));
+  file.data.insert(file.data.end(), 128, 'x');
+  append(file.data, uint16_t(99));
+  append(file.data, uint32_t(3));
+  file.data.insert(file.data.end(), {'k', 'e', 'y'});
+  append(file.data, uint16_t(1));
+  auto failedSeek = file;
+  failedSeek.failSeek = true;
+  EXPECT_EQ(sectionCache::findAnchorInMap(failedSeek, failedSeek.size(), 2, 2, "key").status,
+            sectionCache::AnchorStatus::Unavailable);
+  const auto result = sectionCache::findAnchorInMap(file, file.size(), 2, 2, "key");
+  EXPECT_EQ(result.status, sectionCache::AnchorStatus::Found);
+  EXPECT_EQ(result.page, 1);
+  EXPECT_EQ(file.seeks, 1u);
+
+  File sameLength;
+  append(sameLength.data, uint32_t(192));
+  sameLength.data.insert(sameLength.data.end(), 192, 'x');
+  append(sameLength.data, uint16_t(1));
+  const auto mismatch = sectionCache::findAnchorInMap(sameLength, sameLength.size(), 1, 2, std::string(192, 'y'));
+  EXPECT_EQ(mismatch.status, sectionCache::AnchorStatus::NotFound);
+  EXPECT_EQ(sameLength.seeks, 1u);
 }
