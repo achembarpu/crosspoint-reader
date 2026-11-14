@@ -6,6 +6,9 @@
 #include <HalClock.h>
 #include <HalDisplay.h>
 #include <LibraryBuilder.h>
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPiccoRecovery.h>
+#endif
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -28,6 +31,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
+#include "PiccoUsbDownloadActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
@@ -59,6 +63,7 @@ bool showOnDevice(const SettingInfo& setting) {
 // End = not a row here: other categories (KOReader Sync, Status Bar, ...)
 // only group the web UI; their rows live on their own sub-screens.
 SettingsSection sectionFor(const SettingInfo& setting) {
+  if (setting.category == StrId::STR_DEVELOPER_SETTINGS) return SettingsSection::Developer;
   if (setting.valuePtr == &CrossPointSettings::libraryUseMetadata ||
       setting.valuePtr == &CrossPointSettings::libraryRecentOpenedOnly ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
@@ -212,7 +217,14 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
-  addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
+  if (BoardConfig::isPicco()) {
+    addAction(SettingsSection::General, StrId::STR_DEVELOPER_SETTINGS, SettingAction::Developer);
+    addAction(SettingsSection::Developer, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
+    addAction(SettingsSection::Developer, StrId::STR_BOOX_RECOVERY, SettingAction::BooxRecovery);
+    addAction(SettingsSection::Developer, StrId::STR_USB_DOWNLOAD_MODE, SettingAction::UsbDownload);
+  } else {
+    addAction(SettingsSection::General, StrId::STR_RESTART_DEVICE, SettingAction::Restart);
+  }
   addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
   rebuildRowItems();
 }
@@ -287,7 +299,30 @@ void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valueP
 }
 
 bool SettingsActivity::handleCustomInput() {
-  return optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+  const bool handled = optionPopup.handleInput(mappedInput, [this] { requestUpdate(); });
+#if FREEINK_DEVICE_PICCO
+  if (recoveryRequested) {
+    recoveryRequested = false;
+    // The popup paints over the list; clear it before any failure dialog.
+    requestUpdateAndWait();
+    bool selectionUncertain = false;
+#if defined(SIMULATOR)
+    LOG_INF("SETTINGS", "Simulated BOOX Recovery request");
+#else
+    const auto result = HalPiccoRecovery::select();
+    if (result == HalPiccoRecovery::SelectionResult::Selected) {
+      RenderLock lock;
+      ESP.restart();
+    }
+    selectionUncertain = result == HalPiccoRecovery::SelectionResult::SelectionUncertain;
+#endif
+    static constexpr StrId OPTIONS[] = {StrId::STR_CONFIRM};
+    optionPopup.show(selectionUncertain ? StrId::STR_BOOX_RECOVERY_UNCERTAIN : StrId::STR_BOOX_RECOVERY_UNAVAILABLE,
+                     OPTIONS, 1, 0, [](int) {});
+    requestUpdate();
+  }
+#endif
+  return handled;
 }
 
 void SettingsActivity::toggleSelectedSetting() {
@@ -300,6 +335,10 @@ void SettingsActivity::toggleSelectedSetting() {
   const auto& setting = settings[selectedSetting];
   const bool sleepScreenChanged = setting.valuePtr == &CrossPointSettings::sleepScreen;
   const bool quickResumeTimeoutChanged = setting.valuePtr == &CrossPointSettings::quickResumeSleepScreen;
+#if FREEINK_DEVICE_PICCO
+  const bool diagnosticSetting = setting.valuePtr == &CrossPointSettings::diagnosticsEnabled;
+  const uint8_t previousDiagnostics = SETTINGS.diagnosticsEnabled;
+#endif
 
   if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
     openSleepTimeoutPicker();
@@ -593,10 +632,46 @@ void SettingsActivity::toggleSelectedSetting() {
           // The popup runs on the loop task; serialize the restart overlay
           // with the shared render task before rebooting to Home.
           RenderLock lock;
-          silentRestart();
+          silentRestartByUser();
         });
         requestUpdate();
         return;
+      }
+      case SettingAction::Developer:
+        if (auto activity = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, SettingsSection::Developer)) {
+          startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
+        } else {
+          LOG_ERR("SETTINGS", "OOM: developer settings");
+        }
+        break;
+      case SettingAction::BooxRecovery: {
+#if FREEINK_DEVICE_PICCO
+        static constexpr StrId OPTIONS[] = {StrId::STR_CANCEL, StrId::STR_BOOX_RECOVERY};
+        optionPopup.show(StrId::STR_BOOX_RECOVERY_CONFIRM, OPTIONS, 2, 0, [this](int idx) {
+          if (idx == 1) recoveryRequested = true;
+        });
+        requestUpdate();
+        return;
+#else
+        break;
+#endif
+      }
+      case SettingAction::UsbDownload: {
+#if FREEINK_DEVICE_PICCO
+        static constexpr StrId OPTIONS[] = {StrId::STR_CANCEL, StrId::STR_USB_DOWNLOAD_MODE};
+        optionPopup.show(StrId::STR_USB_DOWNLOAD_CONFIRM, OPTIONS, 2, 0, [this](int idx) {
+          if (idx != 1) return;
+          if (auto activity = makeUniqueNoThrow<PiccoUsbDownloadActivity>(renderer, mappedInput)) {
+            startActivityForResult(std::move(activity), nullptr);
+          } else {
+            LOG_ERR("SETTINGS", "OOM: USB download screen");
+          }
+        });
+        requestUpdate();
+        return;
+#else
+        break;
+#endif
       }
       case SettingAction::About:
         if (auto activity = makeUniqueNoThrow<AboutActivity>(renderer, mappedInput)) {
@@ -615,7 +690,17 @@ void SettingsActivity::toggleSelectedSetting() {
   }
 
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
+#if FREEINK_DEVICE_PICCO
+  const bool saved = SETTINGS.saveToFile();
+  if (diagnosticSetting && !saved) {
+    SETTINGS.diagnosticsEnabled = previousDiagnostics;
+    static constexpr StrId OPTIONS[] = {StrId::STR_CONFIRM};
+    optionPopup.show(StrId::STR_SETTINGS_SAVE_FAILED, OPTIONS, 1, 0, [](int) {});
+    LOG_ERR("SETTINGS", "Failed to save USB diagnostics setting");
+  }
+#else
   SETTINGS.saveToFile();
+#endif
   const auto valuePtr = setting.valuePtr;  // rebuildSettings() replaces `setting`
   rebuildSettings();
   applyUiSettingChange(valuePtr);

@@ -82,6 +82,11 @@ class MappedInputManager {
   }
   bool suppressPowerAfterRestart() const { return isPowerHeld() && powerButtonInput.suppressesHold(); }
   bool injectRemoteClick(RemoteButton button);
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  bool canInjectDiagnosticInput() const;
+  bool injectDiagnosticTouch(int x, int y, int endX, int endY);
+  void cancelDiagnosticTouch() const;
+#endif
   bool hasRemoteClick() const { return remoteInput.button != RemoteButton::None; }
   bool wasPressed(Button button) const;
   bool wasReleased(Button button) const;
@@ -102,6 +107,7 @@ class MappedInputManager {
   // contact ends.
   bool wasScreenLongPress(int& x, int& y) const;
   bool isScreenTouchHeld(int& x, int& y) const;
+  unsigned long lastTouchHeldMs() const;
   // Raw release edge, also true when the contact ended in a swipe or drag-off
   // (which wasScreenTapped never reports). InputSnapshot builders forward it
   // off-target so FreeInkUI routing clears its pressed-element state.
@@ -184,6 +190,14 @@ class MappedInputManager {
   void suppressNextRelease(Button button) const;
 
   mutable RemoteButtonInput remoteInput;
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  enum class DiagnosticTouchPhase { None, Pressed, Released, Canceled };
+  mutable DiagnosticTouchPhase diagnosticTouchPhase = DiagnosticTouchPhase::None;
+  int diagnosticTouchX = 0;
+  int diagnosticTouchY = 0;
+  int diagnosticTouchEndX = 0;
+  int diagnosticTouchEndY = 0;
+#endif
   mutable HomeButtonInput homeButtonInput;
   mutable PowerButtonInput powerButtonInput;
   mutable PowerButtonClickInput powerButtonClickInput;

@@ -59,6 +59,43 @@ def main() -> None:
     if len(caches) != 1:
         raise RuntimeError(f"expected one XTC cache, got {caches}")
     progress = caches[0] / "progress.bin"
+    # Reopening and redrawing an unchanged page must not replace the file.
+    before = progress.stat()
+    run("unchanged-redraw", [r"Rendered page 1/2"], "", [
+        "0:WAIT:Rendered page 1/2", "300:UP", "1000:QUIT",
+    ])
+    after = progress.stat()
+    if (root / "unchanged-redraw.log").read_text().count("Rendered page 1/2") < 2:
+        raise RuntimeError("unchanged XTC page was not redrawn")
+    if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
+        raise RuntimeError("unchanged XTC page rewrote progress")
+
+    # Invalidate page two after page one is displayed, before navigating to it.
+    marker = root / "truncate-page.bmp"
+    book = sd / "books" / "sample.xtc"
+    truncated: list[bool] = []
+
+    def truncate_second_page() -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if marker.exists():
+                with book.open("r+b") as output:
+                    output.truncate(56 + 2 * 16 + 54)
+                truncated.append(True)
+                return
+            time.sleep(0.02)
+
+    watcher = threading.Thread(target=truncate_second_page, daemon=True)
+    watcher.start()
+    run("failed-page", [r"Failed to load page 1:"], "", [
+        "0:WAIT:Rendered page 1/2", f"200:SHOT:{marker}", "2500:DOWN",
+        "0:WAIT:Failed to load page 1:", "400:QUIT",
+    ])
+    watcher.join(timeout=1)
+    if not truncated or progress.read_bytes() != struct.pack("<I", 0):
+        raise RuntimeError("failed XTC page changed saved progress")
+    make_book(book)
+
     saved = struct.pack("<I", 1)
     progress.write_bytes(saved)
 
@@ -114,6 +151,38 @@ def main() -> None:
     watcher.join(timeout=1)
     if len(created) != 1 or temp.read_bytes() != stranded or progress.read_bytes() != saved:
         raise RuntimeError("XTC save failure did not preserve both progress copies")
+
+    # Once the obstruction is resolved, an unchanged redraw must retry the save.
+    temp.unlink()
+    start_marker = root / "retry-start.bmp"
+    release_marker = root / "retry-release.bmp"
+    actions: list[str] = []
+
+    def block_then_release() -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not start_marker.exists():
+            time.sleep(0.02)
+        if not start_marker.exists():
+            return
+        with temp.open("xb") as output:
+            output.write(stranded)
+        actions.append("blocked")
+        while time.monotonic() < deadline and not release_marker.exists():
+            time.sleep(0.02)
+        if release_marker.exists():
+            temp.unlink()
+            actions.append("released")
+
+    watcher = threading.Thread(target=block_then_release, daemon=True)
+    watcher.start()
+    run("save-retry", [r"SCREEN:.*Could not save progress"], "", [
+        "0:WAIT:Rendered page 2/2", f"200:SHOT:{start_marker}", "2500:UP",
+        "0:WAIT:SCREEN:.*Could not save progress", f"200:SHOT:{release_marker}",
+        "2500:UP", "4000:QUIT",
+    ])
+    watcher.join(timeout=1)
+    if actions != ["blocked", "released"] or progress.read_bytes() != struct.pack("<I", 0):
+        raise RuntimeError("XTC save was not retried after the obstruction was removed")
     print(f"PASS XTC progress safety: {root}")
 
 

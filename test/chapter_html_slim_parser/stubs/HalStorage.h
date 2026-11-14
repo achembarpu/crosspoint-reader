@@ -7,7 +7,8 @@
 
 namespace HalFileTest {
 inline bool failNextWrite = false;
-inline size_t maxNextWrite = SIZE_MAX;
+inline int writesBeforeFailure = -1;
+inline int writesBeforeShort = -1;
 inline bool failNextClose = false;
 inline bool failNextRename = false;
 inline bool failNextSeek = false;
@@ -19,6 +20,7 @@ inline bool failNextOpen = false;
 inline int opensBeforeFailure = -1;
 inline bool failAbsenceChecks = false;
 inline bool failNextReplaceAfterRemove = false;
+inline void (*onReplaceFile)() = nullptr;
 inline size_t readCalls = 0;
 inline size_t readBytes = 0;
 inline size_t writeCalls = 0;
@@ -69,13 +71,18 @@ class HalFile {
   }
   size_t write(const void* buffer, size_t count) {
     ++HalFileTest::writeCalls;
-    if (HalFileTest::failNextWrite) {
+    if (HalFileTest::failNextWrite || HalFileTest::writesBeforeFailure == 0) {
       HalFileTest::failNextWrite = false;
+      HalFileTest::writesBeforeFailure = -1;
       return 0;
     }
-    const size_t capped = count < HalFileTest::maxNextWrite ? count : HalFileTest::maxNextWrite;
-    HalFileTest::maxNextWrite = SIZE_MAX;
-    const size_t allowed = capped < writeBytesLeft_ ? capped : writeBytesLeft_;
+    if (HalFileTest::writesBeforeFailure > 0) --HalFileTest::writesBeforeFailure;
+    if (HalFileTest::writesBeforeShort == 0) {
+      HalFileTest::writesBeforeShort = -1;
+      return file_ && count ? std::fwrite(buffer, 1, count - 1, file_) : 0;
+    }
+    if (HalFileTest::writesBeforeShort > 0) --HalFileTest::writesBeforeShort;
+    const size_t allowed = count < writeBytesLeft_ ? count : writeBytesLeft_;
     const size_t written = file_ ? std::fwrite(buffer, 1, allowed, file_) : 0;
     writeBytesLeft_ -= written;
     return written;
@@ -184,6 +191,7 @@ class HalStorage {
     return std::rename(from, to) == 0;
   }
   bool replaceFile(const char* from, const char* to) {
+    if (HalFileTest::onReplaceFile) HalFileTest::onReplaceFile();
     if (HalFileTest::failNextReplaceAfterRemove) {
       HalFileTest::failNextReplaceAfterRemove = false;
       std::remove(to);

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = ROOT / ".pio/build/simulator_picco/program"
@@ -77,6 +77,84 @@ def main() -> None:
         "500:SWITCH_ON", "800:SWITCH_OFF", "1200:QUIT",
     ], [r"Entering activity: SettingsList", r"Slide switch on", r"Slide switch off"],
         ["settings.bmp"])
+    developer_steps = [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,560",
+        "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
+        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,385",
+        "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart",
+    ]
+    run_scenario(root, "developer", developer_steps + [
+        "300:SHOT:{output}/developer.bmp", "500:QUIT",
+    ], [], ["developer.bmp"])
+    developer_log = (root / "developer/simulator.log").read_text()
+    if "Prepare USB backup" in developer_log or "Restart to download mode" in developer_log:
+        raise RuntimeError("Developer settings exposed the removed USB download screen")
+    # Reopen the same simulated card to verify both persistence and UI control.
+    for expected in (1, 0):
+        run_scenario(root, "diagnostics-setting", developer_steps + ["200:TAP:180,140", "1000:QUIT"], [], [])
+        settings = json.loads((root / "diagnostics-setting/sd/.crosspoint/settings.json").read_text())
+        if settings.get("diagnosticsEnabled") != expected:
+            raise RuntimeError(f"diagnostics setting was not saved as {expected}")
+
+    # A file in place of the settings directory forces the save to fail.
+    failure_sd = root / "diagnostics-save-failure/sd"
+    failure_sd.mkdir(parents=True)
+    (failure_sd / ".crosspoint").write_text("block settings directory")
+    run_scenario(root, "diagnostics-save-failure", developer_steps + [
+        "200:TAP:180,140", "0:WAIT:SCREEN:.*Could not save settings",
+        "300:SHOT:{output}/error.bmp", "500:QUIT",
+    ], [r"Failed to save USB diagnostics setting"], ["error.bmp"])
+    original = Image.open(root / "developer/developer.png").convert("1").crop((415, 125, 440, 151))
+    failed = Image.open(root / "diagnostics-save-failure/error.png").convert("1").crop((415, 125, 440, 151))
+    if ImageChops.difference(original, failed).getbbox() is not None:
+        raise RuntimeError("diagnostics checkbox changed after its save failed")
+
+    run_scenario(root, "restart-cancel", developer_steps + [
+        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart", "500:QUIT",
+    ], [], [])
+    if "Silent restart (target=home)" in (root / "restart-cancel/simulator.log").read_text():
+        raise RuntimeError("canceling restart unexpectedly requested a reboot")
+    run_scenario(root, "restart-confirm", developer_steps + [
+        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:200,465", r"0:WAIT:Silent restart \(target=home\)", "500:QUIT",
+    ], [r"Silent restart \(target=home\)"], [])
+    run_scenario(root, "recovery-cancel", developer_steps + [
+        "200:TAP:180,260", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
+        "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*BOOX Recovery", "500:QUIT",
+    ], [], [])
+    if "Simulated BOOX Recovery request" in (root / "recovery-cancel/simulator.log").read_text():
+        raise RuntimeError("canceling recovery unexpectedly selected the recovery partition")
+    run_scenario(root, "recovery-confirm", developer_steps + [
+        "200:TAP:180,260", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
+        "200:TAP:200,465", "0:WAIT:Simulated BOOX Recovery request",
+        "0:WAIT:SCREEN:.*BOOX Recovery is not.*available", "500:QUIT",
+    ], [r"Simulated BOOX Recovery request", r"SCREEN:.*BOOX Recovery is not.*available"], [])
+    if "Choose Restart there" in re.findall(
+            r"^\[SIM\] SCREEN: (.*)$", (root / "recovery-confirm/simulator.log").read_text(), re.MULTILINE)[-1]:
+        raise RuntimeError("the confirmation popup remained visible beneath the error")
+    run_scenario(root, "usb-cancel", developer_steps + [
+        "200:TAP:180,320", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
+        "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*USB download mode", "500:QUIT",
+    ], [], [])
+    if "Simulated USB download request" in (root / "usb-cancel/simulator.log").read_text():
+        raise RuntimeError("canceling USB download unexpectedly requested a reset")
+    run_scenario(root, "usb-confirm", developer_steps + [
+        "200:TAP:180,320", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
+        "200:TAP:200,465", "0:WAIT:Simulated USB download request",
+        "0:WAIT:SCREEN:.*Could not enter USB.*download", "300:SHOT:{output}/usb-error.bmp", "500:QUIT",
+    ], [r"Simulated USB download request", r"SCREEN:.*Could not enter USB.*download"], ["usb-error.bmp"])
+    usb_log = (root / "usb-confirm/simulator.log").read_text()
+    guidance = usb_log.find("Connect a computer")
+    restart = usb_log.find("Simulated USB download request")
+    if guidance < 0 or restart < guidance:
+        raise RuntimeError("USB instructions were not rendered before the reset request")
+    for name in ("restart-cancel", "recovery-cancel", "usb-cancel"):
+        log = (root / name / "simulator.log").read_text()
+        screens = re.findall(r"^\[SIM\] SCREEN: (.*)$", log, re.MULTILINE)
+        if not screens or "Developer" not in screens[-1] or "Cancel" in screens[-1]:
+            raise RuntimeError(f"{name} did not return to Developer settings")
+
 
 
 if __name__ == "__main__":

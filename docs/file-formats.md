@@ -93,6 +93,19 @@ if (parsedSize != fileSize) {
 }
 ```
 
+## `css_rules.cache`
+
+Version 20 stores a 16-bit count of interned styles after the version, flags and
+rule count. The style records follow, then source-ordered records of selector length, style index and
+selector bytes. Complete caches are checked by streaming without loading
+the rule map; section construction loads the rules on demand. Valid version 19
+caches are checked and upgraded once without invalidating sections, which may
+be needed to recover older saved positions. Invalid and other older CSS caches
+are rebuilt from the EPUB and affected section caches are regenerated. Saved
+progress and book metadata remain separate; image-only positions from older
+progress formats may not always survive repagination exactly. Older firmware
+will also rebuild this CSS cache when downgraded.
+
 ## `section.bin`
 
 ### Version 79

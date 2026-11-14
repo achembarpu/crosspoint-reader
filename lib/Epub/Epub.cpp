@@ -575,18 +575,23 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     }
     if (!skipLoadingCss) {
       const CssParser::CacheStatus cacheStatus = cssParser->inspectCache();
-      CssParser::CacheLoadResult cacheLoadResult = CssParser::CacheLoadResult::Invalid;
-      if (cacheStatus == CssParser::CacheStatus::Complete) {
-        cacheLoadResult = cssParser->loadFromCache();
+      auto effectiveStatus = cacheStatus;
+      if (cacheStatus == CssParser::CacheStatus::LegacyComplete) {
+        const auto result = cssParser->loadFromCache();
+        if (result == CssParser::CacheLoadResult::Complete) {
+          // This changes only the CSS cache format, not its rules or section layout.
+          if (!cssParser->saveToCache(true)) LOG_ERR("EBP", "CSS cache upgrade deferred");
+          effectiveStatus = CssParser::CacheStatus::Complete;
+        } else {
+          effectiveStatus = result == CssParser::CacheLoadResult::LowMemory ? CssParser::CacheStatus::LowMemory
+                                                                            : CssParser::CacheStatus::Invalid;
+        }
       }
-
-      if (cacheLoadResult == CssParser::CacheLoadResult::LowMemory) {
+      if (effectiveStatus == CssParser::CacheStatus::LowMemory) {
         LOG_ERR("EBP", "Insufficient heap to load CSS cache; keeping it for a later retry");
-      } else if (cacheLoadResult != CssParser::CacheLoadResult::Complete) {
+      } else if (effectiveStatus != CssParser::CacheStatus::Complete) {
         LOG_DBG("EBP", "CSS cache missing, partial, or invalid; attempting to parse source stylesheets");
-        if (cacheStatus == CssParser::CacheStatus::Invalid ||
-            (cacheStatus == CssParser::CacheStatus::Complete &&
-             cacheLoadResult == CssParser::CacheLoadResult::Invalid)) {
+        if (effectiveStatus == CssParser::CacheStatus::Invalid) {
           cssParser->deleteCache();
         }
 

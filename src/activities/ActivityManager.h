@@ -12,6 +12,9 @@
 
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include "util/DiagnosticRenderTracker.h"
+#endif
 #include "settings/SettingsSection.h"
 #include "util/ScreenshotInfo.h"
 
@@ -52,6 +55,10 @@ class ActivityManager {
 
   // Task to render and display the activity
   TaskHandle_t renderTaskHandle = nullptr;
+  void notifyRenderTask();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  DiagnosticRenderTracker diagnosticsRenders;
+#endif
   static void renderTaskTrampoline(void* param);
   [[noreturn]] virtual void renderTaskLoop();
 
@@ -79,6 +86,14 @@ class ActivityManager {
 
   void begin();
   void loop();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  bool diagnosticsReady() const;
+  bool diagnosticsCanRestart() const;
+  bool diagnosticsClick(RemoteButton button);
+  bool diagnosticsTouch(int x, int y, int endX, int endY);
+  void diagnosticsCancelTouch();
+  const char* diagnosticsActivityName() const;
+#endif
 
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);

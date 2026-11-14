@@ -1,13 +1,13 @@
 ---
 name: review-i18n-docs
-description: Read-only firmware-handoff review of tr(), English source strings, generated-file workflow, and user documentation for visible changes.
+description: Review tr(), English source strings, generated-file workflow, and user documentation for visible firmware changes.
 ---
 
 # English strings and user documentation review
 
-Review the pinned firmware change. Inspect code and recorded checks only:
-no file writes, tests, builds, or new diagnostics. Request needed checks from
-the main agent.
+Review the firmware change. Independent reviewers inspect code and recorded
+checks only and request needed checks from the main agent; they do not write
+files or run tests, builds, or diagnostics.
 
 Check:
 
