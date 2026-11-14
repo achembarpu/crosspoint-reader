@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "lib/EpdFont/TtfCoverage.h"
 #include "lib/GfxRenderer/GlyphBitmap.h"
 
 namespace {
@@ -151,4 +152,30 @@ TEST(GlyphBitmap, TransparentFourPixelSpansMatchAcrossRotationsAndPlanes) {
         for (bool state : {false, true})
           for (int width : {7, 16, 31})
             compare(orientation, rotation, true, plane, state, width, 13, 9, 11, 0, 32, {2, 3, 25, 20}, true);
+}
+
+TEST(TtfCoverage, QuantizesEveryLevelAndClearsUnusedBits) {
+  const std::array<uint8_t, 12> source = {0, 63, 64, 127, 128, 191, 192, 255, 1, 65, 129, 193};
+  for (size_t count = 0; count <= source.size(); ++count) {
+    std::array<uint8_t, 4> packed;
+    packed.fill(0xff);
+    ttfCoverage::packTwoBit(source.data(), count, packed.data());
+    for (size_t i = 0; i < count; ++i)
+      EXPECT_EQ((packed[i / 4] >> (6 - 2 * (i % 4))) & 3, source[i] / 64) << "pixel " << i;
+    if (count % 4 != 0) {
+      const unsigned unusedBits = static_cast<unsigned>((4 - count % 4) * 2);
+      EXPECT_EQ(packed[count / 4] & ((1u << unusedBits) - 1), 0);
+    }
+    const size_t bytes = (count + 3) / 4;
+    for (size_t i = bytes; i < packed.size(); ++i) EXPECT_EQ(packed[i], 0xff);
+  }
+}
+
+TEST(TtfCoverage, PreservesAllEightBitCoverageLevels) {
+  std::array<uint8_t, 256> source;
+  std::array<uint8_t, 64> packed{};
+  for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<uint8_t>(i);
+  ttfCoverage::packTwoBit(source.data(), source.size(), packed.data());
+  for (size_t i = 0; i < source.size(); ++i)
+    EXPECT_EQ((packed[i / 4] >> (6 - 2 * (i % 4))) & 3, source[i] / 64) << "coverage " << i;
 }

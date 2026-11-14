@@ -1,5 +1,7 @@
 #include "TtfEpdFont.h"
 
+#include "TtfCoverage.h"
+
 #if CROSSPOINT_VECTOR_FONTS
 
 #include <IndicScripts.h>
@@ -563,24 +565,17 @@ const EpdGlyph* TtfEpdFont::faultGlyph(Face& f, const uint32_t cp, const bool al
   eg.advanceX = static_cast<uint16_t>(adv12_4 < 0 ? 0 : adv12_4);
   if (px && g && g->pixels) {
     // Grow the byte arena on demand toward the book's page high-water mark.
-    // flush/trim above guarantees bmpUsed + bytes <= bmpCap, so this never exceeds
-    // the ceiling; capacity is retained across page turns (clearCache keeps it).
+    // flush above guarantees bmpUsed + bytes <= bmpCap, so this never exceeds the
+    // ceiling; capacity is retained across page turns (clearCache keeps it).
     if (bmpVec.size() < bmpUsed + bytes) bmpVec.resize(bmpUsed + bytes, 0);
     uint8_t* dst = bmpVec.data() + bmpUsed;
-    for (size_t i = 0; i < bytes; ++i) dst[i] = 0;
-    for (uint32_t i = 0; i < px; ++i) {
-      const uint8_t a = g->pixels[i];
-      if (f.twoBit) {
-        // Same 25/50/75% level thresholds as the .cpfont converter
-        // (fontconvert_sdcard.py's 4-bit >=4/8/12 downsample), so a TTF face
-        // prints at the same stroke weight as its .cpfont rendition. The BW
-        // page-turn pass inks ANY nonzero level, so the 25% start is what
-        // gives CJK strokes their full weight; starting at 50% rendered
-        // visibly thinner than cpfont.
-        const uint8_t v = a < 64 ? 0 : a < 128 ? 1 : a < 192 ? 2 : 3;
-        dst[i >> 2] |= static_cast<uint8_t>(v << ((3 - (i & 3)) * 2));
-      } else if (a >= 128) {
-        dst[i >> 3] |= static_cast<uint8_t>(1u << (7 - (i & 7)));
+    if (f.twoBit) {
+      // Keep the .cpfont 25/50/75% coverage thresholds and stroke weight.
+      ttfCoverage::packTwoBit(g->pixels, px, dst);
+    } else {
+      for (size_t i = 0; i < bytes; ++i) dst[i] = 0;
+      for (uint32_t i = 0; i < px; ++i) {
+        if (g->pixels[i] >= 128) dst[i >> 3] |= static_cast<uint8_t>(1u << (7 - (i & 7)));
       }
     }
     eg.width = static_cast<uint8_t>(g->width);
