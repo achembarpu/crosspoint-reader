@@ -67,7 +67,9 @@ class BookMetadataCache {
 
   // Cumulative spine sizes stay in book.bin; RAM holds every SIZE_WINDOW-th one and one window.
   static constexpr int SIZE_WINDOW = 32;
-  std::vector<uint32_t> windowStarts;  // total before item w * SIZE_WINDOW
+  std::unique_ptr<uint32_t[]> windowStarts;  // total before item w * SIZE_WINDOW
+  uint16_t windowStartCount = 0;
+  uint16_t windowStartCapacity = 0;
   uint32_t bookSize = 0;
   mutable int windowFirst = -1;
   mutable uint32_t window[SIZE_WINDOW] = {};

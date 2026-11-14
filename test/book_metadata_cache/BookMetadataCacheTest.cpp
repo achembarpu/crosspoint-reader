@@ -389,6 +389,37 @@ TEST(BookMetadataCacheReader, CorruptSpineCountCannotAllocateWindowBeforeBoundsC
   EXPECT_LT(heap::peak, 1024u);
 }
 
+TEST(BookMetadataCacheReader, ChapterWindowAllocationFailurePreservesFilesAndCanRetry) {
+  const std::string dir = cacheDir();
+  buildBook(dir, 3);
+  BookMetadataCache cache(dir);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  ASSERT_TRUE(cache.closeReadFile());
+
+  const auto sizes = buildBook(dir, 500);
+  std::ofstream(dir + "/progress.bin", std::ios::binary) << "saved position";
+  const auto readFile = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const std::string book = readFile(dir + "/book.bin");
+  heap::failNothrowArrayAfter = 0;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Unavailable);
+  EXPECT_EQ(heap::failNothrowArrayAfter, -1);
+  EXPECT_FALSE(cache.isLoaded());
+  EXPECT_EQ(readFile(dir + "/book.bin"), book);
+  EXPECT_EQ(readFile(dir + "/progress.bin"), "saved position");
+
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(cache.getCumulativeSize(499), sizes[499]);
+  // A later load of the same-sized book reuses the allocated window array.
+  heap::failNothrowArrayAfter = 0;
+  EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  EXPECT_EQ(heap::failNothrowArrayAfter, 0);
+  heap::failNothrowArrayAfter = -1;
+  EXPECT_EQ(cache.getCumulativeSize(499), sizes[499]);
+}
+
 TEST(BookMetadataCacheWriter, FailedAndInterruptedReplacementPreservesProgressAndCanRetry) {
   const std::string dir = cacheDir();
   buildBook(dir, 3);
@@ -690,7 +721,7 @@ TEST(BookMetadataCacheSizes, TruncatedWindowFallsBackToTheTotalBeforeIt) {
 
 // The lookup answers what a scan of every item answers, for every boundary, and reads at most one window.
 TEST(BookMetadataCacheSizes, SpineIndexForSizeMatchesLinearScan) {
-  for (const int spineCount : {100, 5000}) {
+  for (const int spineCount : {1, 31, 32, 33, 100, 5000}) {
     const ScopedTempDir tempDir;
     const auto cacheDir = tempDir.path().string();
     const std::vector<uint32_t> cumulative = buildBook(cacheDir, spineCount);
