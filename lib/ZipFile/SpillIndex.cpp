@@ -251,26 +251,68 @@ bool SpillIndex::finish() {
 }
 
 bool SpillIndex::fillLookupCache() {
-  for (unsigned level = 0; level < CACHE_LEVELS; ++level) {
-    for (uint32_t path = 0; path < (1u << level); ++path) {
-      const size_t node = ((1u << level) - 1) + path;
-      if (node >= cacheCapacity) return true;
-      size_t begin = 0, end = count;
-      for (unsigned bit = level; bit > 0 && begin < end; --bit) {
-        const size_t mid = begin + (end - begin) / 2;
-        if (path & (1u << (bit - 1)))
-          begin = mid + 1;
-        else
-          end = mid;
-      }
-      if (begin >= end) continue;
+  if (!cacheCapacity) return true;
+
+  // A heap-array node's bits after its leading one encode the binary-search path.
+  const auto recordIndex = [this](const size_t node, size_t& index) {
+    const size_t path = node + 1;
+    size_t bit = 1;
+    while ((bit << 1) <= path) bit <<= 1;
+    size_t begin = 0, end = count;
+    for (bit >>= 1; bit && begin < end; bit >>= 1) {
       const size_t mid = begin + (end - begin) / 2;
-      Record record{};
-      if (!file.seek(HEADER_BYTES + mid * sizeof(record)) ||
-          file.read(&record, sizeof(record)) != static_cast<int>(sizeof(record)))
-        return false;
-      cacheAt(node) = {static_cast<uint32_t>(mid), record};
+      if (path & bit)
+        begin = mid + 1;
+      else
+        end = mid;
     }
+    if (begin >= end) return false;
+    index = begin + (end - begin) / 2;
+    return true;
+  };
+
+  // While filling the lower levels, use the first allocated slab as a read
+  // buffer. It is restored below before the index becomes visible to callers.
+  constexpr size_t bufferRecords = CACHE_SLAB_RECORDS * sizeof(CachedRecord) / sizeof(Record);
+  auto* const buffer = reinterpret_cast<uint8_t*>(lookupCache[0].get());
+  size_t windowStart = 0, windowSize = 0;
+  size_t node = 0;
+  while (node * 2 + 1 < cacheCapacity) node = node * 2 + 1;
+  for (;;) {
+    size_t index = 0;
+    if (node >= CACHE_SLAB_RECORDS && recordIndex(node, index)) {
+      if (index < windowStart || index - windowStart >= windowSize) {
+        windowStart = index;
+        windowSize = std::min(bufferRecords, count - index);
+        const size_t bytes = windowSize * sizeof(Record);
+        if (!file.seek(HEADER_BYTES + windowStart * sizeof(Record)) ||
+            file.read(buffer, bytes) != static_cast<int>(bytes))
+          return false;
+      }
+      Record record{};
+      memcpy(&record, buffer + (index - windowStart) * sizeof(record), sizeof(record));
+      cacheAt(node) = {static_cast<uint32_t>(index), record};
+    }
+    const size_t right = node * 2 + 2;
+    if (right < cacheCapacity) {
+      node = right;
+      while (node * 2 + 1 < cacheCapacity) node = node * 2 + 1;
+    } else {
+      while (node && !(node & 1)) node = (node - 1) / 2;
+      if (!node) break;
+      node = (node - 1) / 2;
+    }
+  }
+
+  for (size_t i = 0; i < CACHE_SLAB_RECORDS; ++i) cacheAt(i).index = UINT32_MAX;
+  for (size_t i = 0; i < CACHE_SLAB_RECORDS; ++i) {
+    size_t index = 0;
+    if (!recordIndex(i, index)) continue;
+    Record record{};
+    if (!file.seek(HEADER_BYTES + index * sizeof(record)) ||
+        file.read(&record, sizeof(record)) != static_cast<int>(sizeof(record)))
+      return false;
+    cacheAt(i) = {static_cast<uint32_t>(index), record};
   }
   return true;
 }

@@ -47,7 +47,8 @@ class HalFile : public Print {
     if (failReadCall == readCalls || failReadOffset == pos) return -1;
     const size_t remaining = data->size() - pos;
     size_t count = len < remaining ? len : remaining;
-    if (shortReadOffset == pos && count > 0) --count;
+    if ((shortReadOffset == pos || shortReadCall == readCalls) && count > 0) --count;
+    readBytes += count;
     std::memcpy(dst, data->data() + pos, count);
     pos += count;
     return static_cast<int>(count);
@@ -76,6 +77,7 @@ class HalFile : public Print {
 
   static inline std::vector<size_t> readOffsets;
   static inline size_t readCalls = 0;
+  static inline size_t readBytes = 0;
   static inline size_t failReadCall = 0;
   static inline size_t seekCalls = 0;
   static inline size_t failSeekCall = 0;
@@ -83,6 +85,7 @@ class HalFile : public Print {
   static inline bool failNextWrite = false;
   static inline size_t failReadOffset = SIZE_MAX;
   static inline size_t shortReadOffset = SIZE_MAX;
+  static inline size_t shortReadCall = 0;
 
  private:
   std::vector<uint8_t>* data = nullptr;
@@ -134,10 +137,12 @@ class HalStorage {
     openCount = 0;
     HalFile::readOffsets.clear();
     HalFile::readCalls = HalFile::failReadCall = 0;
+    HalFile::readBytes = 0;
     HalFile::seekCalls = HalFile::failSeekCall = 0;
     HalFile::failNextClose = false;
     HalFile::failNextWrite = false;
     HalFile::failReadOffset = HalFile::shortReadOffset = SIZE_MAX;
+    HalFile::shortReadCall = 0;
   }
 
   int openCount = 0;

@@ -564,6 +564,122 @@ TEST_F(ZipFileTest, SpillMergeFailuresRemoveOnlyOwnedFiles) {
   }
 }
 
+TEST_F(ZipFileTest, SpillLookupCacheMatchesEveryRecordWithFewerReads) {
+  const auto compare = [](void*, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+    order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+    return true;
+  };
+  for (const uint32_t count : {1U, 127U, 128U, 129U, 511U, 512U, 513U, 7169U, 16384U, 65535U}) {
+    SpillIndex index("/scratch/cache-a", "/scratch/cache-b", compare, nullptr);
+    for (uint32_t i = 0; i < count; ++i) ASSERT_TRUE(index.append({count - i, i}));
+    const size_t readsBefore = HalFile::readCalls;
+    const size_t bytesBefore = HalFile::readBytes;
+    const size_t seeksBefore = HalFile::seekCalls;
+    ASSERT_TRUE(index.finish()) << count;
+    if (count == 7169) {
+      RecordProperty("finish_reads", static_cast<int>(HalFile::readCalls - readsBefore));
+      RecordProperty("finish_seeks", static_cast<int>(HalFile::seekCalls - seeksBefore));
+      RecordProperty("finish_read_bytes", static_cast<int>(HalFile::readBytes - bytesBefore));
+      EXPECT_LT(HalFile::readCalls - readsBefore, 600U);
+      EXPECT_LT(HalFile::seekCalls - seeksBefore, 600U);
+    }
+    const size_t capacity = std::min<size_t>(3840, ((std::min<size_t>(count, 4095) + 127) / 128) * 128);
+    for (uint32_t i = 0; i < count; ++i) {
+      size_t lo = 0, hi = count, node = 0;
+      while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (mid == i) break;
+        if (i < mid) {
+          hi = mid;
+          node = node * 2 + 1;
+        } else {
+          lo = mid + 1;
+          node = node * 2 + 2;
+        }
+      }
+      SpillIndex::Record record{};
+      bool unique = false;
+      const size_t beforeRead = HalFile::readCalls;
+      ASSERT_TRUE(index.read(i, record, node, &unique)) << count << ":" << i;
+      if (node < capacity) EXPECT_EQ(HalFile::readCalls, beforeRead) << count << ":" << i;
+      EXPECT_EQ(record.hash, i + 1) << count << ":" << i;
+      EXPECT_EQ(record.offset, count - i - 1) << count << ":" << i;
+      EXPECT_EQ(unique, count > 21U * 256U) << count << ":" << i;
+    }
+  }
+}
+
+TEST_F(ZipFileTest, SpillLookupCacheRejectsReadSeekAndShortReadFailures) {
+  const auto compare = [](void*, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+    order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+    return true;
+  };
+  for (int failure = 0; failure < 4; ++failure) {
+    {
+      SpillIndex index("/scratch/cache-a", "/scratch/cache-b", compare, nullptr);
+      for (uint32_t i = 0; i < 512; ++i) ASSERT_TRUE(index.append({i + 1, i}));
+      if (failure == 0) HalFile::failReadCall = HalFile::readCalls + 1;
+      if (failure == 1) HalFile::failSeekCall = HalFile::seekCalls + 1;
+      if (failure == 2) HalFile::shortReadCall = HalFile::readCalls + 1;
+      if (failure == 3) HalFile::failReadOffset = 8 + 256 * sizeof(SpillIndex::Record);
+      EXPECT_FALSE(index.finish()) << failure;
+      HalFile::failReadCall = HalFile::failSeekCall = HalFile::shortReadCall = 0;
+      HalFile::failReadOffset = SIZE_MAX;
+    }
+    EXPECT_FALSE(Storage.exists("/scratch/cache-a"));
+    EXPECT_FALSE(Storage.exists("/scratch/cache-b"));
+  }
+}
+
+TEST_F(ZipFileTest, SpillLookupCacheHandlesPartialAllocationAndHashCollisions) {
+  const auto compare = [](void*, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+    order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+    return true;
+  };
+  constexpr uint32_t count = 6200;
+  for (int slabs : {0, 1, 2, 8}) {
+    SpillIndex index("/scratch/cache-a", "/scratch/cache-b", compare, nullptr);
+    for (uint32_t j = count; j > 0; --j) {
+      const uint32_t i = j - 1;
+      ASSERT_TRUE(index.append({i / 2 + 1, i}));
+    }
+    zipTestHeapChecks = slabs;
+    ASSERT_TRUE(index.finish()) << slabs;
+    zipTestHeapChecks = -1;
+    for (uint32_t i = 0; i < count; ++i) {
+      SpillIndex::Record record{};
+      bool unique = true;
+      ASSERT_TRUE(index.read(i, record, SIZE_MAX, &unique)) << slabs << ":" << i;
+      EXPECT_EQ(record.hash, i / 2 + 1);
+      EXPECT_EQ(record.offset, i);
+      EXPECT_FALSE(unique);
+    }
+  }
+}
+
+TEST_F(ZipFileTest, SpillLookupCachePreservesMixedUniqueAndDuplicateHashes) {
+  const auto compare = [](void*, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+    order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+    return true;
+  };
+  constexpr uint32_t count = 6200;
+  SpillIndex index("/scratch/cache-a", "/scratch/cache-b", compare, nullptr);
+  for (uint32_t j = count; j > 0; --j) {
+    const uint32_t i = j - 1;
+    const uint32_t hash = i < 3000 ? i / 2 + 1 : 1501 + i - 3000;
+    ASSERT_TRUE(index.append({hash, i}));
+  }
+  ASSERT_TRUE(index.finish());
+  for (uint32_t i = 0; i < count; ++i) {
+    SpillIndex::Record record{};
+    bool unique = false;
+    ASSERT_TRUE(index.read(i, record, SIZE_MAX, &unique));
+    EXPECT_EQ(record.hash, i < 3000 ? i / 2 + 1 : 1501 + i - 3000);
+    EXPECT_EQ(record.offset, i);
+    EXPECT_EQ(unique, i >= 3000);
+  }
+}
+
 TEST_F(ZipFileTest, ExtractsStoredAndDeflatedEntriesToMemory) {
   ZipBuilder builder;
   builder.addStored("mimetype", "application/epub+zip")
