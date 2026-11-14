@@ -39,6 +39,72 @@ uint32_t readLe32(const uint8_t* bytes) {
   return value;
 }
 
+// Read directory records sequentially, retaining the bytes between headers.
+// Large names and extra fields can still be skipped without reading them.
+class CentralDirectoryReader {
+ public:
+  static constexpr size_t BUFFER_SIZE = 112;
+
+  CentralDirectoryReader(HalFile& file, size_t start, size_t end)
+      : file(file), pos(start), end(end), filePos(file.position()) {}
+
+  const uint8_t* header(bool previousRecordWasLarge) {
+    if (!ensure(CENTRAL_HEADER_BYTES, previousRecordWasLarge)) return nullptr;
+    const uint8_t* result = buffer + offset;
+    advance(CENTRAL_HEADER_BYTES);
+    return result;
+  }
+
+  bool compareName(const char* name, size_t length, bool& matches) {
+    matches = true;
+    while (length) {
+      if (!ensure(1)) return false;
+      const size_t chunk = std::min(length, filled - offset);
+      if (memcmp(buffer + offset, name, chunk) != 0) matches = false;
+      name += chunk;
+      length -= chunk;
+      advance(chunk);
+    }
+    return true;
+  }
+
+  void advance(size_t count) {
+    pos += count;
+    if (count <= filled - offset) {
+      offset += count;
+    } else {
+      offset = filled = 0;
+    }
+  }
+
+ private:
+  bool ensure(size_t count, bool previousRecordWasLarge = false) {
+    const size_t remaining = filled - offset;
+    if (remaining >= count) return true;
+    if (count > sizeof(buffer) || pos > end || count > end - pos) return false;
+    if (remaining) memmove(buffer, buffer + offset, remaining);
+    const size_t readPos = pos + remaining;
+    // Avoid prefetching unused fields after a large record caused a seek.
+    const bool sparse = previousRecordWasLarge && readPos > filePos;
+    const size_t capacity = sparse ? count - remaining : sizeof(buffer) - remaining;
+    const size_t readSize = std::min(capacity, end - readPos);
+    if (filePos != readPos && !file.seek(readPos)) return false;
+    if (file.read(buffer + remaining, readSize) != static_cast<int>(readSize)) return false;
+    filePos = readPos + readSize;
+    offset = 0;
+    filled = remaining + readSize;
+    return filled >= count;
+  }
+
+  HalFile& file;
+  size_t pos;
+  const size_t end;
+  size_t filePos;
+  size_t offset = 0;
+  size_t filled = 0;
+  uint8_t buffer[BUFFER_SIZE];
+};
+
 // RAII zip: opens the zip if not already open, closes on destruction only if
 // it performed the open.  Removes the wasOpen/close boilerplate from every method.
 class ScopedOpenClose final {
@@ -601,34 +667,34 @@ bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& 
   if (end > file.size()) return false;
   uint64_t pos = zipDetails.centralDirOffset;
   const size_t wantedLen = strlen(filename);
-  uint8_t header[CENTRAL_HEADER_BYTES];
-  char name[48];
+  CentralDirectoryReader reader(file, static_cast<size_t>(pos), static_cast<size_t>(end));
   bool found = false;
+  bool previousRecordWasLarge = false;
   for (uint16_t i = 0; i < zipDetails.totalEntries; ++i) {
     if (yield) yield(yieldContext);
-    if (pos + sizeof(header) > end || !file.seek(pos) ||
-        file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
-        readLe32(header) != CENTRAL_HEADER_SIGNATURE)
-      return false;
+    const uint8_t* header = reader.header(previousRecordWasLarge);
+    if (!header || readLe32(header) != CENTRAL_HEADER_SIGNATURE) return false;
     const uint16_t nameLen = readLe16(header + 28);
-    const uint64_t next = pos + sizeof(header) + nameLen + readLe16(header + 30) + readLe16(header + 32);
+    const uint16_t extraLen = readLe16(header + 30);
+    const uint16_t commentLen = readLe16(header + 32);
+    const uint64_t next = pos + CENTRAL_HEADER_BYTES + nameLen + extraLen + commentLen;
     if (next > end) return false;
     if (nameLen == wantedLen) {
-      size_t read = 0;
-      bool matches = true;
-      while (read < nameLen) {
-        const size_t chunk = std::min(sizeof(name), static_cast<size_t>(nameLen) - read);
-        if (file.read(name, chunk) != static_cast<int>(chunk)) return false;
-        if (memcmp(name, filename + read, chunk) != 0) matches = false;
-        read += chunk;
-      }
+      const uint32_t entryCrc = readLe32(header + 16);
+      const uint32_t entrySize = readLe32(header + 24);
+      bool matches = false;
+      if (!reader.compareName(filename, nameLen, matches)) return false;
       if (matches) {
         if (found) return false;
-        crc = readLe32(header + 16);
-        size = readLe32(header + 24);
+        crc = entryCrc;
+        size = entrySize;
         found = true;
       }
+    } else {
+      reader.advance(nameLen);
     }
+    reader.advance(static_cast<size_t>(extraLen) + commentLen);
+    previousRecordWasLarge = next - pos >= CentralDirectoryReader::BUFFER_SIZE;
     pos = next;
   }
   return found;
