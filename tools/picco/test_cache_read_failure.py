@@ -56,7 +56,8 @@ def main() -> None:
             else:
                 os.close(fd)
                 raise RuntimeError("host permits reading mode-000 files; fault not injected")
-            run_scenario(root, name, enter + [f"0:WAIT:{failure}", f"0:WAIT:SCREEN:.*{message}", "400:QUIT"],
+            run_scenario(root, name, enter + [f"0:WAIT:{failure}", f"0:WAIT:SCREEN:.*{message}", "500:ENTER",
+                                               "0:WAIT:Exiting activity: EpubReader", "400:QUIT"],
                          [failure, f"SCREEN:.*{message}"], [], fixture)
         finally:
             target.chmod(mode)

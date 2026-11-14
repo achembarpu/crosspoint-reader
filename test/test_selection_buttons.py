@@ -107,6 +107,12 @@ popup_source = (ROOT / "src/components/OptionPopup.h").read_text()
 popup_buttons = "  bool handleButtons(" + popup_source.split("  bool handleButtons(", 1)[1].split(
     "  bool processRender(", 1
 )[0]
+popup_deferred = "  struct DeferredSelection {" + popup_source.split("  struct DeferredSelection {", 1)[1].split(
+    "  };", 1
+)[0] + "  };\n"
+popup_deferred_input = "  bool handleInputDeferred(" + popup_source.split("  bool handleInputDeferred(", 1)[1].split(
+    "  bool handleButtons(", 1
+)[0]
 popup_confirm = "  void confirmSelection()" + popup_source.split("  void confirmSelection()", 1)[1].split(
     "  void activate(", 1
 )[0]
@@ -115,13 +121,27 @@ popup_harness = r"""
 #include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
+#include <new>
+#include <utility>
 #include <vector>
+static int allocations = 0;
+void* operator new(std::size_t size) {
+  ++allocations;
+  if (void* p = std::malloc(size)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 struct RenderLock { ~RenderLock() {} };
 struct Input { bool touch = false, back = false, confirm = false, outsideTap = false;
   bool hasTouch() const { return touch; }
 };
+using MappedInputManager = Input;
 struct Popup {
+  static constexpr int MAX_OPTIONS = 16;
+""" + popup_deferred + r"""
   bool active = true;
   std::atomic<int> selectedIndex{0};
   int pendingScroll = 0;
@@ -129,7 +149,7 @@ struct Popup {
   std::vector<int> ownedStrings{0};
   std::function<void(int)> onSelectCallback;
   bool isActive() const { return active; }
-""" + popup_buttons + popup_confirm + r"""
+""" + popup_deferred_input + popup_buttons + popup_confirm + r"""
   // Model an outside release after the shared touch router finds no dialog hit.
   bool handleInput(const Input& input, const std::function<void()>& update) {
     if (active && input.outsideTap) { active = false; update(); return true; }
@@ -181,6 +201,27 @@ int main() {
   longPopup.handleButtons(false, false, true, false, [] {});
   assert(chosen == 20);
 
+  Popup deferredPopup;
+  Popup::DeferredSelection deferred;
+  int deferredCalls = 0;
+  deferredPopup.onSelectCallback = [&](int index) { assert(index == 0); ++deferredCalls; };
+  Input confirmInput;
+  confirmInput.confirm = true;
+  const int beforeDeferred = allocations;
+  deferredPopup.handleInputDeferred(confirmInput, [] {}, deferred);
+  assert(allocations == beforeDeferred);
+  assert(!deferredPopup.isActive() && deferredCalls == 0 && deferred.callback);
+  deferred.run();
+  deferred.run();
+  assert(deferredCalls == 1);
+  Popup cancelledPopup;
+  Popup::DeferredSelection cancelled;
+  int cancelledCalls = 0;
+  cancelledPopup.onSelectCallback = [&](int) { ++cancelledCalls; };
+  Input cancelInput;
+  cancelInput.outsideTap = true;
+  cancelledPopup.handleInputDeferred(cancelInput, [] {}, cancelled);
+  assert(!cancelled.selected && cancelledCalls == 0 && cancelledPopup.onSelectCallback);
   ClipSelectionActivity usable;
   usable.wordCount = 1;
   usable.mappedInput.back = true;
