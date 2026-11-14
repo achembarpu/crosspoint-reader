@@ -1,9 +1,14 @@
 #pragma once
 
+#include <BoardConfig.h>
+
 #include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPerformanceTrace.h>
+#endif
 
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
@@ -22,7 +27,12 @@ class ReaderActivity : public Activity {
   ReaderSession readerSession;
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
-  void markPageRendered() { pageRendered.store(true, std::memory_order_release); }
+  void markPageRendered() {
+    pageRendered.store(true, std::memory_order_release);
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+    HalPerformanceTrace::rendered();
+#endif
+  }
   void rememberBookOnceRendered();
 
   explicit ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,

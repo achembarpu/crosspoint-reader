@@ -51,6 +51,9 @@ void ReaderActivity::disableFastInitialRefresh() { pagesUntilFullRefresh = 0; }
 
 void ReaderActivity::notePageTurn(const bool forward, const bool succeeded) {
   RenderLock lock(*this);
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::accepted(succeeded);
+#endif
   readerSession.noteTurn(forward, succeeded);
 }
 
@@ -96,6 +99,9 @@ void ReaderActivity::rememberBookOnceRendered() {
 
 void ReaderActivity::onExit() {
   Activity::onExit();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::accepted(false);
+#endif
 
   // Keep rebuildable font buffers from pinning the heap between reading sessions.
   if (auto* fontCache = renderer.getFontCacheManager()) {
@@ -236,6 +242,9 @@ void ReaderActivity::loop() {
   const bool skip =
       !fromTilt && SETTINGS.longPressButtonBehavior == SETTINGS.CHAPTER_SKIP && heldMs >= ReaderUtils::SKIP_HOLD_MS;
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::input(!prevTriggered);
+#endif
   const bool changed = skip ? skipPages(prevTriggered ? -10 : 10) : pageTurn(!prevTriggered);
   // A skip is navigation, not reading: it never counts toward session dwell.
   notePageTurn(!skip && !prevTriggered, changed);
@@ -244,6 +253,9 @@ void ReaderActivity::loop() {
 }
 
 void ReaderActivity::render(RenderLock&&) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::RenderScope performanceTrace;
+#endif
   if (isAtEndOfBook()) {
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);

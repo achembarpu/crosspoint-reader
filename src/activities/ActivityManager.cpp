@@ -495,7 +495,16 @@ bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
                           reader->inputOverPage())) {
     return false;
   }
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  HalPerformanceTrace::input(forward);
+#endif
   const bool turned = chapter ? reader->skipPages(forward ? 1 : -1) : reader->pageTurn(forward);
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPerformanceTrace::isEnabled()) {
+    RenderLock lock;
+    HalPerformanceTrace::accepted(turned);
+  }
+#endif
   if (turned) requestUpdate();
   return turned;
 }

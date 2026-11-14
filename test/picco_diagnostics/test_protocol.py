@@ -23,6 +23,7 @@ struct HalDisplay { static constexpr int DISPLAY_WIDTH=800, DISPLAY_HEIGHT=480;
 struct HalMemory { struct Stats { size_t freeBytes=1, totalBytes=2, minFreeBytes=1, largestBlockBytes=1; };
   using PsramBuffer=std::unique_ptr<uint8_t[]>; static Stats getInternalHeap() { return {}; }
   static Stats getPsramHeap() { return {}; } static PsramBuffer allocatePsram(size_t n) { return PsramBuffer(new uint8_t[n]); } };""",
+    "HalPerformanceTrace.h": (ROOT / "lib/hal/HalPerformanceTrace.h").read_text(),
     "HalSystem.h": "#pragma once\nnamespace HalSystem { void restartToUsbDownload(); }\n",
     "Logging.h": """#pragma once
 #include <cstddef>
@@ -45,7 +46,8 @@ extern FakeSerial logSerial;""",
     "freertos/idf_additions.h": "#pragma once\ninline unsigned long ulTaskGetIdleRunTimeCounterForCore(int) { return 1; }\n",
     "CrossPointSettings.h": """#pragma once
 #include <cstdint>
-struct Settings { uint8_t diagnosticsEnabled=1; bool saveToFile() { return true; } };
+struct Settings { uint8_t diagnosticsEnabled=1, performanceTraceEnabled=0; bool saveOk=true;
+  bool saveToFile() { return saveOk; } };
 extern Settings SETTINGS;""",
     "SilentRestart.h": "#pragma once\nvoid silentRestartByUser();\n",
     "activities/RenderLock.h": """#pragma once
@@ -68,6 +70,7 @@ HARNESS = r'''
 #include "activities/ActivityManager.h"
 #include "GfxRenderer.h"
 #include "HalDisplay.h"
+#include "HalPerformanceTrace.h"
 unsigned long nowMs=0;
 bool outputLocked=false;
 bool lineDirty=false;
@@ -96,11 +99,53 @@ namespace HalSystem { void restartToUsbDownload() {
   ++usbRestarts;
   if (injectDuringUsbRestart) logSerial.input="D KEY next\n";
 } }
+namespace HalPerformanceTrace {
+bool traceEnabled=false;
+int clearCalls=0;
+void setEnabled(bool value) { traceEnabled=value; }
+void clear() { ++clearCalls; }
+bool get(uint32_t sequence, Sample& s) { if (sequence>1) return false; s.sequence=1; s.rendered=true; return true; }
+}
 #include "PiccoDiagnostics.cpp"
 int main() {
   ActivityManager activity;
   GfxRenderer renderer;
   HalDisplay display;
+  logSerial.input="D PERF ON\n";
+  for (int i=0; i<30 && logSerial.output.find("@diag perf_status 1\n")==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(SETTINGS.performanceTraceEnabled && HalPerformanceTrace::traceEnabled);
+  assert(logSerial.output=="@diag perf_status 1\n");
+  logSerial.output.clear();
+  logSerial.input="D PERF GET 1\n";
+  for (int i=0; i<100 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag perf 1 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+  logSerial.output.clear();
+  logSerial.input="D PERF CLEAR\n";
+  for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag perf_cleared\n" && HalPerformanceTrace::clearCalls==1);
+  logSerial.output.clear();
+  logSerial.input="D PERF OFF\n";
+  for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag perf_status 0\n" && !HalPerformanceTrace::traceEnabled);
+  logSerial.output.clear();
+  SETTINGS.saveOk=false;
+  logSerial.input="D PERF ON\n";
+  for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag error save\n" && !SETTINGS.performanceTraceEnabled);
+  SETTINGS.saveOk=true;
+  logSerial.output.clear();
+  SETTINGS.diagnosticsEnabled=0;
+  logSerial.input="D PERF ON\n";
+  for (int i=0; i<30 && logSerial.output.find('\n')==std::string::npos; ++i)
+    picco_diagnostics::poll(activity, renderer, display, 0);
+  assert(logSerial.output=="@diag perf_status 1\n" && HalPerformanceTrace::traceEnabled);
+  SETTINGS.diagnosticsEnabled=1;
+  logSerial.output.clear();
   logSerial.input="D KEY next\n";
   assert(picco_diagnostics::poll(activity, renderer, display, 0));
   assert(activity.clicks==1 && logSerial.output.empty());
