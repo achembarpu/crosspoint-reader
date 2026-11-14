@@ -597,6 +597,7 @@ sectionCache::AnchorResult Section::findAnchor(const std::string& anchor) const 
 int Section::getTocIndexForPage(const int page) const {
   if (epub->getTocItemsCount() == 0) return -1;
   int selected = epub->getTocIndexForSpineIndex(spineIndex);
+  const int fallback = selected;
   int latestPage = -1;
   struct TocAnchor {
     size_t hash;
@@ -604,22 +605,13 @@ int Section::getTocIndexForPage(const int page) const {
   };
   // Bound scratch space to 512 bytes on C3; anchor text stays in the existing caches.
   constexpr size_t BATCH_SIZE = 64;
-  auto targets = makeUniqueNoThrow<TocAnchor[]>(BATCH_SIZE);
-  if (!targets) {
-    LOG_ERR("SCT", "OOM: TOC anchor lookup");
-    return selected;
-  }
+  std::unique_ptr<TocAnchor[]> targets;
   HalFile anchorFile;
   uint16_t anchorCount = 0;
   uint16_t anchorPages = 0;
   uint32_t anchorEnd = 0;
   std::optional<serialization::BufferedFileReader> anchorReader;
   uint32_t anchorStart = 0;
-  if (openAnchorMap(anchorFile, anchorCount, anchorEnd, anchorPages)) {
-    anchorStart = anchorFile.position();
-    // Reuse one 1 KB buffer across batches and interleaved TOC metadata reads.
-    anchorReader.emplace(anchorFile, 1024);
-  }
   char smallAnchor[64];
   std::unique_ptr<char[]> largeAnchor;
   size_t largeCapacity = 0;
@@ -701,6 +693,18 @@ int Section::getTocIndexForPage(const int page) const {
         latestPage = 0;
       }
     } else {
+      if (!targets) {
+        targets = makeUniqueNoThrow<TocAnchor[]>(BATCH_SIZE);
+        if (!targets) {
+          LOG_ERR("SCT", "OOM: TOC anchor lookup");
+          return fallback;
+        }
+        if (openAnchorMap(anchorFile, anchorCount, anchorEnd, anchorPages)) {
+          anchorStart = anchorFile.position();
+          // Reuse one 1 KB buffer across batches and interleaved TOC metadata reads.
+          anchorReader.emplace(anchorFile, 1024);
+        }
+      }
       targets[count++] = {std::hash<std::string_view>{}(item.anchor), i};
       maxAnchorLength = std::max(maxAnchorLength, item.anchor.size());
       if (count == BATCH_SIZE) resolveBatch();
