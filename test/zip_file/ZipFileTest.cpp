@@ -281,13 +281,192 @@ TEST_F(ZipFileTest, ContentIdentityRejectsDuplicateOrUnreadableDirectoryEntries)
   EXPECT_EQ(crc, 0u);  // This test ZIP deliberately uses a zero CRC.
   EXPECT_EQ(size, 13u);
   EXPECT_FALSE(zip.getContentIdentity("missing.xhtml", crc, size));
-  HalFile::shortReadOffset = centralDirOffset + 46;
+  HalFile::shortReadOffset = centralDirOffset;
   EXPECT_FALSE(zip.getContentIdentity("chapter.xhtml", crc, size));
 
   ZipBuilder duplicate;
   duplicate.addStored("chapter.xhtml", "one").addStored("chapter.xhtml", "two");
   install(duplicate);
-  EXPECT_FALSE(zip.getContentIdentity("chapter.xhtml", crc, size));
+  ZipFile duplicateZip(path);
+  EXPECT_FALSE(duplicateZip.getContentIdentity("chapter.xhtml", crc, size));
+}
+
+TEST_F(ZipFileTest, ContentIdentityBatchesLargeDirectoryScans) {
+  ZipBuilder builder;
+  for (int i = 0; i < 1024; ++i) builder.addStored("entry" + std::to_string(i), "content");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  uint32_t crc = 0, size = 0;
+  ASSERT_TRUE(zip.getContentIdentity("entry1023", crc, size));
+  HalFile::readCalls = HalFile::seekCalls = HalFile::readBytes = 0;
+  HalFile::readOffsets.clear();
+  ASSERT_TRUE(zip.getContentIdentity("entry1023", crc, size));
+  EXPECT_EQ(size, 7u);
+  RecordProperty("identity_reads", static_cast<int>(HalFile::readCalls));
+  RecordProperty("identity_seeks", static_cast<int>(HalFile::seekCalls));
+  RecordProperty("identity_bytes", static_cast<int>(HalFile::readBytes));
+  EXPECT_LT(HalFile::readCalls, 600u) << "reads=" << HalFile::readCalls << " bytes=" << HalFile::readBytes;
+  EXPECT_LT(HalFile::seekCalls, 600u) << "seeks=" << HalFile::seekCalls;
+}
+
+TEST_F(ZipFileTest, ContentIdentitySkipsLargeUnmatchedFieldsWithBoundedReads) {
+  for (const size_t extra : {62u, 78u, 172u, 173u, 1024u}) {
+    ZipBuilder builder;
+    for (int i = 0; i < 257; ++i) builder.addStored(std::to_string(10000 + i), "", std::string(extra, 'e'));
+    install(builder);
+    ZipFile zip(path);
+    ASSERT_TRUE(zip.open());
+    uint32_t crc = 0, size = 0;
+    EXPECT_FALSE(zip.getContentIdentity("missing-entry", crc, size));
+    HalFile::readCalls = HalFile::seekCalls = HalFile::readBytes = 0;
+    EXPECT_FALSE(zip.getContentIdentity("missing-entry", crc, size));
+    EXPECT_LE(HalFile::readCalls, 257u) << "extra=" << extra;
+    EXPECT_LE(HalFile::seekCalls, 257u) << "extra=" << extra;
+    EXPECT_LE(HalFile::readBytes, 257u * 46u + 112u) << "extra=" << extra;
+    RecordProperty("identity_sparse_" + std::to_string(extra) + "_bytes", static_cast<int>(HalFile::readBytes));
+  }
+}
+
+TEST_F(ZipFileTest, ContentIdentityResumesBatchingAfterLargeRecords) {
+  ZipBuilder builder;
+  for (int i = 0; i < 12; ++i) builder.addStored("long" + std::to_string(i), "", std::string(1024, 'e'));
+  for (int i = 0; i < 512; ++i) builder.addStored("short" + std::to_string(i), "");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  uint32_t crc = 0, size = 0;
+  EXPECT_FALSE(zip.getContentIdentity("missing-entry", crc, size));
+  HalFile::readCalls = HalFile::seekCalls = 0;
+  EXPECT_FALSE(zip.getContentIdentity("missing-entry", crc, size));
+  EXPECT_LT(HalFile::readCalls, 320u);
+  EXPECT_LT(HalFile::seekCalls, 30u);
+}
+
+TEST_F(ZipFileTest, ContentIdentityHandlesWindowBoundariesAndLongSkippedFields) {
+  ZipBuilder builder;
+  const std::string longName = std::string(330, 'x') + ".xhtml";
+  builder.addStored("other", "a", std::string(401, 'e'), std::string(257, 'c'))
+      .addStored(longName, "long chapter")
+      .addStored("last", "z");
+  install(builder);
+  ZipFile zip(path);
+  uint32_t crc = 99, size = 99;
+  int yields = 0;
+  ASSERT_TRUE(zip.getContentIdentity(
+      longName.c_str(), crc, size, [](void* context) { ++*static_cast<int*>(context); }, &yields));
+  EXPECT_EQ(size, 12u);
+  EXPECT_EQ(yields, 3);
+  EXPECT_FALSE(zip.getContentIdentity((longName + "missing").c_str(), crc, size));
+
+  ZipBuilder duplicate;
+  const std::string uniqueName = "y" + longName.substr(1);
+  duplicate.addStored(longName, "one")
+      .addStored(uniqueName, "unique", std::string(200, 'e'))
+      .addStored(longName, "two");
+  install(duplicate);
+  ZipFile duplicateZip(path);
+  ASSERT_TRUE(duplicateZip.getContentIdentity(uniqueName.c_str(), crc, size));
+  EXPECT_EQ(size, 6u);
+  EXPECT_FALSE(duplicateZip.getContentIdentity(longName.c_str(), crc, size));
+}
+
+TEST_F(ZipFileTest, ContentIdentityRetainsCrcAcrossHeaderAndNameBoundaries) {
+  ZipBuilder builder;
+  const std::string name(330, 'x');
+  builder.addStored(std::string(29, 'a'), "first").addStored(name, "long chapter");
+  auto bytes = builder.build();
+  const size_t header = builder.centralDirOffset + 46 + 29;
+  bytes[header + 16] = 0x78;
+  bytes[header + 17] = 0x56;
+  bytes[header + 18] = 0x34;
+  bytes[header + 19] = 0x12;
+  Storage.setFile(path, std::move(bytes));
+  ZipFile zip(path);
+  uint32_t crc = 0, size = 0;
+  ASSERT_TRUE(zip.getContentIdentity(name.c_str(), crc, size));
+  EXPECT_EQ(crc, 0x12345678u);
+  EXPECT_EQ(size, 12u);
+}
+
+TEST_F(ZipFileTest, ContentIdentityRejectsMalformedLaterHeaderAndFailedSkipSeek) {
+  ZipBuilder malformed;
+  malformed.addStored("match", "a").addStored("later", "b");
+  auto bytes = malformed.build();
+  bytes[malformed.centralDirOffset + 46 + 5] = 0;
+  Storage.setFile(path, std::move(bytes));
+  ZipFile badZip(path);
+  uint32_t crc = 0, size = 0;
+  EXPECT_FALSE(badZip.getContentIdentity("match", crc, size));
+
+  ZipBuilder skipped;
+  skipped.addStored("skipper", "", std::string(1024, 'x')).addStored("needle", "text");
+  install(skipped);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  ASSERT_TRUE(zip.getContentIdentity("needle", crc, size));
+  HalFile::readCalls = HalFile::seekCalls = 0;
+  ASSERT_TRUE(zip.getContentIdentity("needle", crc, size));
+  ASSERT_GE(HalFile::seekCalls, 2u);
+  HalFile::readCalls = HalFile::seekCalls = 0;
+  HalFile::failSeekCall = 2;
+  EXPECT_FALSE(zip.getContentIdentity("needle", crc, size));
+  HalFile::failSeekCall = 0;
+}
+
+TEST_F(ZipFileTest, ContentIdentityRejectsFailedOrShortWindowReads) {
+  ZipBuilder builder;
+  for (int i = 0; i < 40; ++i) builder.addStored("chapter" + std::to_string(i), "text");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  uint32_t crc = 0, size = 0;
+  ASSERT_TRUE(zip.getContentIdentity("chapter39", crc, size));
+  HalFile::readCalls = HalFile::seekCalls = 0;
+  ASSERT_TRUE(zip.getContentIdentity("chapter39", crc, size));
+  const size_t reads = HalFile::readCalls;
+  ASSERT_GT(reads, 1u);
+  for (size_t failed = 1; failed <= reads; ++failed) {
+    HalFile::readCalls = HalFile::seekCalls = 0;
+    HalFile::failReadCall = failed;
+    EXPECT_FALSE(zip.getContentIdentity("chapter39", crc, size)) << "failed read " << failed;
+    HalFile::failReadCall = 0;
+    HalFile::readCalls = HalFile::seekCalls = 0;
+    HalFile::shortReadCall = failed;
+    EXPECT_FALSE(zip.getContentIdentity("chapter39", crc, size)) << "short read " << failed;
+    HalFile::shortReadCall = 0;
+  }
+}
+
+TEST_F(ZipFileTest, ContentIdentityFindsEntriesAcrossVariedDirectoryLayouts) {
+  uint32_t random = 0x2468ace1u;
+  const auto next = [&random]() {
+    random = random * 1664525u + 1013904223u;
+    return random;
+  };
+  for (int fixture = 0; fixture < 64; ++fixture) {
+    ZipBuilder builder;
+    std::vector<std::string> names;
+    std::vector<size_t> sizes;
+    for (int entry = 0; entry < 8; ++entry) {
+      std::string name(next() % 330, static_cast<char>('a' + entry));
+      name += '-' + std::to_string(entry);
+      const std::string content(next() % 100, 'p');
+      builder.addStored(name, content, std::string(next() % 300, 'e'), std::string(next() % 300, 'c'));
+      names.push_back(std::move(name));
+      sizes.push_back(content.size());
+    }
+    install(builder);
+    ZipFile zip(path);
+    for (size_t i = 0; i < names.size(); ++i) {
+      uint32_t crc = 99, size = 99;
+      ASSERT_TRUE(zip.getContentIdentity(names[i].c_str(), crc, size)) << "fixture=" << fixture << " entry=" << i;
+      EXPECT_EQ(crc, 0u);
+      EXPECT_EQ(size, sizes[i]);
+    }
+    uint32_t crc = 0, size = 0;
+    EXPECT_FALSE(zip.getContentIdentity("not present", crc, size));
+  }
 }
 
 TEST_F(ZipFileTest, ReportsCloseFailureAndRemainsReusable) {
