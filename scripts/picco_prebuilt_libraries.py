@@ -90,3 +90,13 @@ def write_install_manifest(target, source, env):
 
 
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", write_install_manifest)
+
+# SCons cache restores skip post-actions and do not restore the linker map or
+# manifest. Keep these two outputs local so the checks cannot be bypassed.
+elf = "$BUILD_DIR/${PROGNAME}.elf"
+binary = "$BUILD_DIR/${PROGNAME}.bin"
+env.NoCache(elf, binary)
+if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.map")):
+    env.AlwaysBuild(elf)
+if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.bin.picco.json")):
+    env.AlwaysBuild(binary)
