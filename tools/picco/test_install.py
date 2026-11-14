@@ -60,6 +60,8 @@ class InstallTest(unittest.TestCase):
                 "cpu_frequency": "240000000L",
                 "partition_sha256": hashlib.sha256((install.ROOT / "partitions_picco.csv").read_bytes()).hexdigest(),
                 "defines": install.REQUIRED_DEFINES,
+                "framework_defines": install.REQUIRED_FRAMEWORK_DEFINES,
+                "framework_config_sha256": install.FRAMEWORK_CONFIG_SHA256,
             }
             Path(str(image) + ".picco.json").write_text(json.dumps(manifest))
             with patch.object(install.list_ports, "comports", return_value=[device]), patch.object(

@@ -25,6 +25,7 @@ EXPECTED_PARTITIONS = [
 ]
 APP_OFFSET, APP_SIZE = 0xE0000, 0xE70000
 PSRAM_STARTUP_MARKER = b"PSRAM enabled but initialization failed. Bailing out."
+FRAMEWORK_CONFIG_SHA256 = "dafbd78da7e0c505555c926c3112eab9e4617fd352565a9d9dc7bc37d2843faa"
 REQUIRED_DEFINES = {
     "FREEINK_DEVICE_PICCO": "1",
     "FREEINK_CAP_USB_MSC": "1",
@@ -35,6 +36,18 @@ REQUIRED_DEFINES = {
     "USE_BLOCK_DEVICE_INTERFACE": "1",
     "DESTRUCTOR_CLOSES_FILE": "1",
     "XML_GE": "0",
+}
+REQUIRED_FRAMEWORK_DEFINES = {
+    "CONFIG_SPIRAM": "1",
+    "CONFIG_SPIRAM_MODE_OCT": "1",
+    "CONFIG_SPIRAM_SPEED_80M": "1",
+    "CONFIG_SPIRAM_BOOT_INIT": "1",
+    "CONFIG_TINYUSB_ENABLED": "1",
+    "CONFIG_TINYUSB_CDC_ENABLED": "1",
+    "CONFIG_TINYUSB_MSC_ENABLED": "1",
+    "CONFIG_ESPTOOLPY_FLASHMODE_DIO": "1",
+    "CONFIG_ESPTOOLPY_FLASHFREQ_80M": "1",
+    "CONFIG_ESPTOOLPY_FLASHSIZE_16MB": "1",
 }
 
 
@@ -91,6 +104,8 @@ def install(port: str, image: Path) -> None:
         or manifest.get("flash_frequency") != "80000000L" or manifest.get("cpu_frequency") != "240000000L"
         or manifest.get("partition_sha256") != hashlib.sha256((ROOT / "partitions_picco.csv").read_bytes()).hexdigest()
         or manifest.get("defines") != REQUIRED_DEFINES
+        or manifest.get("framework_defines") != REQUIRED_FRAMEWORK_DEFINES
+        or manifest.get("framework_config_sha256") != FRAMEWORK_CONFIG_SHA256
     ):
         raise ValueError("The firmware build manifest is missing valid Picco configuration or does not match the image")
     with tempfile.TemporaryDirectory(prefix="picco-install-") as directory:

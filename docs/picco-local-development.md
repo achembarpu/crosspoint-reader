@@ -71,8 +71,12 @@ For an explicitly authorized app-only install over native USB Serial/JTAG, use:
 Use the actual Picco port and a Picco application image. Keep the generated
 `.bin.picco.json` build manifest next to the image when copying it. The installer
 checks the image, build configuration, device revision, flash security,
-capacity, and stock partition table, writes only the app partition, verifies
-the write, and requests a watchdog reboot. Save reading progress first; these
+capacity, and stock partition table. Picco builds verify the prebuilt USB and
+PSRAM settings, the pinned framework configuration fingerprint, and that the
+framework remains unchanged during the build. A framework upgrade must update
+the verified fingerprint in the build check and installer together. The
+installer writes only the app partition, verifies the write, and requests a
+watchdog reboot. Save reading progress first; these
 checks do not measure battery charge or prove runtime behavior. A failure can
 leave the device in download mode or with an incomplete app; preserve the
 recovery and backup data and inspect the error before trying again.

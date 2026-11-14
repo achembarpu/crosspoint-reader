@@ -5,6 +5,7 @@ import json
 from os import listdir
 from os.path import isfile, join
 from pathlib import Path
+import re
 
 Import("env")
 
@@ -12,10 +13,48 @@ framework = env.PioPlatform().get_package_dir("framework-arduinoespressif32-libs
 variant = join(framework, "esp32s3", "dio_opi")
 if not isfile(join(variant, "libesp_psram.a")):
     raise RuntimeError("Picco build requires the prebuilt dio_opi PSRAM library")
-env.Prepend(LIBPATH=[variant])
+framework_defines = {
+    "CONFIG_SPIRAM": "1",
+    "CONFIG_SPIRAM_MODE_OCT": "1",
+    "CONFIG_SPIRAM_SPEED_80M": "1",
+    "CONFIG_SPIRAM_BOOT_INIT": "1",
+    "CONFIG_TINYUSB_ENABLED": "1",
+    "CONFIG_TINYUSB_CDC_ENABLED": "1",
+    "CONFIG_TINYUSB_MSC_ENABLED": "1",
+    "CONFIG_ESPTOOLPY_FLASHMODE_DIO": "1",
+    "CONFIG_ESPTOOLPY_FLASHFREQ_80M": "1",
+    "CONFIG_ESPTOOLPY_FLASHSIZE_16MB": "1",
+}
+config_header = Path(variant) / "include" / "sdkconfig.h"
+config_bytes = config_header.read_bytes()
+config_text = config_bytes.decode("utf-8")
+for name, value in framework_defines.items():
+    if not re.search(rf"^#define\s+{name}\s+{value}\s*$", config_text, re.MULTILINE):
+        raise RuntimeError(f"Picco prebuilt framework has an invalid {name} setting")
+config_sha256 = hashlib.sha256(config_bytes).hexdigest()
+if config_sha256 != "dafbd78da7e0c505555c926c3112eab9e4617fd352565a9d9dc7bc37d2843faa":
+    raise RuntimeError("Picco prebuilt framework configuration does not match the pinned profile")
+env.Prepend(CPPPATH=[str(config_header.parent)], LIBPATH=[variant])
+
+
+def framework_snapshot():
+    sdk = Path(framework) / "esp32s3"
+    arduino = Path(env.PioPlatform().get_package_dir("framework-arduinoespressif32")) / "cores" / "esp32"
+    files = [config_header, sdk / "pioarduino-build.py", arduino / "USB.h", arduino / "USBMSC.h"]
+    files += sorted((sdk / "lib").glob("*.a")) + sorted(Path(variant).glob("*.a"))
+    snapshot = []
+    for path in files:
+        stat = path.stat()
+        snapshot.append((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns))
+    return tuple(snapshot)
+
+
+initial_framework = framework_snapshot()
 
 
 def check_prebuilt_libraries(target, source, env):
+    if framework_snapshot() != initial_framework:
+        raise RuntimeError("Picco framework changed during the build; rebuild with an isolated PlatformIO core")
     map_path = env.subst("$BUILD_DIR/${PROGNAME}.map")
     with open(map_path, encoding="utf-8") as link_map:
         content = link_map.read().replace("\\", "/")
@@ -85,6 +124,8 @@ def write_install_manifest(target, source, env):
         "cpu_frequency": "240000000L",
         "partition_sha256": hashlib.sha256(partition_file.read_bytes()).hexdigest(),
         "defines": {name: value for name, value in required_defines.items()},
+        "framework_defines": framework_defines,
+        "framework_config_sha256": config_sha256,
     }
     Path(str(image) + ".picco.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
