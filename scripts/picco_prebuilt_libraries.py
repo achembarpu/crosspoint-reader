@@ -6,8 +6,12 @@ from os import listdir
 from os.path import isfile, join
 from pathlib import Path
 import re
+import sys
 
 Import("env")
+
+sys.path.insert(0, env.subst("$PROJECT_DIR/scripts"))
+from picco_image_version import image_version, read_image_version
 
 framework = env.PioPlatform().get_package_dir("framework-arduinoespressif32-libs")
 variant = join(framework, "esp32s3", "dio_opi")
@@ -117,12 +121,17 @@ def write_install_manifest(target, source, env):
         raise RuntimeError("Picco build does not use the stock Picco partition table")
     image = Path(str(target[0]))
     image_bytes = image.read_bytes()
+    version = read_image_version(image_bytes)
+    current_version = image_version(env.subst("$PROJECT_DIR"), env.GetProjectConfig().get("crosspoint", "version"))
+    if version != env["PICCO_IMAGE_VERSION"] or version != current_version:
+        raise RuntimeError("Picco image descriptor does not match the current build revision")
     if (b"CrossPoint_Picco" not in image_bytes
             or b"PSRAM enabled but initialization failed. Bailing out." not in image_bytes):
         raise RuntimeError("Picco image is missing its device identity or PSRAM startup code")
     manifest = {
         "format": 1,
         "sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "image_version": version,
         "environment": env.subst("$PIOENV"),
         "mcu": "esp32s3",
         "memory_type": "dio_opi",
@@ -145,6 +154,8 @@ env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", write_install_manifest)
 elf = "$BUILD_DIR/${PROGNAME}.elf"
 binary = "$BUILD_DIR/${PROGNAME}.bin"
 env.NoCache(elf, binary)
+env.Depends(binary, [env.File("$PROJECT_DIR/scripts/picco_prebuilt_libraries.py"),
+                     env.File("$PROJECT_DIR/scripts/picco_image_version.py")])
 if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.map")):
     env.AlwaysBuild(elf)
 if not isfile(env.subst("$BUILD_DIR/${PROGNAME}.bin.picco.json")):

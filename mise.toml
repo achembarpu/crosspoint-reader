@@ -89,6 +89,10 @@ run = "python3 tools/picco/check_upload_command.py"
 description = "Test Picco diagnostic transport, control, and host analysis"
 run = "python3 -m unittest discover -s test/picco_diagnostics -v"
 
+[tasks.test-picco-image-version]
+description = "Test Picco firmware image version generation and validation"
+run = "python3 -m unittest discover -s test/picco_image_version -v"
+
 [tasks.test-picco-developer-web]
 description = "Test Picco developer settings through the simulator web API"
 depends = ["build-sim"]
