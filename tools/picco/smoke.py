@@ -71,6 +71,70 @@ def main() -> None:
         "0:WAIT:SCREEN:.*2/5", "300:SHOT:{output}/page-2.bmp", "600:QUIT",
     ], [r"Device: picco", r"SCREEN:.*Browse Files", r"SCREEN:.*1/5", r"SCREEN:.*2/5", r"Progress saved:.*page=1"],
         ["page-1.bmp", "page-2.bmp"])
+    if "Idle prewarm:" in (root / "reading/simulator.log").read_text():
+        raise RuntimeError("built-in fonts unexpectedly prewarmed a discarded next page")
+    run_scenario(root, "reader-text-shortcut", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
+        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading",
+        "300:SHOT:{output}/before.bmp", "600:TAP:160,677",
+        "1800:SHOT:{output}/after.bmp", "2300:TAP:100,100", "3500:QUIT",
+    ], [r"Progress saved: spine=0 offset=0 page=0"], ["before.bmp", "after.bmp"])
+    shortcut = root / "reader-text-shortcut"
+    settings = json.loads((shortcut / "sd/.crosspoint/settings.json").read_text())
+    if settings.get("focusReadingEnabled") != 1 or settings.get("orientation") != 0:
+        raise RuntimeError("reader text shortcut did not save focus reading or changed orientation")
+    before = Image.open(shortcut / "before.png").convert("1").crop((0, 0, 480, 270))
+    after = Image.open(shortcut / "after.png").convert("1").crop((0, 0, 480, 270))
+    if ImageChops.difference(before, after).getbbox() is None:
+        raise RuntimeError("reader text shortcut did not update the visible book page")
+    run_scenario(root, "reader-text-font-list", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
+        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:150,390",
+        "0:WAIT:SCREEN:.*Font.*Noto Sans.*Selected", "500:QUIT",
+    ], [], [])
+    run_scenario(root, "reader-text-advanced", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
+        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "300:TAP:445,675",
+        "0:WAIT:SCREEN:.*Word Spacing.*Character Spacing", "300:TAP:150,390",
+        "0:WAIT:SCREEN:.*Word Spacing.*125%", "300:TAP:235,425",
+        "0:WAIT:SCREEN:.*Word Spacing.*125%.*Character Spacing", "500:QUIT",
+    ], [], [])
+    advanced = json.loads((root / "reader-text-advanced/sd/.crosspoint/settings.json").read_text())
+    if advanced.get("wordSpacing") != 125:
+        raise RuntimeError("in-book word spacing change was not saved")
+    classic_settings = root / "reader-text-classic/sd/.crosspoint/settings.json"
+    classic_settings.parent.mkdir(parents=True)
+    classic_settings.write_text('{"readerMenuStyle": 0}')
+    run_scenario(root, "reader-text-classic", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345",
+        "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*1/5", "300:SWIPE:220,4,220,230,300",
+        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290",
+        "0:WAIT:SCREEN:.*Reader Font Size.*Focus Reading", "500:TAP:160,677", "1700:QUIT",
+    ], [], [])
+    classic = json.loads(classic_settings.read_text())
+    if classic.get("readerMenuStyle") != 0 or classic.get("focusReadingEnabled") != 1:
+        raise RuntimeError("reader text shortcut did not work with the classic reader menu")
+    run_scenario(root, "home-orientation-shortcut", [
+        "0:WAIT:Entering activity: Home", "300:TAP:200,20",
+        "0:WAIT:Entering activity: FrontlightPanel", "500:TAP:295,290", "1500:QUIT",
+    ], [], [])
+    home_settings = json.loads((root / "home-orientation-shortcut/sd/.crosspoint/settings.json").read_text())
+    if home_settings.get("orientation") != 1:
+        raise RuntimeError("control center no longer changes orientation outside the reader")
     run_scenario(root, "settings-switch", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "300:SHOT:{output}/settings.bmp",
