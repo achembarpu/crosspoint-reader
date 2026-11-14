@@ -2279,9 +2279,26 @@ void EpubReaderActivity::renderBook() {
         const int target = pendingPageJump.has_value() ? *pendingPageJump : (nextPageNumber < 0 ? 0 : nextPageNumber);
         const bool anchorJump = !pendingAnchor.empty();
 
+        bool partialAnchorAvailable = false;
+        if (section->isPartial() && anchorJump && !imageJump) {
+          const auto anchor = section->getPageForAnchor(pendingAnchor);
+          switch (anchor.status) {
+            case sectionCache::AnchorStatus::Found:
+              partialAnchorAvailable = true;
+              break;
+            case sectionCache::AnchorStatus::NotFound:
+              break;
+            case sectionCache::AnchorStatus::Unavailable:
+              pageReadFailed = true;
+              section->stopBuildAfterReadFailure();
+              section.reset();
+              showBuildError(tr(STR_PAGE_LOAD_ERROR));
+              return;
+          }
+        }
         if (section->isPartial() &&
             (imageJump    ? imagePage.has_value()
-             : anchorJump ? section->getPageForAnchor(pendingAnchor).has_value()
+             : anchorJump ? partialAnchorAvailable
                           : target + PARTIAL_REBUILD_START_MARGIN < static_cast<int>(section->pageCount))) {
           LOG_DBG("ERS", "Partial covers target %d of %d; deferring extension build", target, section->pageCount);
         } else {
@@ -2410,10 +2427,20 @@ void EpubReaderActivity::renderBook() {
     pendingOffsetJump.reset();
 
     if (!pendingAnchor.empty()) {
-      const auto page = section->findAnchor(pendingAnchor);
-      if (page) {
-        section->currentPage = *page;
-        LOG_DBG("ERS", "Resolved anchor '%s' to page %d", pendingAnchor.c_str(), *page);
+      const auto anchor = section->findAnchor(pendingAnchor);
+      switch (anchor.status) {
+        case sectionCache::AnchorStatus::Found:
+          section->currentPage = anchor.page;
+          LOG_DBG("ERS", "Resolved anchor '%s' to page %d", pendingAnchor.c_str(), anchor.page);
+          break;
+        case sectionCache::AnchorStatus::NotFound:
+          break;
+        case sectionCache::AnchorStatus::Unavailable:
+          pageReadFailed = true;
+          section->stopBuildAfterReadFailure();
+          section.reset();
+          showBuildError(tr(STR_PAGE_LOAD_ERROR));
+          return;
       }
       pendingAnchor.clear();
     }

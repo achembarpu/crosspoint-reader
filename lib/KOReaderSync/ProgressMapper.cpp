@@ -1,5 +1,4 @@
 #include "ProgressMapper.h"
-#include "ImageXPath.h"
 
 #include <GfxRenderer.h>
 #include <Logging.h>
@@ -12,6 +11,7 @@
 #include "Epub/Section.h"
 #include "Epub/VisibleTextUtils.h"
 #include "Epub/htmlEntities.h"
+#include "ImageXPath.h"
 #include "Utf8.h"
 
 namespace {
@@ -984,7 +984,8 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   }
   if (result.hasVisibleTextOffset) {
     Section tempSection(epub, result.spineIndex, renderer);
-    if (const auto offsetPage = tempSection.getPageForVisibleTextOffset(result.visibleTextOffset, result.isImageAnchor)) {
+    if (const auto offsetPage =
+            tempSection.getPageForVisibleTextOffset(result.visibleTextOffset, result.isImageAnchor)) {
       result.pageNumber = *offsetPage;
       result.totalPages = std::max(result.totalPages, result.pageNumber + 1);
       result.hasMappedPage = true;
@@ -1024,13 +1025,19 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
     }
     if (!refined && result.xpathAnchorId[0] != '\0') {
       const auto anchorPage = tempSection.getPageForAnchor(std::string(result.xpathAnchorId));
-      if (anchorPage.has_value()) {
-        LOG_DBG("PM", "Anchor '%s' -> page %d (was %d)", result.xpathAnchorId, *anchorPage, result.pageNumber);
-        result.pageNumber = *anchorPage;
-        result.hasMappedPage = true;
-        refined = true;
-      } else {
-        LOG_DBG("PM", "Anchor '%s' not found in section cache", result.xpathAnchorId);
+      switch (anchorPage.status) {
+        case sectionCache::AnchorStatus::Found:
+          LOG_DBG("PM", "Anchor '%s' -> page %d (was %d)", result.xpathAnchorId, anchorPage.page, result.pageNumber);
+          result.pageNumber = anchorPage.page;
+          result.hasMappedPage = true;
+          refined = true;
+          break;
+        case sectionCache::AnchorStatus::NotFound:
+          LOG_DBG("PM", "Anchor '%s' not found in section cache", result.xpathAnchorId);
+          break;
+        case sectionCache::AnchorStatus::Unavailable:
+          LOG_ERR("PM", "Cannot read anchor map; using other progress estimates");
+          break;
       }
     }
     if (!refined && result.hasParagraphIndex) {
