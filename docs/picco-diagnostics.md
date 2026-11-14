@@ -136,6 +136,9 @@ it has been verified on the target host and firmware.
 
 ## Page-turn tracing
 
+For a worked comparison and a proposed grayscale refresh experiment, see the
+[Picco AA refresh experiment](picco-aa-refresh-experiment.md).
+
 Enable **Settings → System → Developer → Page-turn tracing**, or use
 `perf on` below. This saved setting is independent of USB diagnostics; turn on
 USB diagnostics to retrieve the results. Both settings default to off.

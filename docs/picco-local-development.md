@@ -118,6 +118,10 @@ their host models rather than the physical device.
 For opt-in USB control, screenshots, traces and live resource samples on a Picco
 running this firmware, see [Picco USB diagnostics](picco-diagnostics.md).
 
+For the experimental single-pass anti-aliased page refresh, its baseline
+measurements and remaining hardware checks, see the
+[Picco AA refresh experiment](picco-aa-refresh-experiment.md).
+
 LCP downloads require a destination with no existing book, sidecars, or saved
 reading state. Use another download folder when the destination is occupied;
 renewals cannot replace a book in place. After unlocking, both the EPUB and its
