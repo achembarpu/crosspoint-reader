@@ -14,6 +14,7 @@
 #include "Epub/css/CssParser.h"
 #include "Page.h"
 #include "SectionPath.h"
+#include "SectionTableWriter.h"
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
 
@@ -623,7 +624,10 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
       LOG_ERR("SCT", "Failed to write LUT due to invalid page positions");
       return failCommit();
     }
-    serialization::writePod(file, entry.fileOffset);
+  }
+  if (!sectionCache::writeTable<uint32_t>(file, build_->lut, [](const auto& entry) { return entry.fileOffset; })) {
+    LOG_ERR("SCT", "Failed to write page offsets");
+    return failCommit();
   }
 
   // Write anchor-to-page map for fragment navigation (e.g. footnote targets). For a
@@ -642,19 +646,23 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   }
 
   const uint32_t paragraphLutOffset = file.position();
-  serialization::writePod(file, static_cast<uint16_t>(build_->lut.size()));
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.paragraphIndex);
+  if (!serialization::tryWritePod(file, static_cast<uint16_t>(build_->lut.size())) ||
+      !sectionCache::writeTable<uint16_t>(file, build_->lut, [](const auto& entry) { return entry.paragraphIndex; })) {
+    LOG_ERR("SCT", "Failed to write paragraph lookup");
+    return failCommit();
   }
 
   const uint32_t liLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.listItemIndex);
+  if (!sectionCache::writeTable<uint16_t>(file, build_->lut, [](const auto& entry) { return entry.listItemIndex; })) {
+    LOG_ERR("SCT", "Failed to write list-item lookup");
+    return failCommit();
   }
 
   const uint32_t visibleLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.visibleTextOffset);
+  if (!sectionCache::writeTable<uint32_t>(file, build_->lut,
+                                          [](const auto& entry) { return entry.visibleTextOffset; })) {
+    LOG_ERR("SCT", "Failed to write visible-text lookup");
+    return failCommit();
   }
 
   if (asPartial) {
