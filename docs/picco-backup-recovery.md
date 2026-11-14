@@ -1,0 +1,190 @@
+# Picco backup and recovery procedure
+
+Status: **read-only capture verified on the connected Picco; recovery has not
+been validated**. The two current 16 MiB flash reads match, and the captured
+partition-table checksum verifies. A complete backup also requires a separately
+verified microSD copy and independent storage. Do not flash the device merely
+because this document exists. The device was previously
+observed running CrossPoint; a flash dump taken now is a backup of its current
+state, not necessarily a BOOX factory image.
+
+## What must be protected
+
+- The internal flash contains the bootloader, partition table, NVS, boot
+  selection data, recovery partition and application. NVS and other regions can
+  contain device-specific settings or secrets. Flash security keys and eFuses
+  are not included in a flash dump.
+- The microSD card is separate. Books, settings, Wi-Fi credentials, progress,
+  annotations, caches and other private files can be on it, including in hidden
+  directories. Back it up separately before any experiment.
+- A copy of the current flash and SD card is not proof of a working restore.
+  A later full-flash restore could destroy newer settings or change device boot
+  state. Encryption, secure boot, anti-rollback, or restricted download mode can
+  prevent reads or make an image unusable. Keep device-specific dumps private;
+  never commit them or share them as firmware.
+
+## Prepare and identify
+
+1. Finish any book or file operation and save the reading position. Record the
+   currently displayed firmware version and a private device identifier. Have a
+   known-good data cable, stable power and enough free space for at least two
+   full flash copies plus the SD card. Only connect the intended serial target.
+2. Back up the entire microSD card, including hidden files, to a new private
+   directory. Prefer a powered-off device and an external card reader mounted
+   read-only; verify the device and volume before opening it. Copy without
+   deleting the source, compare the file list, sizes and content hashes, and
+   retain a second independent copy. Do not format or repair the card as part
+   of this operation. If any file cannot be read or compared, stop and preserve
+   the original. Do not expose private filenames or contents in shared logs.
+3. BOOX's [firmware page](https://www.booxtiles.com/firmware) instructs users
+   to hold Power and Up together for at least 10 seconds until its Recovery
+   screen appears. On this Picco, that sequence restarted CrossPoint normally;
+   a BOOX recovery screen has not been observed. Do not assume BOOX Recovery
+   and the ESP32-S3 ROM USB download mode are the same thing.
+4. On this Picco, the native USB Serial/JTAG port was identified as Espressif
+   VID `303a`, PID `1001`. One deliberate esptool `--before usb-reset` probe
+   successfully entered ROM download mode and identified the ESP32-S3. The
+   screen was blank; a blank screen alone does not prove the mode. This reset
+   restarts the running reader and could interrupt work, so save first. Port
+   paths and USB hardware vary; verify the target and method each time. BOOX
+   Recovery entry and exit have not been established on this firmware.
+5. Confirm the serial port belongs to the intended Picco and a read-only ROM
+   probe succeeds. Stop if the target, mode or security state is uncertain. Do
+   not try arbitrary reset sequences, unlock, eFuse operations or flash writes
+   as fallbacks. Even opening a serial port can change control lines or reset a
+   device, despite esptool's `--before no-reset` and `--after no-reset` options.
+
+## Read the current internal flash
+
+With the correct native USB Serial/JTAG port verified and the reader idle, a
+single deliberate ROM probe can enter download mode as follows. Substitute the
+verified port; this restarts the reader. Save the output privately because it
+can include device identifiers. A failed probe is a stop, not a reason to try
+more aggressive options.
+
+```sh
+cd /Users/dev/Devel/projects/xpoint/crosspoint-dev
+PICCO_PORT=/dev/cu.usbmodem21101
+.cache/platformio/penv/bin/python .cache/platformio/packages/tool-esptoolpy/esptool.py \
+  --chip esp32s3 --port "$PICCO_PORT" --before usb-reset --after no-reset \
+  --no-stub --connect-attempts 1 get-security-info
+```
+
+These commands use the existing esptool 5.3.0 package in `crosspoint-dev`, speak
+to the ROM rather than uploading a temporary stub, and do not intentionally
+write persistent device storage. Probes and two matching full reads have been exercised
+on this Picco; restoration remains untested. ROM-only reads operate in 64-byte blocks and can take a long time and
+substantial host memory. Stop on any connection, security, identity or read error. Commands are for
+macOS with a verified port; substitute the actual port and backup root. Run
+the blocks in order in the same Bash or Zsh session so the variables and array
+remain available.
+
+```sh
+cd /Users/dev/Devel/projects/xpoint/crosspoint-dev
+PICCO_PORT=/dev/cu.usbmodem21101 # Verify again after entering download mode.
+BACKUP=/Users/dev/Devel/projects/xpoint/backups/picco/$(date -u +%Y%m%dT%H%M%SZ)
+ESPT=( "$PWD/.cache/platformio/penv/bin/python" "$PWD/.cache/platformio/packages/tool-esptoolpy/esptool.py"
+       --chip esp32s3 --port "$PICCO_PORT" --before no-reset --after no-reset --no-stub --connect-attempts 1 )
+(
+  set -e
+  umask 077
+  mkdir -p "$(dirname "$BACKUP")"
+  mkdir "$BACKUP" # A pre-existing name stops this block before opening any file.
+  "${ESPT[@]}" version > "$BACKUP/tool-version.txt"
+  "${ESPT[@]}" get-security-info > "$BACKUP/security-info.txt"
+  "${ESPT[@]}" flash-id > "$BACKUP/flash-id.txt"
+  echo "Probes completed; inspect them before continuing."
+)
+```
+
+Continue only if the block exits successfully and prints its completion message;
+otherwise retain the partial directory and choose a fresh name for any retry.
+Inspect both results before continuing. Stop if the actual chip is not an
+ESP32-S3, the flash size is not confidently identified as 16 MiB, security
+state is unknown or restricted, or anything differs from expectations. Do not
+use `--force` or bypass a restriction. `get-security-info` is not a dump of
+secret keys; a complete interpretation of secure boot, encryption and
+anti-rollback may need further read-only checks and vendor documentation.
+
+The captured table on this Picco has a valid checksum and matches the 16 MiB
+layout in `partitions_picco.csv`, including the application offset and size.
+That is evidence for this capture, not a guarantee for other devices or future
+firmware. Preserve the entire flash so the table and data can be inspected
+without writing to the device.
+
+Only after confirming those preconditions, perform two independent full reads
+while the device remains in ROM mode. Esptool opens its output with overwrite
+semantics, so the new directory and fresh filenames are important:
+
+```sh
+(
+  set -e
+  umask 077
+  test -d "$BACKUP"
+  test ! -e "$BACKUP/flash-a.bin"
+  test ! -e "$BACKUP/flash-b.bin"
+  test ! -e "$BACKUP/SHA256SUMS"
+  "${ESPT[@]}" read-flash --flash-size 16MB 0x0 0x1000000 "$BACKUP/flash-a.bin"
+  "${ESPT[@]}" read-flash --flash-size 16MB 0x0 0x1000000 "$BACKUP/flash-b.bin"
+  test "$(wc -c < "$BACKUP/flash-a.bin" | tr -d ' ')" = 16777216
+  test "$(wc -c < "$BACKUP/flash-b.bin" | tr -d ' ')" = 16777216
+  cmp "$BACKUP/flash-a.bin" "$BACKUP/flash-b.bin"
+  shasum -a 256 "$BACKUP/flash-a.bin" "$BACKUP/flash-b.bin" > "$BACKUP/SHA256SUMS"
+  echo "The two flash reads match."
+)
+```
+
+Every command must succeed. Compare the hashes in `$BACKUP/SHA256SUMS`, inspect the actual
+partition table and image headers offline, and retain at least two protected
+copies on independent storage. Record the result, date, exact device, observed
+firmware, flash/security details, and hashes without publishing sensitive data.
+Repeated matching reads establish byte-for-byte consistency only; they do not
+prove that the flash was stock, unencrypted, complete, or recoverable.
+
+## Leave download mode
+
+After the reads finish, a non-flashing reset can be requested on the verified
+port with the command below. The command reports a hard reset; whether this
+returns the particular reader to its usual screen must be checked physically.
+On the connected Picco the reset was issued, but normal display return has not
+yet been confirmed. If the usual reader does not appear, stop and seek
+model-specific help rather than attempting erase or write commands.
+
+```sh
+cd /Users/dev/Devel/projects/xpoint/crosspoint-dev
+PICCO_PORT=/dev/cu.usbmodem21101 # Verify the intended port again.
+.cache/platformio/penv/bin/python .cache/platformio/packages/tool-esptoolpy/esptool.py \
+  --chip esp32s3 --port "$PICCO_PORT" --before no-reset --after hard-reset \
+  --no-stub --connect-attempts 1 get-security-info
+```
+
+## Recovery decision and future flashing
+
+This is an evidence-gathering procedure, not a validated restoration recipe.
+Before authorizing a recovery or other high-risk flash write:
+
+1. Confirm a verified, private SD backup and two matching device-specific flash
+   reads, exact chip/flash/partition and security state, and the current and
+   intended firmware images. Determine which data would be overwritten and how
+   to preserve any newer data.
+2. Obtain a model- and firmware-specific recovery path from BOOX and determine
+   whether its bootloader, `safeboot` partition and app-only recovery method are
+   actually intact on this unit. Verify the recovery image's provenance,
+   compatibility, and cryptographic requirements. A matching flash dump alone
+   is not evidence that writing it back will boot.
+3. Describe the smallest proposed write and its failure and rollback paths for
+   separate authorization. Do not assume an app-only update will repair a broken
+   bootloader, NVS, partition table or recovery partition. If any prerequisite
+   is unknown or inaccessible, stop and seek device-specific vendor guidance.
+
+Never run `pio run -e picco -t upload`: [CrossPoint issue #4248](https://github.com/crosspoint-reader/crosspoint-reader/issues/4248)
+documents that it can overwrite the vendor bootloader and part of NVS. Do not
+erase the flash, write a full dump, use `--force`, or change eFuses as a recovery
+shortcut. The upstream web flasher's app-only mode is not affected by that
+specific issue; its recovery behavior and safety on this particular device have
+not been established here.
+
+References: [Espressif esptool basic commands](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html),
+[reset options](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/advanced-options.html),
+[ESP32-S3 flash encryption](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/security/flash-encryption.html),
+and this checkout's `partitions_picco.csv` and `docs/picco-local-development.md`.
