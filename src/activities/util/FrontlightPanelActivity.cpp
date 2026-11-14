@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <iterator>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
@@ -17,7 +16,6 @@
 #include "components/UIThemeTokens.h"
 #include "components/icons/customListIcons.h"
 #include "components/icons/listIcons.h"
-#include "components/icons/readerToolbarIcons.h"
 #include "util/SlideSwitch.h"
 
 namespace fui = freeink::ui;
@@ -53,11 +51,24 @@ uint8_t percentFromPermille(const int16_t permille) {
   if (value > 100) value = 100;
   return static_cast<uint8_t>(value);
 }
+
+void drawHomeIcon(fui::DrawTarget& target, const fui::Rect& rect, const fui::Paint paint) {
+  const auto point = [&rect](int x, int y) {
+    return fui::Point{static_cast<int16_t>(rect.x + x), static_cast<int16_t>(rect.y + y)};
+  };
+  target.line(point(4, 15), point(16, 5), 2, paint);
+  target.line(point(16, 5), point(28, 15), 2, paint);
+  target.line(point(7, 13), point(7, 26), 2, paint);
+  target.line(point(7, 26), point(25, 26), 2, paint);
+  target.line(point(25, 26), point(25, 13), 2, paint);
+  target.line(point(13, 26), point(13, 18), 2, paint);
+  target.line(point(13, 18), point(19, 18), 2, paint);
+  target.line(point(19, 18), point(19, 26), 2, paint);
+}
 }  // namespace
 
-FrontlightPanelActivity::FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                                 const bool liveTextSettings)
-    : Activity("FrontlightPanel", renderer, mappedInput), UiAppHost(renderer), liveTextSettings(liveTextSettings) {}
+FrontlightPanelActivity::FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+    : Activity("FrontlightPanel", renderer, mappedInput), UiAppHost(renderer) {}
 
 void FrontlightPanelActivity::onEnter() {
   Activity::onEnter();
@@ -161,18 +172,8 @@ void FrontlightPanelActivity::runTile(const int idx) {
       renderer.promoteNextRefresh(HalDisplay::FULL_REFRESH);
       close();
       break;
-    case 2:
-      if (liveTextSettings) {
-        setResult(ControlCenterResult{.openReaderTextSettings = true});
-        close();
-        break;
-      }
-      // Cycle the reading orientation outside the EPUB reader.
-      SETTINGS.orientation = static_cast<uint8_t>((SETTINGS.orientation + 1) % CrossPointSettings::ORIENTATION_COUNT);
-      SETTINGS.saveToFile();
-      // Only the setting changes: turning the renderer cropped the portrait-only
-      // screens the panel opens over. The reader reflows on its next loop().
-      requestUpdate();
+    case 2:  // Home
+      onGoHome();
       break;
     case 3:  // Touch reader controls (for reading with the palm on the glass)
       // Toggles the existing Settings -> Controls option, nothing lower-level:
@@ -396,19 +397,14 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
   if (mappedInput.hasTouch()) {
     const int tileCount = bleturner::status().compiledIn ? kTileCount : kTileCount - 1;
     const fui::BitmapRef icons[kTileCount] = {
-        fui::bitmapFromIcon(icon_moon_32), fui::bitmapFromIcon(icon_refresh_cw_32),
-        fui::bitmapFromIcon(icon_reader_text_24), fui::bitmapFromIcon(icon_pointer_32),
+        fui::bitmapFromIcon(icon_moon_32),
+        fui::bitmapFromIcon(icon_refresh_cw_32),
+        {},
+        fui::bitmapFromIcon(icon_pointer_32),
         fui::bitmapFromIcon(SETTINGS.ble.enabled ? icon_bluetooth_32 : icon_bluetooth_off_32)};
     const bool enabled[kTileCount] = {SETTINGS.screenInverted != 0, false, false,
                                       SETTINGS.touchReaderControls != CrossPointSettings::TOUCH_READER_OFF,
                                       SETTINGS.ble.enabled != 0};
-    static constexpr fui::Rotation rotations[] = {fui::Rotation::None, fui::Rotation::CCW90, fui::Rotation::R180,
-                                                  fui::Rotation::CW90};
-    // The underline rotates around the same 32px square as the toolbar's T.
-    static constexpr fui::Rect underlines[] = {{4, 29, 24, 3}, {29, 4, 3, 24}, {4, 0, 24, 3}, {0, 4, 3, 24}};
-    // The panel inherits the current screen rotation until the reader resumes.
-    constexpr int orientationCount = CrossPointSettings::ORIENTATION_COUNT;
-    const int preview = (SETTINGS.orientation + orientationCount - renderer.getOrientation()) % orientationCount;
     const fui::Rect row = screen.takeTop(kQuickControlSize);
     const fui::Paint ink = fui::Paint::solid(fui::Color::Black);
     for (int id = 0; id < tileCount; ++id) {
@@ -426,13 +422,10 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
                                static_cast<int16_t>(control.y + (control.height - kQuickIconSize) / 2), kQuickIconSize,
                                kQuickIconSize};
       const fui::Paint foreground = fui::Paint::solid(enabled[id] ? fui::Color::White : fui::Color::Black);
-      screen.target().bitmap(iconRect, icons[id], fui::BitmapMode::Center, foreground,
-                             id == 2 && !liveTextSettings ? rotations[preview] : fui::Rotation::None);
-      if (id == 2 && !liveTextSettings) {
-        const auto& line = underlines[preview];
-        screen.target().fill(fui::Rect{static_cast<int16_t>(iconRect.x + line.x),
-                                       static_cast<int16_t>(iconRect.y + line.y), line.width, line.height},
-                             ink);
+      if (id == 2) {
+        drawHomeIcon(screen.target(), iconRect, foreground);
+      } else {
+        screen.target().bitmap(iconRect, icons[id], fui::BitmapMode::Center, foreground);
       }
       // A tile whose function the slide switch owns shows its state but takes no tap.
       const bool switchOwned = (id == 0 && slideSwitchOwns(CrossPointSettings::SLIDE_SWITCH_NIGHT_MODE)) ||

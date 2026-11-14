@@ -424,8 +424,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t pageTurnGesture = SWIPE_ONLY;
   uint8_t previousPageGesture = SWIPE_ONLY;
   // Reader menu open gesture (SHOW_READER_MENU: off / center tap / bottom-edge
-  // up-swipe). Only surfaced on home-key boards, where Home is the capacitive
-  // key and the bottom edge is free; elsewhere it stays at the Tap default.
+  // up-swipe). Only surfaced on home-key boards. Picco always supports the
+  // bottom-edge swipe in the reader, independently of this setting.
   uint8_t showReaderMenu = READER_MENU_TAP;
   // Frontlight quick-panel state. Category-less SettingsList entries persist
   // these without adding them to the regular Settings screen.

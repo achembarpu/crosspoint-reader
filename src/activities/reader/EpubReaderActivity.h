@@ -123,7 +123,6 @@ class EpubReaderActivity final : public ReaderActivity {
   // Written by the loop task and read by the render task, which paints the
   // overlay as soon as it sees it open.
   std::atomic<Overlay> overlay{Overlay::None};
-  bool controlCenterOverlay = false;
   int focusedTool = 0;  // toolbar tool focus: 0=Contents, 1=Text, 2=More
   int panelIndex = 0;   // selected row within the active panel
   // Panel list navigation: a tap steps one row, a hold jumps PANEL_HOLD_STEP rows in one go
@@ -288,10 +287,8 @@ class EpubReaderActivity final : public ReaderActivity {
   void renderStatusBar(std::optional<std::string>* chapterTitle = nullptr) const;
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;
-  // The orientation the current layout was built for. The control center's
-  // orientation tile can move SETTINGS.orientation while this reader sits on
-  // the activity stack, and Pop restores it without onEnter(), so the drift has
-  // to be noticed here rather than assumed away.
+  // A child can change orientation while the reader is stacked; returning
+  // does not call onEnter(), so the reader checks for drift before rendering.
   uint8_t appliedOrientation = 0;
 
   // Modal shown when a protected book refuses to open (loan expired /
@@ -332,8 +329,6 @@ class EpubReaderActivity final : public ReaderActivity {
   void loop() override;
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;
-  bool hasLiveReaderTextSettings() const override { return epub && !isAtEndOfBook(); }
-  void openLiveReaderTextSettings() override;
 
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;

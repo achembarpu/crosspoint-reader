@@ -177,9 +177,10 @@ inline bool isTouchMenuTap(const GfxRenderer& renderer, const MappedInputManager
 inline bool isTouchMenuGesture(const GfxRenderer& renderer, const MappedInputManager& input) {
   if (!input.hasTouch()) return false;
   if (input.wasMenuGesture()) return true;
-  // Bottom-edge up-swipe variant: only selectable on home-key boards, where
-  // Home is the capacitive key and the bottom edge is otherwise unused.
-  if (SETTINGS.showReaderMenu == CrossPointSettings::READER_MENU_SWIPE_UP && input.wasReaderMenuSwipeUp()) {
+  // Picco reserves the bottom-edge swipe for the reader menu. Home-key boards
+  // can choose it in settings.
+  if ((BoardConfig::isPicco() || SETTINGS.showReaderMenu == CrossPointSettings::READER_MENU_SWIPE_UP) &&
+      input.wasReaderMenuSwipeUp()) {
     return true;
   }
   return isTouchMenuTap(renderer, input);

@@ -460,25 +460,6 @@ void EpubReaderActivity::openReaderMenu() {
                          });
 }
 
-void EpubReaderActivity::openLiveReaderTextSettings() {
-  pendingManualTurn = 0;
-  {
-    RenderLock lock;
-    settleOverlayRefresh();
-    overlayPopup.dismiss();
-    controlCenterOverlay = true;
-    overlay = Overlay::Text;
-    focusedTool = 1;
-    panelIndex = 0;
-    panelHoldJumped = false;
-    panelCursorShown = !mappedInput.hasTouch();
-    if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
-    toolbarUi->begin();
-    discardOverlayPage();
-  }
-  requestUpdate();
-}
-
 // Runs on the render task, under its lock, right before every chapter build. The page turner's
 // radio holds about 50 KB while it runs, and no heap figure taken before a build tells whether the
 // build fits next to it (X3: with the radio up, 55 KB free and a 47 KB block, a 6 KB chapter ran
@@ -1083,9 +1064,8 @@ void EpubReaderActivity::loop() {
     if (lock.ownsLock() && linkNoteTitle.repaint(bleturner::linkNote())) requestUpdate();
   }
 
-  // Someone else turned the screen while this reader was stacked (the control
-  // center's orientation tile). Reflow before the next render, or the page
-  // would be drawn with a layout built for the previous frame size.
+  // A child may change orientation while this reader is stacked. Reflow
+  // before rendering with a different frame size.
   if (appliedOrientation != SETTINGS.orientation) {
     applyOrientation(SETTINGS.orientation);
     requestUpdate();
@@ -1154,7 +1134,7 @@ void EpubReaderActivity::loop() {
   // open, so the timer must neither flip the page under it nor eat the panel's next
   // Confirm/Back release.
   if (overlay != Overlay::None) {
-    if (usesToolbarMenu() || controlCenterOverlay) {
+    if (usesToolbarMenu()) {
       // Hold the interval at zero elapsed so closing the panel starts a fresh one.
       lastPageTurnTime = millis();
       handleOverlayInput();
@@ -1167,8 +1147,6 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
-  controlCenterOverlay = false;
-
   int selectionX = 0;
   int selectionY = 0;
   if (!atEndOfBook && SETTINGS.touchReaderControls && mappedInput.wasScreenLongPress(selectionX, selectionY)) {
@@ -2811,7 +2789,7 @@ void EpubReaderActivity::renderBook() {
   pageBufferStale = false;  // the page is back in the framebuffer
 
   // Toolbar menu: overlay the toolbar / panel on top of the freshly rendered page.
-  if (overlay != Overlay::None) {
+  if (overlay != Overlay::None && usesToolbarMenu()) {
     // The page just re-rendered under the overlay: refresh the snapshot that
     // backs panel->toolbar restores (any previous copy is stale).
     overlayPageStored = renderer.storeBwBuffer();

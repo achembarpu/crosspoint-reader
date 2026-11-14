@@ -142,7 +142,8 @@ void ActivityManager::loop() {
 
   // Radio shutdown can defer a screen change after the outgoing activity has released its resources.
   if (currentActivity && pendingAction == PendingAction::None) {
-    if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture()) {
+    if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture() &&
+        !(currentActivity->usesBottomSwipeForReaderMenu() && mappedInput.wasReaderMenuSwipeUp())) {
       if (currentActivity->handleHomeGesture()) {
         return;
       }
@@ -166,17 +167,7 @@ void ActivityManager::loop() {
     if (mappedInput.hasTouch() && currentActivity->allowsGlobalLightPanel() &&
         currentActivity->name != "FrontlightPanel" && (statusBarTap || mappedInput.wasLightPanelGesture())) {
       haptic_feedback::touchAction();
-      const bool liveTextSettings = currentActivity->hasLiveReaderTextSettings();
-      auto panel = std::make_unique<FrontlightPanelActivity>(renderer, mappedInput, liveTextSettings);
-      if (liveTextSettings) {
-        Activity* const parent = currentActivity.get();
-        parent->startActivityForResult(std::move(panel), [parent](const ActivityResult& result) {
-          const auto* choice = std::get_if<ControlCenterResult>(&result.data);
-          if (choice && choice->openReaderTextSettings) parent->openLiveReaderTextSettings();
-        });
-      } else {
-        pushActivity(std::move(panel));
-      }
+      pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
       return;
     }
 
