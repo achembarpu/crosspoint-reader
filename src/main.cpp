@@ -30,6 +30,10 @@
 #include <cstdarg>
 #include <cstring>
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include <HalPiccoRecovery.h>
+#endif
+
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
@@ -171,8 +175,13 @@ static void armSilentReboot(const uint32_t target) {
 
 // Returns instead of rebooting when sleep supersedes the reboot; callers keep
 // running in that case.
-static void silentRestartTo(const uint32_t target, const char* targetName) {
+static void silentRestartTo(const uint32_t target, const char* targetName, bool explicitlyRequested = false) {
   if (deepSleepInProgress) return;  // sleeping supersedes the heap-defrag reboot
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (!explicitlyRequested && HalPiccoRecovery::selectionUncertain()) return;
+#else
+  (void)explicitlyRequested;
+#endif
   armSilentReboot(target);
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
   // E-ink retains the previous frame until the target's first paint lands
@@ -187,12 +196,17 @@ static void silentRestartTo(const uint32_t target, const char* targetName) {
 
 void silentRestart() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home"); }
 
+void silentRestartByUser() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home", true); }
+
 void silentRestartToReader() { silentRestartTo(SILENT_REBOOT_TARGET_READER, "reader"); }
 
 void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
 
 void silentRestartToJoinNetwork() {
   if (deepSleepInProgress) return;
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPiccoRecovery::selectionUncertain()) return;
+#endif
 #if FREEINK_CAP_TOUCH
   // A software reset would cycle touch/frontlight rails; those boards proceed
   // into Join Network without the fresh-heap reboot (return, don't stop WiFi —
@@ -474,6 +488,9 @@ static bool holdSleepWhileUsbPowered() {
 
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  if (HalPiccoRecovery::selectionUncertain()) return;
+#endif
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -976,6 +993,11 @@ void loop() {
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  const bool sleepAllowed = !HalPiccoRecovery::selectionUncertain();
+#else
+  const bool sleepAllowed = true;
+#endif
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() || halTiltSensor.hadActivity() ||
       remoteActed || activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer
@@ -1054,7 +1076,7 @@ void loop() {
   }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
-  if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
+  if (sleepAllowed && sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
@@ -1074,7 +1096,7 @@ void loop() {
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP &&
                                         gpio.getPowerButtonHeldTime() <= X4PRO_POWER_CLICK_MAX_HOLD_MS;
 
-  if (!x4ProAwaitingClickWindow && powerReleasedSinceWake && millis() >= allowSleepAt &&
+  if (sleepAllowed && !x4ProAwaitingClickWindow && powerReleasedSinceWake && millis() >= allowSleepAt &&
       gpio.isPressed(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > SETTINGS.getPowerButtonDuration()) {
     // If the screenshot combination is potentially being pressed, don't sleep
     if (gpio.isPressed(HalGPIO::BTN_DOWN)) {

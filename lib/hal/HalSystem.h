@@ -15,6 +15,11 @@ void begin();
 void checkPanic();
 void clearPanic();
 
+#if FREEINK_DEVICE_PICCO
+// Caller holds exclusive serial-output ownership. Returns only on failure.
+void restartToUsbDownload();
+#endif
+
 std::string getPanicInfo(bool full = false);
 bool isRebootFromPanic();
 }  // namespace HalSystem
