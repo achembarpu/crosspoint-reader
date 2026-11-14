@@ -98,7 +98,7 @@ struct PreviewScreen {
   void bitmap(fui::Rect, fui::BitmapRef, fui::BitmapMode, fui::Paint, fui::Rotation r) { rotation = r; }
   void fill(fui::Rect rect, fui::Paint) { underline = rect; }
 };
-void checkPreview(GfxRenderer& renderer) {
+void checkPreview(GfxRenderer& renderer, bool liveTextSettings) {
   using R = fui::Rotation;
   // Rows are the open panel, columns the requested reading orientation.
   constexpr R expected[4][4] = {
@@ -115,9 +115,13 @@ void checkPreview(GfxRenderer& renderer) {
       SETTINGS.orientation = selected;
       PreviewScreen screen;
 """ + preview_setup + preview_draw + r"""
-      const R rotation = expected[active][selected];
+      const R rotation = liveTextSettings ? R::None : expected[active][selected];
       assert(screen.rotation == rotation);
       const auto line = screen.underline;
+      if (liveTextSettings) {
+        assert(line.width == 0 && line.height == 0);
+        continue;
+      }
       switch (rotation) {
         case R::None:  assert(line.x == 4 && line.y == 29 && line.width == 24 && line.height == 3); break;
         case R::CW90:  assert(line.x == 0 && line.y == 4 && line.width == 3 && line.height == 24); break;
@@ -130,7 +134,8 @@ void checkPreview(GfxRenderer& renderer) {
 int main() {
   HalGPIO gpio;
   GfxRenderer renderer;
-  checkPreview(renderer);
+  checkPreview(renderer, false);
+  checkPreview(renderer, true);
   MappedInputManager input(gpio, renderer);
   using Button = MappedInputManager::Button;
   int checks = 0;
