@@ -1,5 +1,7 @@
 #include "ZipFile.h"
 
+#include <BufferedFile.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <InflateStream.h>
 #include <Logging.h>
@@ -16,11 +18,13 @@ struct ZipInflateCtx {
 };
 
 namespace {
+std::mutex spillIndexMutex;
 constexpr uint16_t ZIP_METHOD_STORED = 0;
 constexpr uint16_t ZIP_METHOD_DEFLATED = 8;
 // Central directory header excluding the filename, extra field, and comment.
 constexpr size_t CENTRAL_HEADER_BYTES = 46;
 constexpr uint32_t CENTRAL_HEADER_SIGNATURE = 0x02014b50;
+constexpr uint32_t CENTRAL_DIGITAL_SIGNATURE = 0x05054b50;
 
 uint16_t readLe16(const uint8_t* bytes) {
   uint16_t value;
@@ -149,39 +153,70 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
   if (!zip) return false;
 
   if (!loadZipDetails()) return false;
+  if (sizeIndex && sizeIndex->ready) {
+    bool unavailable = false;
+    if (loadIndexedSize(filename, fileStat, unavailable)) return true;
+    if (!unavailable) return false;
+    disableSizeIndex();
+  }
 
   // Phase 1: Try scanning from cursor position first
   const uint32_t startPos = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
+  const uint64_t dirEnd = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+  if (dirEnd > UINT32_MAX || startPos < zipDetails.centralDirOffset || startPos > dirEnd) return false;
   uint32_t entryStart = startPos;
   bool wrapped = false;
-  file.seek(entryStart);
+  if (!file.seek(entryStart)) return false;
 
   const size_t targetLen = strlen(filename);
   uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];
+  size_t inspected = 0;
 
   while (true) {
-    // stop if we've wrapped and reached our start position
     if (wrapped && entryStart >= startPos) break;
-
-    if (file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
-        readLe32(header) != CENTRAL_HEADER_SIGNATURE) {
-      // End of central directory
-      if (!wrapped && startPos != zipDetails.centralDirOffset) {
-        // Wrap around to beginning
-        entryStart = zipDetails.centralDirOffset;
-        file.seek(entryStart);
-        wrapped = true;
+    if (entryStart == dirEnd) {
+      if (wrapped || startPos == zipDetails.centralDirOffset) break;
+      entryStart = zipDetails.centralDirOffset;
+      if (!file.seek(entryStart)) return false;
+      wrapped = true;
+      continue;
+    }
+    if (entryStart > dirEnd || dirEnd - entryStart < 6) return false;
+    if (sizeIndex && !sizeIndex->disabled && inspected++ >= 32) {
+      bool unavailable = false;
+      if (!buildSizeIndex(unavailable)) {
+        if (!unavailable) return false;
+        disableSizeIndex();
+        if (!file.seek(entryStart)) return false;
         continue;
       }
-      break;
+      if (loadIndexedSize(filename, fileStat, unavailable)) return true;
+      if (!unavailable) return false;
+      disableSizeIndex();
+      if (!file.seek(entryStart)) return false;
+      continue;
     }
+    const size_t headerBytes = std::min<uint64_t>(sizeof(header), dirEnd - entryStart);
+    if (file.read(header, headerBytes) != static_cast<int>(headerBytes)) return false;
+    const uint32_t signature = readLe32(header);
+    if (signature == CENTRAL_DIGITAL_SIGNATURE) {
+      if (static_cast<uint64_t>(entryStart) + 6 + readLe16(header + 4) != dirEnd) return false;
+      if (wrapped || startPos == zipDetails.centralDirOffset) break;
+      entryStart = zipDetails.centralDirOffset;
+      if (!file.seek(entryStart)) return false;
+      wrapped = true;
+      continue;
+    }
+    if (headerBytes != sizeof(header) || signature != CENTRAL_HEADER_SIGNATURE) return false;
 
     const uint16_t nameLen = readLe16(header + 28);
     const uint16_t extraLen = readLe16(header + 30);
     const uint16_t commentLen = readLe16(header + 32);
     // skip name, extra field + comment
-    const uint32_t nextEntry = entryStart + sizeof(header) + nameLen + extraLen + commentLen;
+    const uint64_t next = static_cast<uint64_t>(entryStart) + sizeof(header) + nameLen + extraLen + commentLen;
+    if (next > dirEnd || next > UINT32_MAX) return false;
+    const uint32_t nextEntry = static_cast<uint32_t>(next);
 
     // Skip names that are too long or cannot match by length
     if (nameLen == targetLen && nameLen < sizeof(itemName)) {
@@ -189,7 +224,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
       if (nameRead != static_cast<int>(nameLen)) {
         LOG_ERR("ZIP", "Failed to read entry name for %s: expected %u bytes, got %d", filename,
                 static_cast<unsigned int>(nameLen), nameRead);
-        break;
+        return false;
       }
       if (memcmp(itemName, filename, nameLen) == 0) {
         // Found it! Update cursor to next entry
@@ -207,10 +242,355 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     }
 
     entryStart = nextEntry;
-    file.seek(entryStart);
+    if (!file.seek(entryStart)) return false;
   }
 
   return false;
+}
+
+bool ZipFile::readIndexedHeader(const uint32_t offset, uint16_t& nameLength, uint32_t& next, FileStatSlim& stat) {
+  const uint64_t dirEnd = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+  if (offset < zipDetails.centralDirOffset || offset > dirEnd || dirEnd - offset < CENTRAL_HEADER_BYTES ||
+      !file.seek(offset))
+    return false;
+  uint8_t header[CENTRAL_HEADER_BYTES];
+  if (file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+      readLe32(header) != CENTRAL_HEADER_SIGNATURE)
+    return false;
+  nameLength = readLe16(header + 28);
+  const uint64_t end =
+      static_cast<uint64_t>(offset) + sizeof(header) + nameLength + readLe16(header + 30) + readLe16(header + 32);
+  if (end > dirEnd || end > UINT32_MAX) return false;
+  next = static_cast<uint32_t>(end);
+  stat = {readLe16(header + 10), readLe32(header + 20), readLe32(header + 24), readLe32(header + 42)};
+  return true;
+}
+
+bool ZipFile::compareIndexedName(uint32_t offset, const char* name, size_t length, int& order, FileStatSlim* statOut,
+                                 uint32_t* nextOut) {
+  uint16_t storedLength = 0;
+  uint32_t next = 0;
+  FileStatSlim stat{};
+  if (!readIndexedHeader(offset, storedLength, next, stat)) return false;
+  if (statOut) *statOut = stat;
+  if (nextOut) *nextOut = next;
+  uint8_t buffer[64];
+  const size_t common = std::min<size_t>(storedLength, length);
+  for (size_t pos = 0; pos < common;) {
+    const size_t amount = std::min(sizeof(buffer), common - pos);
+    if (file.read(buffer, amount) != static_cast<int>(amount)) return false;
+    const int result = memcmp(buffer, name + pos, amount);
+    if (result != 0) {
+      order = result < 0 ? -1 : 1;
+      return true;
+    }
+    pos += amount;
+  }
+  order = storedLength < length ? -1 : (storedLength > length ? 1 : 0);
+  return true;
+}
+
+bool ZipFile::compareIndexedNames(uint32_t left, uint32_t right, int& order) {
+  uint16_t leftLength = 0, rightLength = 0;
+  uint32_t next = 0;
+  FileStatSlim stat{};
+  if (!readIndexedHeader(left, leftLength, next, stat) || !readIndexedHeader(right, rightLength, next, stat))
+    return false;
+  uint8_t a[32], b[32];
+  const size_t common = std::min(leftLength, rightLength);
+  for (size_t pos = 0; pos < common;) {
+    const size_t amount = std::min(sizeof(a), common - pos);
+    if (!file.seek(static_cast<size_t>(left) + CENTRAL_HEADER_BYTES + pos) ||
+        file.read(a, amount) != static_cast<int>(amount) ||
+        !file.seek(static_cast<size_t>(right) + CENTRAL_HEADER_BYTES + pos) ||
+        file.read(b, amount) != static_cast<int>(amount))
+      return false;
+    const int result = memcmp(a, b, amount);
+    if (result != 0) {
+      order = result < 0 ? -1 : 1;
+      return true;
+    }
+    pos += amount;
+  }
+  order = leftLength < rightLength ? -1 : (leftLength > rightLength ? 1 : 0);
+  return true;
+}
+
+bool ZipFile::buildSizeIndex(bool& unavailable) {
+  auto& index = *sizeIndex;
+  unavailable = false;
+  constexpr size_t headroom = 16 * 1024;
+  index.spill.reset();
+  if (index.spillLock.owns_lock()) index.spillLock.unlock();
+  for (auto& slab : index.slabs) slab.reset();
+  index.count = 0;
+  index.directoryStart = zipDetails.centralDirOffset;
+  const size_t needed = (zipDetails.totalEntries + SizeIndex::SLAB_SIZE - 1) / SizeIndex::SLAB_SIZE;
+  const size_t slabBytes = SizeIndex::SLAB_SIZE * 6;
+  bool useSpill = needed > SizeIndex::MAX_SLABS || needed * slabBytes > SizeIndex::MAX_BYTES ||
+                  zipDetails.centralDirSize > (1u << 24);
+  for (size_t i = 0; !useSpill && i < needed; ++i) {
+    const auto heap = HalMemory::getInternalHeap();
+    if (heap.freeBytes < headroom + slabBytes || heap.largestBlockBytes < headroom + slabBytes) {
+      useSpill = true;
+      break;
+    }
+    index.slabs[i] = makeUniqueNoThrow<uint8_t[]>(slabBytes);
+    if (!index.slabs[i]) useSpill = true;
+  }
+  std::unique_ptr<ZipFile> compareZip;
+  struct SpillCompareContext {
+    ZipFile* zip;
+    bool sourceError = false;
+  } compareContext{};
+  if (useSpill) {
+    for (auto& slab : index.slabs) slab.reset();
+    const auto heap = HalMemory::getInternalHeap();
+    if (heap.freeBytes < headroom || heap.largestBlockBytes < 8 * 1024) {
+      unavailable = true;
+      return false;
+    }
+    compareZip = makeUniqueNoThrow<ZipFile>(filePath);
+    if (!index.scratchDirectory || !compareZip || !compareZip->open()) {
+      unavailable = true;
+      return false;
+    }
+    if (!compareZip->loadZipDetails()) return false;
+    compareContext.zip = compareZip.get();
+    index.spillLock = std::unique_lock<std::mutex>(spillIndexMutex);
+    bool foundPaths = false;
+    std::string selected[2];
+    for (unsigned i = 0; i < 64; ++i) {
+      const auto prefix = *index.scratchDirectory + "/zip-index-" + std::to_string(i);
+      index.spillPaths[0] = prefix + ".a.tmp";
+      index.spillPaths[1] = prefix + ".b.tmp";
+      if (!SpillIndex::removeStale(index.spillPaths[0].c_str()) ||
+          !SpillIndex::removeStale(index.spillPaths[1].c_str())) {
+        unavailable = true;
+        return false;
+      }
+      if (!foundPaths && !Storage.exists(index.spillPaths[0].c_str()) && !Storage.exists(index.spillPaths[1].c_str())) {
+        selected[0] = index.spillPaths[0];
+        selected[1] = index.spillPaths[1];
+        foundPaths = true;
+      }
+    }
+    if (!foundPaths) {
+      unavailable = true;
+      return false;
+    }
+    index.spillPaths[0] = std::move(selected[0]);
+    index.spillPaths[1] = std::move(selected[1]);
+    index.spill = makeUniqueNoThrow<SpillIndex>(
+        index.spillPaths[0].c_str(), index.spillPaths[1].c_str(),
+        [](void* context, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+          auto& state = *static_cast<SpillCompareContext*>(context);
+          if (!state.zip->compareIndexedNames(a.offset, b.offset, order)) {
+            state.sourceError = true;
+            return false;
+          }
+          if (order == 0) order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+          return true;
+        },
+        &compareContext);
+    if (!index.spill) {
+      unavailable = true;
+      return false;
+    }
+  }
+  const uint64_t dirEnd = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+  if (dirEnd > file.size() || dirEnd > UINT32_MAX || !file.seek(zipDetails.centralDirOffset)) return false;
+  {
+    serialization::BufferedFileReader directory(file, 4096);
+    uint8_t header[CENTRAL_HEADER_BYTES], name[64];
+    for (uint32_t i = 0; i < zipDetails.totalEntries; ++i) {
+      const size_t offset = directory.position();
+      if (offset > dirEnd || dirEnd - offset < sizeof(header) ||
+          directory.read(header, sizeof(header)) != sizeof(header) || readLe32(header) != CENTRAL_HEADER_SIGNATURE)
+        return false;
+      const uint16_t length = readLe16(header + 28);
+      const uint64_t next =
+          static_cast<uint64_t>(offset) + sizeof(header) + length + readLe16(header + 30) + readLe16(header + 32);
+      if (next > dirEnd) return false;
+      if (length < 256) {
+        uint32_t hash = 2166136261u;
+        for (size_t pos = 0; pos < length;) {
+          const size_t amount = std::min(sizeof(name), static_cast<size_t>(length) - pos);
+          if (directory.read(name, amount) != amount) return false;
+          for (size_t j = 0; j < amount; ++j) hash = (hash ^ name[j]) * 16777619u;
+          pos += amount;
+        }
+        hash &= 0x00ffffffu;
+        if (useSpill) {
+          if (!index.spill->append({hash, static_cast<uint32_t>(offset)})) {
+            unavailable = !compareContext.sourceError;
+            return false;
+          }
+        } else {
+          index.set(index.count, {hash, static_cast<uint32_t>(offset)});
+        }
+        ++index.count;
+      }
+      if (!directory.seek(static_cast<size_t>(next))) return false;
+    }
+  }
+  if (useSpill) {
+    if (!index.spill->finish()) {
+      unavailable = !compareContext.sourceError;
+      return false;
+    }
+    if (!compareZip->close()) return false;
+    index.ready = true;
+    return true;
+  }
+  const auto less = [&](size_t left, size_t right, bool& result) {
+    const uint32_t leftHash = index.hashAt(left), rightHash = index.hashAt(right);
+    if (leftHash != rightHash) {
+      result = leftHash < rightHash;
+      return true;
+    }
+    const auto a = index.at(left), b = index.at(right);
+    int order = 0;
+    if (!compareIndexedNames(a.offset, b.offset, order)) return false;
+    result = order < 0 || (order == 0 && a.offset < b.offset);
+    return true;
+  };
+  const auto sift = [&](size_t root, size_t end) {
+    while (root < end / 2) {
+      size_t child = root * 2 + 1;
+      bool before = false;
+      if (child + 1 < end) {
+        if (!less(child, child + 1, before)) return false;
+        if (before) ++child;
+      }
+      if (!less(root, child, before)) return false;
+      if (!before) break;
+      index.swap(root, child);
+      root = child;
+    }
+    return true;
+  };
+  for (size_t i = index.count / 2; i > 0;)
+    if (!sift(--i, index.count)) return false;
+  for (size_t end = index.count; end > 1;) {
+    index.swap(0, --end);
+    if (!sift(0, end)) return false;
+  }
+  index.ready = true;
+  return true;
+}
+
+void ZipFile::disableSizeIndex() {
+  sizeIndex->spill.reset();
+  if (sizeIndex->spillLock.owns_lock()) sizeIndex->spillLock.unlock();
+  for (auto& slab : sizeIndex->slabs) slab.reset();
+  sizeIndex->count = 0;
+  sizeIndex->ready = false;
+  sizeIndex->disabled = true;
+}
+
+bool ZipFile::loadIndexedSize(const char* filename, FileStatSlim* fileStat, bool& unavailable) {
+  unavailable = false;
+  const size_t length = strlen(filename);
+  if (length >= 256) return false;
+  uint32_t hash = 2166136261u;
+  for (size_t i = 0; i < length; ++i) hash = (hash ^ static_cast<uint8_t>(filename[i])) * 16777619u;
+  const auto& index = *sizeIndex;
+  const auto get = [&](size_t position, SizeIndex::Entry& entry, size_t probeNode = SIZE_MAX) {
+    if (index.get(position, entry, probeNode)) return true;
+    unavailable = true;
+    return false;
+  };
+  hash &= 0x00ffffffu;
+  size_t first = 0, end = index.count, node = 0;
+  SizeIndex::Entry firstEntry{};
+  bool haveFirst = false;
+  while (first < end) {
+    const size_t mid = first + (end - first) / 2;
+    uint32_t entryHash = 0;
+    SizeIndex::Entry entry{};
+    if (index.spill) {
+      if (!get(mid, entry, node)) return false;
+      entryHash = entry.hash;
+    } else if (!index.getHash(mid, entryHash, node)) {
+      return false;
+    }
+    if (entryHash < hash) {
+      first = mid + 1;
+      node = node * 2 + 2;
+    } else {
+      end = mid;
+      node = node * 2 + 1;
+      if (index.spill) {
+        firstEntry = entry;
+        haveFirst = true;
+      }
+    }
+  }
+  SizeIndex::Entry following{};
+  if (first >= index.count || (!haveFirst && !get(first, firstEntry)) || firstEntry.hash != hash) return false;
+  if (!firstEntry.uniqueHash && first + 1 < index.count && !get(first + 1, following)) return false;
+  if (firstEntry.uniqueHash || first + 1 == index.count || following.hash != hash) {
+    int order = 0;
+    uint32_t next = 0;
+    if (!compareIndexedName(firstEntry.offset, filename, length, order, fileStat, &next) || order != 0) return false;
+    lastCentralDirPos = next;
+    lastCentralDirPosValid = true;
+    lastLookupName.assign(filename, length);
+    lastLookup = *fileStat;
+    lastLookupValid = true;
+    return true;
+  }
+  const auto lowerBound = [&](uint32_t cursor, size_t& result) {
+    size_t lo = 0, hi = index.count, probeNode = 0;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      SizeIndex::Entry entry{};
+      if (!get(mid, entry, probeNode)) return false;
+      bool before = entry.hash < hash;
+      if (entry.hash == hash) {
+        int order = 0;
+        if (!compareIndexedName(entry.offset, filename, length, order)) return false;
+        before = order < 0 || (order == 0 && entry.offset < cursor);
+      }
+      if (before) {
+        lo = mid + 1;
+        probeNode = probeNode * 2 + 2;
+      } else {
+        hi = mid;
+        probeNode = probeNode * 2 + 1;
+      }
+    }
+    result = lo;
+    return true;
+  };
+  const auto matchAt = [&](size_t position, bool& match) {
+    match = false;
+    if (position >= index.count) return true;
+    SizeIndex::Entry entry{};
+    if (!get(position, entry)) return false;
+    if (entry.hash != hash) return true;
+    int order = 0;
+    if (!compareIndexedName(entry.offset, filename, length, order)) return false;
+    match = order == 0;
+    return true;
+  };
+  const uint32_t cursor = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
+  size_t position = 0;
+  bool match = false;
+  if (!lowerBound(cursor, position) || !matchAt(position, match)) return false;
+  if (!match && (!lowerBound(0, position) || !matchAt(position, match))) return false;
+  if (!match) return false;
+  uint16_t storedLength = 0;
+  uint32_t next = 0;
+  SizeIndex::Entry selected{};
+  if (!get(position, selected) || !readIndexedHeader(selected.offset, storedLength, next, *fileStat)) return false;
+  lastCentralDirPos = next;
+  lastCentralDirPosValid = true;
+  lastLookupName.assign(filename, length);
+  lastLookup = *fileStat;
+  lastLookupValid = true;
+  return true;
 }
 
 bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*),
@@ -375,6 +755,15 @@ bool ZipFile::close() {
   lastCentralDirPosValid = false;
   // the archive may change before the next open
   lastLookupValid = false;
+  if (sizeIndex) {
+    sizeIndex->spill.reset();
+    if (sizeIndex->spillLock.owns_lock()) sizeIndex->spillLock.unlock();
+    for (auto& slab : sizeIndex->slabs) slab.reset();
+    sizeIndex->count = 0;
+    sizeIndex->ready = false;
+    sizeIndex->disabled = false;
+    zipDetails.isSet = false;
+  }
   return closed;
 }
 
@@ -386,65 +775,6 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
 
   *size = static_cast<size_t>(fileStat.uncompressedSize);
   return true;
-}
-
-int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
-  if (targets.empty()) {
-    return 0;
-  }
-
-  const ScopedOpenClose zip{*this};
-  if (!zip) return -1;
-
-  if (!loadZipDetails()) return -1;
-
-  const size_t fileSize = file.size();
-  const size_t dirStart = zipDetails.centralDirOffset;
-  if (dirStart > fileSize || zipDetails.centralDirSize > fileSize - dirStart || !file.seek(dirStart)) return -1;
-  const size_t dirEnd = dirStart + zipDetails.centralDirSize;
-
-  int matched = 0;
-  const int targetCount = static_cast<int>(targets.size());
-  uint8_t buffer[256];
-
-  for (uint32_t entry = 0; entry < zipDetails.totalEntries; ++entry) {
-    const size_t entryStart = file.position();
-    if (entryStart > dirEnd || dirEnd - entryStart < CENTRAL_HEADER_BYTES ||
-        file.read(buffer, CENTRAL_HEADER_BYTES) != static_cast<int>(CENTRAL_HEADER_BYTES) ||
-        readLe32(buffer) != CENTRAL_HEADER_SIGNATURE)
-      return -1;
-    const uint32_t uncompressedSize = readLe32(buffer + 24);
-    const uint16_t nameLen = readLe16(buffer + 28);
-    const uint16_t extraLen = readLe16(buffer + 30);
-    const uint16_t commentLen = readLe16(buffer + 32);
-    const size_t fieldsSize = static_cast<size_t>(nameLen) + extraLen + commentLen;
-    if (fieldsSize > dirEnd - entryStart - CENTRAL_HEADER_BYTES) return -1;
-    const size_t nextEntry = entryStart + CENTRAL_HEADER_BYTES + fieldsSize;
-
-    if (nameLen < sizeof(buffer)) {
-      if (file.read(buffer, nameLen) != static_cast<int>(nameLen)) return -1;
-      uint64_t hash = fnvHash64(reinterpret_cast<const char*>(buffer), nameLen);
-      SizeTarget key = {hash, nameLen, 0};
-
-      auto it = std::lower_bound(targets.begin(), targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
-        return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-      });
-
-      while (it != targets.end() && it->hash == hash && it->len == nameLen) {
-        if (it->index >= sizes.size()) return -1;
-        sizes[it->index] = uncompressedSize;
-        matched++;
-        ++it;
-      }
-
-      if (matched >= targetCount) {
-        break;
-      }
-    }
-    if (!file.seek(nextEntry)) return -1;
-  }
-
-  return matched;
 }
 
 uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const bool trailingNullByte) {

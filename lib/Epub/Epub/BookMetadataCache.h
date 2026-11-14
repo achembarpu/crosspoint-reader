@@ -97,7 +97,6 @@ class BookMetadataCache {
     size_t lowerBound(uint64_t hash) const;
   };
   static constexpr uint16_t TOC_INDEX_THRESHOLD = 32;
-  static constexpr uint16_t LARGE_SPINE_THRESHOLD = 400;
 
   // FNV-1a 64-bit hash function
   static uint64_t fnvHash64(const std::string& s) {

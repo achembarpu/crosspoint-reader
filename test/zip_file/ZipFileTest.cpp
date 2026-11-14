@@ -1,5 +1,6 @@
 #include <HalStorage.h>
 #include <ZipFile.h>
+#include <esp_heap_caps.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -75,6 +76,11 @@ void putBytes(std::vector<uint8_t>& out, const std::string& bytes) {
 // Minimal zip writer: local headers, central directory, end of central directory.
 class ZipBuilder {
  public:
+  ZipBuilder& withDigitalSignature(const std::string& value) {
+    digitalSignature = value;
+    hasDigitalSignature = true;
+    return *this;
+  }
   ZipBuilder& addStored(const std::string& name, const std::string& content, const std::string& extra = "",
                         const std::string& comment = "") {
     entries.push_back({name, std::vector<uint8_t>(content.begin(), content.end()),
@@ -127,6 +133,11 @@ class ZipBuilder {
       putBytes(out, entry.extra);
       putBytes(out, entry.comment);
     }
+    if (hasDigitalSignature) {
+      putLe32(out, 0x05054b50);
+      putLe16(out, static_cast<uint16_t>(digitalSignature.size()));
+      putBytes(out, digitalSignature);
+    }
     const uint32_t centralDirSize = static_cast<uint32_t>(out.size()) - centralDirOffset;
     putLe32(out, 0x06054b50);
     putLe16(out, 0);  // this disk
@@ -152,6 +163,8 @@ class ZipBuilder {
     uint32_t localOffset;
   };
   std::vector<Entry> entries;
+  std::string digitalSignature;
+  bool hasDigitalSignature = false;
 };
 
 class VectorSink : public Print {
@@ -291,26 +304,263 @@ TEST_F(ZipFileTest, ReportsCloseFailureAndRemainsReusable) {
   EXPECT_TRUE(zip.close());
 }
 
-TEST_F(ZipFileTest, BatchSizeLookupRejectsFailedOrShortNameReads) {
+TEST_F(ZipFileTest, IndexedSizesPreserveDuplicateCursorAndHashCollisions) {
   ZipBuilder builder;
-  builder.addStored("alpha", "short").addStored("bravo", "a much longer payload");
-  for (const bool shortRead : {false, true}) {
+  builder.addStored("duplicate", "a");
+  for (int i = 0; i < 100; ++i) builder.addStored("chapter" + std::to_string(i), std::string(i + 1, 'x'));
+  // These distinct paths have the same FNV-1a 32-bit hash.
+  builder.addStored("kfyxybxdzahk.xhtml", "one")
+      .addStored("duplicate", "longer")
+      .addStored("ziymgsxjxqli.xhtml", "12345")
+      .addStored("Texte/école-章.xhtml", "unicode");
+  install(builder);
+  ZipFile baseline(path), candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(baseline.open());
+  ASSERT_TRUE(candidate.open());
+  const std::vector<std::string> names = {"chapter99",          "duplicate",          "duplicate",
+                                          "kfyxybxdzahk.xhtml", "ziymgsxjxqli.xhtml", "duplicate",
+                                          "chapter0",           "duplicate",          "Texte/école-章.xhtml"};
+  for (const auto& name : names) {
+    size_t expected = 0, actual = 0;
+    ASSERT_TRUE(baseline.getInflatedFileSize(name.c_str(), &expected)) << name;
+    ASSERT_TRUE(candidate.getInflatedFileSize(name.c_str(), &actual)) << name;
+    EXPECT_EQ(actual, expected) << name;
+  }
+  uint32_t random = 0x392abb31u;
+  for (int i = 0; i < 500; ++i) {
+    random = random * 1664525u + 1013904223u;
+    const std::string name = i % 7 == 0 ? "duplicate" : "chapter" + std::to_string(random % 100);
+    size_t expected = 0, actual = 0;
+    ASSERT_TRUE(baseline.getInflatedFileSize(name.c_str(), &expected));
+    ASSERT_TRUE(candidate.getInflatedFileSize(name.c_str(), &actual));
+    EXPECT_EQ(actual, expected) << name;
+  }
+}
+
+TEST_F(ZipFileTest, IndexedSizesRejectFailedLookupReadAndCanRetry) {
+  ZipBuilder builder;
+  for (int i = 0; i < 100; ++i) builder.addStored("chapter" + std::to_string(i), "x");
+  install(builder);
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  size_t size = 0;
+  ASSERT_TRUE(candidate.getInflatedFileSize("chapter99", &size));
+  HalFile::failReadCall = HalFile::readCalls + 1;
+  EXPECT_FALSE(candidate.getInflatedFileSize("chapter0", &size));
+  HalFile::failReadCall = 0;
+  EXPECT_TRUE(candidate.getInflatedFileSize("chapter0", &size));
+}
+
+TEST_F(ZipFileTest, IndexSpillsWhenMemoryIsConstrainedAndCleansUp) {
+  ZipBuilder builder;
+  for (int i = 0; i < 600; ++i) builder.addStored("chapter" + std::to_string(i), std::string(i % 17, 'x'));
+  builder.addStored("duplicate", "a")
+      .addStored("kfyxybxdzahk.xhtml", "one")
+      .addStored("duplicate", "longer")
+      .addStored("ziymgsxjxqli.xhtml", "12345")
+      .addStored("Texte/école-章.xhtml", "unicode");
+  install(builder);
+  ZipFile baseline(path), candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  ASSERT_TRUE(baseline.open());
+  zipTestHeapFree = 16 * 1024;
+  size_t size = 0;
+  const bool found = candidate.getInflatedFileSize("chapter599", &size);
+  zipTestHeapFree = 380 * 1024;
+  ASSERT_TRUE(found);
+  EXPECT_EQ(size, 599u % 17);
+  EXPECT_TRUE(candidate.getInflatedFileSize("chapter0", &size));
+  EXPECT_EQ(size, 0u);
+  for (const auto* name :
+       {"duplicate", "kfyxybxdzahk.xhtml", "duplicate", "ziymgsxjxqli.xhtml", "duplicate", "Texte/école-章.xhtml"}) {
+    size_t expected = 0;
+    ASSERT_TRUE(baseline.getInflatedFileSize(name, &expected));
+    ASSERT_TRUE(candidate.getInflatedFileSize(name, &size));
+    EXPECT_EQ(size, expected) << name;
+  }
+  EXPECT_TRUE(candidate.close());
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.a.tmp"));
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.b.tmp"));
+}
+
+TEST_F(ZipFileTest, OversizedDirectoryUsesBoundedSpillIndex) {
+  ZipBuilder builder;
+  for (int i = 0; i < 9800; ++i) builder.addStored("chapter" + std::to_string(i), std::string(i % 7, 'x'));
+  install(builder);
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  size_t size = 0;
+  ASSERT_TRUE(candidate.getInflatedFileSize("chapter9799", &size));
+  EXPECT_EQ(size, 9799u % 7);
+  ASSERT_TRUE(candidate.getInflatedFileSize("chapter100", &size));
+  EXPECT_EQ(size, 100u % 7);
+  EXPECT_TRUE(candidate.close());
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.a.tmp"));
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.b.tmp"));
+}
+
+TEST_F(ZipFileTest, SpillWriteFailureDoesNotDestroyExistingScratch) {
+  ZipBuilder builder;
+  for (int i = 0; i < 100; ++i) builder.addStored("chapter" + std::to_string(i), "x");
+  install(builder);
+  HalFile existing = Storage.open("/scratch/zip-index-0.a.tmp", O_RDWR | O_CREAT | O_EXCL);
+  ASSERT_TRUE(existing);
+  const uint8_t marker[] = {1, 2, 3};
+  ASSERT_EQ(existing.write(marker, sizeof(marker)), sizeof(marker));
+  ASSERT_TRUE(existing.close());
+  const uint8_t staleMarker[] = {'X', 'P', 'Z', 'I', 'D', 'X', 1, 0};
+  for (const char* name : {"/scratch/zip-index-1.a.tmp", "/scratch/zip-index-1.b.tmp"}) {
+    HalFile stale = Storage.open(name, O_RDWR | O_CREAT | O_EXCL);
+    ASSERT_TRUE(stale);
+    ASSERT_EQ(stale.write(staleMarker, sizeof(staleMarker)), sizeof(staleMarker));
+    ASSERT_TRUE(stale.close());
+  }
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  zipTestHeapFree = 16 * 1024;
+  HalFile::failNextWrite = true;
+  size_t size = 0;
+  const bool found = candidate.getInflatedFileSize("chapter99", &size);
+  zipTestHeapFree = 380 * 1024;
+  EXPECT_TRUE(found);
+  EXPECT_EQ(size, 1u);
+  EXPECT_TRUE(candidate.close());
+  EXPECT_TRUE(Storage.exists("/scratch/zip-index-0.a.tmp"));
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-1.a.tmp"));
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-1.b.tmp"));
+  HalFile check = Storage.open("/scratch/zip-index-0.a.tmp", O_RDONLY);
+  uint8_t actual[sizeof(marker)]{};
+  ASSERT_EQ(check.read(actual, sizeof(actual)), sizeof(actual));
+  EXPECT_EQ(memcmp(marker, actual, sizeof(marker)), 0);
+  EXPECT_TRUE(check.close());
+  EXPECT_TRUE(Storage.remove("/scratch/zip-index-0.a.tmp"));
+}
+
+TEST_F(ZipFileTest, IndexUnavailableStillAllowsCheckedSequentialLookup) {
+  ZipBuilder builder;
+  for (int i = 0; i < 100; ++i) builder.addStored("chapter" + std::to_string(i), "x");
+  install(builder);
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  zipTestHeapFree = 8 * 1024;
+  size_t size = 0;
+  const bool found = candidate.getInflatedFileSize("chapter99", &size);
+  zipTestHeapFree = 380 * 1024;
+  EXPECT_TRUE(found);
+  EXPECT_EQ(size, 1u);
+}
+
+TEST_F(ZipFileTest, FailedReadySpillReadFallsBackWithoutLosingCursor) {
+  ZipBuilder builder;
+  builder.addStored("duplicate", "first");
+  for (int i = 0; i < 600; ++i) builder.addStored("chapter" + std::to_string(i), "x");
+  builder.addStored("duplicate", "second");
+  install(builder);
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  zipTestHeapFree = 16 * 1024;
+  size_t size = 0;
+  const bool built = candidate.getInflatedFileSize("chapter599", &size);
+  zipTestHeapFree = 380 * 1024;
+  ASSERT_TRUE(built);
+  HalFile::failReadCall = HalFile::readCalls + 1;
+  ASSERT_TRUE(candidate.getInflatedFileSize("duplicate", &size));
+  HalFile::failReadCall = 0;
+  EXPECT_EQ(size, 6u);
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.a.tmp"));
+  EXPECT_FALSE(Storage.exists("/scratch/zip-index-0.b.tmp"));
+}
+
+TEST_F(ZipFileTest, SequentialReadFailureDoesNotWrapToWrongDuplicate) {
+  ZipBuilder builder;
+  builder.addStored("duplicate", "first").addStored("marker", "x").addStored("duplicate", "second");
+  install(builder);
+  ZipFile candidate(path);
+  ASSERT_TRUE(candidate.open());
+  size_t size = 0;
+  ASSERT_TRUE(candidate.getInflatedFileSize("marker", &size));
+  const size_t secondDuplicate = centralDirOffset + 46 + 9 + 46 + 6;
+  HalFile::failReadOffset = secondDuplicate;
+  EXPECT_FALSE(candidate.getInflatedFileSize("duplicate", &size));
+  HalFile::failReadOffset = SIZE_MAX;
+  ASSERT_TRUE(candidate.getInflatedFileSize("duplicate", &size));
+  EXPECT_EQ(size, 6u);
+}
+
+TEST_F(ZipFileTest, SignedCentralDirectoryWrapsWithoutMaskingReadErrors) {
+  for (const size_t signatureLength : {size_t{3}, size_t{80}}) {
+    ZipBuilder builder;
+    builder.addStored("first", "1").addStored("last", "22").withDigitalSignature(std::string(signatureLength, 's'));
     install(builder);
-    ZipFile zip(path);
-    ASSERT_TRUE(zip.open());
-    std::deque<ZipFile::SizeTarget> targets = {{ZipFile::fnvHash64("alpha", 5), 5, 0},
-                                               {ZipFile::fnvHash64("bravo", 5), 5, 1}};
-    std::sort(targets.begin(), targets.end(),
-              [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
-    std::deque<uint32_t> sizes(2, 0);
-    const size_t secondName = centralDirOffset + 46 + 5 + 46;
-    if (shortRead)
-      HalFile::shortReadOffset = secondName;
-    else
-      HalFile::failReadOffset = secondName;
-    EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), -1);
-    EXPECT_EQ(sizes[0], 5u);
-    EXPECT_EQ(sizes[1], 0u);
+    ZipFile candidate(path);
+    ASSERT_TRUE(candidate.open());
+    size_t size = 0;
+    ASSERT_TRUE(candidate.getInflatedFileSize("last", &size));
+    HalFile::failReadOffset = endOfDirectoryOffset - 6 - signatureLength;
+    EXPECT_FALSE(candidate.getInflatedFileSize("first", &size));
+    HalFile::failReadOffset = SIZE_MAX;
+    ASSERT_TRUE(candidate.getInflatedFileSize("first", &size));
+    EXPECT_EQ(size, 1u);
+    EXPECT_FALSE(candidate.getInflatedFileSize("missing", &size));
+  }
+}
+
+TEST_F(ZipFileTest, SourceSeekFailureWhileBuildingIndexDoesNotFallBack) {
+  ZipBuilder builder;
+  for (int i = 0; i < 100; ++i) builder.addStored("chapter" + std::to_string(i), "x");
+  install(builder);
+  ZipFile candidate(path);
+  ZipFile::SizeIndex index;
+  const std::string scratch = "/scratch";
+  candidate.enableSizeIndex(index, scratch);
+  ASSERT_TRUE(candidate.open());
+  size_t size = 0;
+  ASSERT_TRUE(candidate.getInflatedFileSize("chapter0", &size));
+  // Initial seek plus 32 skipped records precede the index's directory seek.
+  HalFile::failSeekCall = HalFile::seekCalls + 34;
+  EXPECT_FALSE(candidate.getInflatedFileSize("chapter99", &size));
+  HalFile::failSeekCall = 0;
+  EXPECT_TRUE(candidate.getInflatedFileSize("chapter99", &size));
+}
+
+TEST_F(ZipFileTest, SpillMergeFailuresRemoveOnlyOwnedFiles) {
+  const auto compare = [](void*, const SpillIndex::Record& a, const SpillIndex::Record& b, int& order) {
+    order = a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0);
+    return true;
+  };
+  for (int failure = 0; failure < 3; ++failure) {
+    {
+      SpillIndex index("/scratch/merge-a", "/scratch/merge-b", compare, nullptr);
+      for (uint32_t i = 0; i < 6200; ++i) ASSERT_TRUE(index.append({6200 - i, i}));
+      if (failure == 0) HalFile::failReadCall = HalFile::readCalls + 1;
+      if (failure == 1) HalFile::failSeekCall = HalFile::seekCalls + 1;
+      if (failure == 2) HalFile::failNextClose = true;
+      EXPECT_FALSE(index.finish());
+      HalFile::failReadCall = HalFile::failSeekCall = 0;
+    }
+    EXPECT_FALSE(Storage.exists("/scratch/merge-a"));
+    EXPECT_FALSE(Storage.exists("/scratch/merge-b"));
   }
 }
 
@@ -469,9 +719,9 @@ TEST_F(ZipFileTest, AlternatingLookupsWrapAroundTheDirectoryCursor) {
   EXPECT_EQ(sizeOf(zip, "four"), 4u);
   HalFile::readOffsets.clear();
   EXPECT_EQ(sizeOf(zip, "one"), 1u);
-  // The scan resumed after "four", hit the end record, and only then wrapped.
+  // The known directory boundary lets the scan wrap without reading the footer.
   ASSERT_FALSE(HalFile::readOffsets.empty());
-  EXPECT_EQ(HalFile::readOffsets.front(), endOfDirectoryOffset);
+  EXPECT_EQ(HalFile::readOffsets.front(), centralDirOffset);
   EXPECT_EQ(sizeOf(zip, "three"), 3u);
   EXPECT_EQ(sizeOf(zip, "two"), 2u);
   EXPECT_EQ(sizeOf(zip, "four"), 4u);
