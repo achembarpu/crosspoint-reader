@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -41,6 +42,37 @@ def cpu_busy(previous: dict, current: dict) -> list[float] | None:
             return None
         busy.append(round(100 * (1 - idle / elapsed), 2))
     return busy
+
+
+def analyze_trace(entries: list[dict]) -> dict:
+    samples = [entry for entry in entries if entry.get("kind") == "stats"]
+    turns = [entry for entry in entries if entry.get("kind") == "page_turn"]
+    if not samples and not turns:
+        raise ValueError("trace contains no stats or page turns")
+    report = {}
+    if samples:
+        report["samples"] = len(samples)
+        for name in ("ram_free", "ram_largest", "psram_free", "psram_largest", "cpu_mhz"):
+            values = [sample[name] for sample in samples]
+            report[name] = {"min": min(values), "max": max(values), "first": values[0], "last": values[-1]}
+        report["cpu_busy_percent"] = [value for a, b in zip(samples, samples[1:])
+                                      if (value := cpu_busy(a, b)) is not None]
+    if turns:
+        completed = [turn for turn in turns if turn["rendered"]]
+        gaps = [entry for entry in entries if entry.get("kind") == "trace_gap"]
+        summary = {"recorded": len(turns), "completed": len(completed), "not_completed": len(turns) - len(completed),
+                   "coalesced_inputs_at_least": sum(turn["replaced_inputs"] for turn in turns),
+                   "trace_records_lost_at_least": sum(gap.get("lost_at_least", 0) + ("lost_sequence" in gap)
+                                                      for gap in gaps),
+                   "sequence_resets": sum(entry.get("kind") == "trace_reset" for entry in entries)}
+        for name in ("total_us", "input_to_accept_us", "accept_to_render_us", "render_us", "read_us", "read_bytes",
+                     "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes", "display_us"):
+            if completed:
+                values = sorted(turn[name] for turn in completed)
+                summary[name] = {"min": values[0], "median": statistics.median(values),
+                                 "p95": values[math.ceil(len(values) * 0.95) - 1], "max": values[-1]}
+        report["page_turns"] = summary
+    return report
 
 
 class Device:
@@ -98,6 +130,30 @@ class Device:
         self.record("stats", **result)
         return result
 
+    def page_turn_trace(self, sequence: int = 0, record: bool = True):
+        values = self.request(f"D PERF GET {sequence}", "perf")
+        if values == ["none"]:
+            return None
+        names = ("sequence", "input_time_us", "forward", "rendered", "input_to_accept_us", "accept_to_render_us", "render_us",
+                 "read_us", "read_bytes", "reads", "seek_us", "seeks", "write_us", "write_bytes", "writes",
+                 "display_us", "display_calls", "replaced_inputs")
+        if len(values) != len(names):
+            raise RuntimeError("Malformed page-turn trace")
+        try:
+            result = dict(zip(names, (int(value) for value in values), strict=True))
+        except ValueError as exc:
+            raise RuntimeError("Malformed page-turn trace") from exc
+        if (result["sequence"] == 0 or result["forward"] not in (0, 1) or result["rendered"] not in (0, 1) or
+                any(value < 0 or value > (0xFFFFFFFFFFFFFFFF if name == "input_time_us" else 0xFFFFFFFF)
+                    for name, value in result.items())):
+            raise RuntimeError("Malformed page-turn trace")
+        result["total_us"] = result["input_to_accept_us"] + result["accept_to_render_us"] + result["render_us"]
+        result["forward"] = bool(result["forward"])
+        result["rendered"] = bool(result["rendered"])
+        if record:
+            self.record("page_turn", **result)
+        return result
+
     def state(self):
         fields = self.request("D STATE", "state")
         if len(fields) != 5:
@@ -114,10 +170,15 @@ class Device:
         return {"sequence": sequence, "ready": bool(ready), "render_stack_low_water_bytes": stack}
 
     def measure_input(self, command: str, expected: str, timeout: float = 30, interval: float = 0.1,
-                      until_activity: str | None = None):
+                      until_activity: str | None = None, page_trace: bool = False):
         """Measure sampled heap and utilization through the next completed render."""
         if not math.isfinite(timeout) or not math.isfinite(interval) or timeout <= 0 or interval < 0.05:
             raise ValueError("measurement requires a finite positive timeout and interval of at least 0.05s")
+        previous_trace = None
+        if page_trace:
+            if self.request("D PERF STATUS", "perf_status") != ["1"]:
+                raise RuntimeError("Enable page-turn tracing before measuring")
+            previous_trace = self.page_turn_trace(record=False)
         before = self.stats()
         initial_render = self.render_status()
         if not initial_render["ready"]:
@@ -161,6 +222,17 @@ class Device:
                     "samples": sample_count,
                     **{f"sampled_min_{name}": sampled_minima[name] for name in fields},
                 }
+                if page_trace:
+                    try:
+                        turn = self.page_turn_trace(record=False)
+                        if (turn and (not previous_trace or turn["sequence"] != previous_trace["sequence"]) and
+                                before["clock_us"] <= turn["input_time_us"] <= after["clock_us"]):
+                            self.record("page_turn", **turn)
+                            report["page_turn_trace"] = turn
+                        else:
+                            report["page_turn_trace"] = None
+                    except (OSError, ValueError, RuntimeError, TimeoutError, serial.SerialException) as exc:
+                        report["page_turn_trace_error"] = str(exc)
                 self.record("measurement", **report)
                 return report
             time.sleep(min(interval, max(0, deadline - time.monotonic())))
@@ -220,6 +292,11 @@ def main():
     for name in ("on", "off", "status", "stats", "state"):
         subs.add_parser(name)
     subs.add_parser("restart")
+    perf = subs.add_parser("perf", help="Control and read the page-turn trace")
+    perf.add_argument("operation", choices=("on", "off", "status", "clear", "get", "watch"))
+    perf.add_argument("--sequence", type=int, default=0, help="Trace sequence to read; zero is newest")
+    perf.add_argument("--seconds", type=float, default=30, help="Watch duration")
+    perf.add_argument("--interval", type=float, default=0.5, help="Watch polling interval")
     measure = subs.add_parser("measure", help="Measure an input through the next completed render")
     measure.add_argument("kind", choices=("key", "tap", "swipe"))
     measure.add_argument("values", nargs="+")
@@ -227,6 +304,7 @@ def main():
     measure.add_argument("--interval", type=float, default=0.1)
     measure.add_argument("--until-activity", help="Wait for this activity as well as a completed render")
     measure.add_argument("--repeat", type=int, default=1, help="Repeat the input up to 100 times on one connection")
+    measure.add_argument("--page-trace", action="store_true", help="Include a matching page-turn trace when available")
     key = subs.add_parser("key")
     key.add_argument("button", choices=("confirm", "back", "next", "previous"))
     tap = subs.add_parser("tap")
@@ -248,16 +326,8 @@ def main():
     if args.action == "analyze":
         try:
             with args.path.open(encoding="utf-8") as source:
-                samples = [entry for line in source if (entry := json.loads(line)).get("kind") == "stats"]
-            if not samples:
-                raise ValueError("trace contains no stats")
-            report = {"samples": len(samples)}
-            for name in ("ram_free", "ram_largest", "psram_free", "psram_largest", "cpu_mhz"):
-                values = [sample[name] for sample in samples]
-                report[name] = {"min": min(values), "max": max(values), "first": values[0], "last": values[-1]}
-            report["cpu_busy_percent"] = [value for a, b in zip(samples, samples[1:])
-                                          if (value := cpu_busy(a, b)) is not None]
-            print(json.dumps(report))
+                entries = [json.loads(line) for line in source]
+            print(json.dumps(analyze_trace(entries)))
             return 0
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
             print(f"Picco diagnostics: {exc}", file=sys.stderr)
@@ -272,6 +342,12 @@ def main():
                 raise ValueError("measurement needs finite positive timeout, interval >= 0.05s and repeat 1–100")
         except ValueError as exc:
             parser.error(str(exc))
+    if args.action == "perf":
+        if args.operation == "get" and not 0 <= args.sequence <= 0xFFFFFFFF:
+            parser.error("sequence must be between 0 and 4294967295")
+        if args.operation == "watch" and (not math.isfinite(args.seconds) or not math.isfinite(args.interval) or
+                                           args.seconds <= 0 or args.interval < 0.1):
+            parser.error("watch requires finite positive seconds and an interval of at least 0.1s")
     trace = args.trace.open("x", encoding="utf-8") if args.trace else None
     device = None
     try:
@@ -281,10 +357,50 @@ def main():
             if result not in (["0"], ["1"]):
                 raise RuntimeError("Malformed status response")
             print(json.dumps({"enabled": result == ["1"]}))
+        elif args.action == "perf":
+            if args.operation in ("on", "off", "status"):
+                result = device.request("D PERF " + args.operation.upper(), "perf_status")
+                if result not in (["0"], ["1"]):
+                    raise RuntimeError("Malformed page-turn tracing status")
+                print(json.dumps({"enabled": result == ["1"]}))
+            elif args.operation == "clear":
+                if device.request("D PERF CLEAR", "perf_cleared"):
+                    raise RuntimeError("Malformed trace-clear response")
+                print(json.dumps({"cleared": True}))
+            elif args.operation == "get":
+                print(json.dumps(device.page_turn_trace(args.sequence)))
+            else:
+                deadline = time.monotonic() + args.seconds
+                previous = None
+                while time.monotonic() < deadline:
+                    newest = device.page_turn_trace(record=False)
+                    if newest and newest["sequence"] != previous:
+                        if previous is not None:
+                            distance = (newest["sequence"] - previous) & 0xFFFFFFFF
+                            if distance >= 0x80000000:
+                                device.record("trace_reset")
+                                print(json.dumps({"sequence_reset": True}), flush=True)
+                            if 1 < distance < 0x80000000:
+                                if distance > 16:
+                                    device.record("trace_gap", lost_at_least=distance - 16)
+                                    print(json.dumps({"lost_at_least": distance - 16}), flush=True)
+                                for offset in range(min(distance - 1, 15), 0, -1):
+                                    sequence = (newest["sequence"] - offset) & 0xFFFFFFFF
+                                    if sequence:
+                                        sample = device.page_turn_trace(sequence)
+                                        if sample:
+                                            print(json.dumps(sample), flush=True)
+                                        else:
+                                            device.record("trace_gap", lost_sequence=sequence)
+                                            print(json.dumps({"lost_sequence": sequence}), flush=True)
+                        device.record("page_turn", **newest)
+                        print(json.dumps(newest), flush=True)
+                        previous = newest["sequence"]
+                    time.sleep(max(0, min(args.interval, deadline - time.monotonic())))
         elif args.action == "measure":
             for _ in range(args.repeat):
                 print(json.dumps(device.measure_input(command, expected, args.timeout, args.interval,
-                                                      args.until_activity)), flush=True)
+                                                      args.until_activity, args.page_trace)), flush=True)
         elif args.action == "key":
             device.request("D KEY " + args.button, "key")
             print(json.dumps({"accepted": True}))

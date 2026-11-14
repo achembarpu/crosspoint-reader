@@ -337,7 +337,9 @@ void SettingsActivity::toggleSelectedSetting() {
   const bool quickResumeTimeoutChanged = setting.valuePtr == &CrossPointSettings::quickResumeSleepScreen;
 #if FREEINK_DEVICE_PICCO
   const bool diagnosticSetting = setting.valuePtr == &CrossPointSettings::diagnosticsEnabled;
+  const bool traceSetting = setting.valuePtr == &CrossPointSettings::performanceTraceEnabled;
   const uint8_t previousDiagnostics = SETTINGS.diagnosticsEnabled;
+  const uint8_t previousTrace = SETTINGS.performanceTraceEnabled;
 #endif
 
   if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
@@ -692,11 +694,12 @@ void SettingsActivity::toggleSelectedSetting() {
   syncQuickResumeTimeoutForSleepScreen(sleepScreenChanged, quickResumeTimeoutChanged);
 #if FREEINK_DEVICE_PICCO
   const bool saved = SETTINGS.saveToFile();
-  if (diagnosticSetting && !saved) {
+  if ((diagnosticSetting || traceSetting) && !saved) {
     SETTINGS.diagnosticsEnabled = previousDiagnostics;
+    SETTINGS.performanceTraceEnabled = previousTrace;
     static constexpr StrId OPTIONS[] = {StrId::STR_CONFIRM};
     optionPopup.show(StrId::STR_SETTINGS_SAVE_FAILED, OPTIONS, 1, 0, [](int) {});
-    LOG_ERR("SETTINGS", "Failed to save USB diagnostics setting");
+    LOG_ERR("SETTINGS", "Failed to save developer setting");
   }
 #else
   SETTINGS.saveToFile();

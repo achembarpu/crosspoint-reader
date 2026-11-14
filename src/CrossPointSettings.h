@@ -401,6 +401,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t showFileExtensions = 1;
 #if FREEINK_DEVICE_PICCO
   uint8_t diagnosticsEnabled = 0;
+  uint8_t performanceTraceEnabled = 0;
 #endif
   // Show the title and author read from inside each book rather than its
   // filename. Users can disable this to make index rebuilds skip EPUB parsing.

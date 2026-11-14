@@ -81,7 +81,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
         "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,385",
-        "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart",
+        "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Page-turn tracing.*Restart",
     ]
     run_scenario(root, "developer", developer_steps + [
         "300:SHOT:{output}/developer.bmp", "500:QUIT",
@@ -96,6 +96,12 @@ def main() -> None:
         if settings.get("diagnosticsEnabled") != expected:
             raise RuntimeError(f"diagnostics setting was not saved as {expected}")
 
+    for expected in (1, 0):
+        run_scenario(root, "trace-setting", developer_steps + ["200:TAP:180,200", "1000:QUIT"], [], [])
+        settings = json.loads((root / "trace-setting/sd/.crosspoint/settings.json").read_text())
+        if settings.get("performanceTraceEnabled") != expected:
+            raise RuntimeError(f"page-turn tracing was not saved as {expected}")
+
     # A file in place of the settings directory forces the save to fail.
     failure_sd = root / "diagnostics-save-failure/sd"
     failure_sd.mkdir(parents=True)
@@ -103,30 +109,42 @@ def main() -> None:
     run_scenario(root, "diagnostics-save-failure", developer_steps + [
         "200:TAP:180,140", "0:WAIT:SCREEN:.*Could not save settings",
         "300:SHOT:{output}/error.bmp", "500:QUIT",
-    ], [r"Failed to save USB diagnostics setting"], ["error.bmp"])
+    ], [r"Failed to save developer setting"], ["error.bmp"])
     original = Image.open(root / "developer/developer.png").convert("1").crop((415, 125, 440, 151))
     failed = Image.open(root / "diagnostics-save-failure/error.png").convert("1").crop((415, 125, 440, 151))
     if ImageChops.difference(original, failed).getbbox() is not None:
         raise RuntimeError("diagnostics checkbox changed after its save failed")
 
+    trace_failure_sd = root / "trace-save-failure/sd"
+    trace_failure_sd.mkdir(parents=True)
+    (trace_failure_sd / ".crosspoint").write_text("block settings directory")
+    run_scenario(root, "trace-save-failure", developer_steps + [
+        "200:TAP:180,200", "0:WAIT:SCREEN:.*Could not save settings",
+        "300:SHOT:{output}/error.bmp", "500:QUIT",
+    ], [r"Failed to save developer setting"], ["error.bmp"])
+    original_trace = Image.open(root / "developer/developer.png").convert("1").crop((415, 185, 440, 211))
+    failed_trace = Image.open(root / "trace-save-failure/error.png").convert("1").crop((415, 185, 440, 211))
+    if ImageChops.difference(original_trace, failed_trace).getbbox() is not None:
+        raise RuntimeError("page-turn tracing checkbox changed after its save failed")
+
     run_scenario(root, "restart-cancel", developer_steps + [
-        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:180,260", "0:WAIT:SCREEN:.*Restart device.*Cancel",
         "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*USB diagnostics.*Restart", "500:QUIT",
     ], [], [])
     if "Silent restart (target=home)" in (root / "restart-cancel/simulator.log").read_text():
         raise RuntimeError("canceling restart unexpectedly requested a reboot")
     run_scenario(root, "restart-confirm", developer_steps + [
-        "200:TAP:180,200", "0:WAIT:SCREEN:.*Restart device.*Cancel",
+        "200:TAP:180,260", "0:WAIT:SCREEN:.*Restart device.*Cancel",
         "200:TAP:200,465", r"0:WAIT:Silent restart \(target=home\)", "500:QUIT",
     ], [r"Silent restart \(target=home\)"], [])
     run_scenario(root, "recovery-cancel", developer_steps + [
-        "200:TAP:180,260", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
+        "200:TAP:180,320", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
         "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*BOOX Recovery", "500:QUIT",
     ], [], [])
     if "Simulated BOOX Recovery request" in (root / "recovery-cancel/simulator.log").read_text():
         raise RuntimeError("canceling recovery unexpectedly selected the recovery partition")
     run_scenario(root, "recovery-confirm", developer_steps + [
-        "200:TAP:180,260", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
+        "200:TAP:180,320", "0:WAIT:SCREEN:.*Open BOOX Recovery.*Cancel",
         "200:TAP:200,465", "0:WAIT:Simulated BOOX Recovery request",
         "0:WAIT:SCREEN:.*BOOX Recovery is not.*available", "500:QUIT",
     ], [r"Simulated BOOX Recovery request", r"SCREEN:.*BOOX Recovery is not.*available"], [])
@@ -134,13 +152,13 @@ def main() -> None:
             r"^\[SIM\] SCREEN: (.*)$", (root / "recovery-confirm/simulator.log").read_text(), re.MULTILINE)[-1]:
         raise RuntimeError("the confirmation popup remained visible beneath the error")
     run_scenario(root, "usb-cancel", developer_steps + [
-        "200:TAP:180,320", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
+        "200:TAP:180,380", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
         "200:TAP:200,405", "500:WAIT:SCREEN:.*Developer.*USB download mode", "500:QUIT",
     ], [], [])
     if "Simulated USB download request" in (root / "usb-cancel/simulator.log").read_text():
         raise RuntimeError("canceling USB download unexpectedly requested a reset")
     run_scenario(root, "usb-confirm", developer_steps + [
-        "200:TAP:180,320", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
+        "200:TAP:180,380", "0:WAIT:SCREEN:.*Restart into USB.*download mode.*Cancel",
         "200:TAP:200,465", "0:WAIT:Simulated USB download request",
         "0:WAIT:SCREEN:.*Could not enter USB.*download", "300:SHOT:{output}/usb-error.bmp", "500:QUIT",
     ], [r"Simulated USB download request", r"SCREEN:.*Could not enter USB.*download"], ["usb-error.bmp"])

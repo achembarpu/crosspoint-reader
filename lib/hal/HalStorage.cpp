@@ -17,6 +17,19 @@
 #include <cassert>
 #include <new>
 
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+#include "HalPerformanceTrace.h"
+#define HAL_FILE_MEASURED_CALL(kind, method, ...)                                                \
+  const auto traceStart = HalPerformanceTrace::ioStart();                                        \
+  HalStorage::StorageLock lock;                                                                  \
+  assert(impl != nullptr);                                                                       \
+  const auto result = impl->file.method(__VA_ARGS__);                                            \
+  if (traceStart) HalPerformanceTrace::ioEnd(HalPerformanceTrace::Io::kind, traceStart, result); \
+  return result;
+#else
+#define HAL_FILE_MEASURED_CALL(kind, method, ...) HAL_FILE_WRAPPED_CALL(method, __VA_ARGS__)
+#endif
+
 #define SDCard SDCardManager::getInstance()
 
 namespace {
@@ -330,18 +343,30 @@ uint32_t HalFile::modificationTime() {
   if (!impl || !impl->file.getModifyDateTime(&date, &time) || date == 0) return 0;
   return (static_cast<uint32_t>(date) << 16) | time;
 }
-bool HalFile::seek(size_t pos) { HAL_FILE_WRAPPED_CALL(seekSet, pos); }
-bool HalFile::seek64(uint64_t pos) { HAL_FILE_WRAPPED_CALL(seekSet, pos); }
-bool HalFile::seekCur(int64_t offset) { HAL_FILE_WRAPPED_CALL(seekCur, offset); }
-bool HalFile::seekSet(size_t offset) { HAL_FILE_WRAPPED_CALL(seekSet, offset); }
+bool HalFile::seek(size_t pos) { HAL_FILE_MEASURED_CALL(Seek, seekSet, pos); }
+bool HalFile::seek64(uint64_t pos) { HAL_FILE_MEASURED_CALL(Seek, seekSet, pos); }
+bool HalFile::seekCur(int64_t offset) { HAL_FILE_MEASURED_CALL(Seek, seekCur, offset); }
+bool HalFile::seekSet(size_t offset) { HAL_FILE_MEASURED_CALL(Seek, seekSet, offset); }
 bool HalFile::truncate(const uint64_t length) { HAL_FILE_WRAPPED_CALL(truncate, length); }
 int HalFile::available() const { HAL_FILE_WRAPPED_CALL(available, ); }
 size_t HalFile::position() const { HAL_FILE_WRAPPED_CALL(position, ); }
-int HalFile::read(void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(read, buf, count); }
-int HalFile::read() { HAL_FILE_WRAPPED_CALL(read, ); }
-size_t HalFile::write(const uint8_t* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
-size_t HalFile::write(const void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
-size_t HalFile::write(uint8_t b) { HAL_FILE_WRAPPED_CALL(write, b); }
+int HalFile::read(void* buf, size_t count) { HAL_FILE_MEASURED_CALL(Read, read, buf, count); }
+int HalFile::read() {
+#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
+  const auto traceStart = HalPerformanceTrace::ioStart();
+  HalStorage::StorageLock lock;
+  assert(impl != nullptr);
+  const int result = impl->file.read();
+  if (traceStart) HalPerformanceTrace::ioEnd(HalPerformanceTrace::Io::Read, traceStart, result < 0 ? 0 : 1);
+  return result;
+#else
+  HAL_FILE_WRAPPED_CALL(read, );
+#endif
+}
+size_t HalFile::write(const uint8_t* buf, size_t count) { HAL_FILE_MEASURED_CALL(Write, write, buf, count); }
+size_t HalFile::write(const void* buf, size_t count) { HAL_FILE_MEASURED_CALL(Write, write, buf, count); }
+size_t HalFile::write(uint8_t b) { HAL_FILE_MEASURED_CALL(Write, write, b); }
+bool HalFile::rename(const char* newPath) { HAL_FILE_WRAPPED_CALL(rename, newPath); }
 bool HalFile::isDirectory() const { HAL_FILE_FORWARD_CALL(isDirectory, ); }  // already thread-safe, no need to wrap
 void HalFile::rewindDirectory() { HAL_FILE_WRAPPED_CALL(rewindDirectory, ); }
 bool HalFile::close() { HAL_FILE_WRAPPED_CALL(close, ); }
