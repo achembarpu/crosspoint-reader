@@ -83,6 +83,10 @@ class HalStorage {
   bool visitDirectoryChecked(const char* path, DirectoryVisitor visitor, void* context);
   // Caller must exclude concurrent mutations until the destination is created.
   bool isPathDefinitelyAbsent(const std::string& path);
+  // Checked C-string form; paths over 768 bytes are treated as unavailable.
+  bool isPathDefinitelyAbsentChecked(const char* path);
+  // Check two same-directory paths in one scan; the second must not be an 8.3 name.
+  bool arePathsDefinitelyAbsentChecked(const char* first, const char* second);
   bool hasExactPathSpelling(const std::string& path, bool leafMayBeMissing);
   // Compare complete UTF-8 paths with the pinned FAT uppercase table.
   // Returns false when either name is invalid or cannot be compared.

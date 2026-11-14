@@ -107,6 +107,12 @@ will also rebuild this CSS cache when downgraded.
 
 ## `section.bin`
 
+A rebuild writes `sections/<spine>.bin.part`. During replacement, the previous
+section may temporarily remain as `sections/<spine>.bin.bak`. If replacement is
+interrupted and the section is missing and a backup exists, the reader restores it. If it
+cannot safely distinguish recovery files, it leaves them in place and stops the
+rebuild. The book and reading progress are stored separately.
+
 ### Version 76
 
 Version 76 rebuilds sections after the change to full justification and balanced

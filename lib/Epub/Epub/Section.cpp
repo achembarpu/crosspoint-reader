@@ -9,10 +9,12 @@
 #include <Serialization.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "Epub/css/CssParser.h"
 #include "Page.h"
 #include "SectionPath.h"
+#include "SectionReplacement.h"
 #include "SectionTableWriter.h"
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
@@ -104,6 +106,78 @@ constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Derived so the pairing can't be forgotten: 0xFE for v28, 0xFD for v29, ...
 constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xFE - (SECTION_FILE_VERSION - 28);
 constexpr uint32_t HEADER_SIZE = sectionCache::HEADER_SIZE;
+
+std::unique_ptr<char[]> makeSectionBackupPath(const std::string& path) {
+  if (path.size() > 764 || path.find('\0') != std::string::npos) {
+    LOG_ERR("SCT", "Invalid section recovery path");
+    return nullptr;
+  }
+  auto result = makeUniqueNoThrow<char[]>(path.size() + 5);
+  if (!result) {
+    LOG_ERR("SCT", "OOM: section recovery path (%u bytes)", static_cast<unsigned>(path.size() + 5));
+    return nullptr;
+  }
+  memcpy(result.get(), path.data(), path.size());
+  memcpy(result.get() + path.size(), ".bak", 5);
+  return result;
+}
+
+struct SectionReplacementStorage {
+  bool removalFailed = false;
+  bool exists(const char* path) { return Storage.exists(path); }
+  bool definitelyAbsent(const char* path) {
+    const size_t length = strnlen(path, 769);
+    if (length < 2 || length > 768) return false;
+    auto current = makeUniqueNoThrow<char[]>(length + 1);
+    if (!current) {
+      LOG_ERR("SCT", "OOM: section path check (%u bytes)", static_cast<unsigned>(length + 1));
+      return false;
+    }
+    memcpy(current.get(), path, length + 1);
+    while (true) {
+#if defined(SIMULATOR)
+      if (Storage.isPathDefinitelyAbsent(std::string(current.get()))) return true;
+#else
+      if (Storage.isPathDefinitelyAbsentChecked(current.get())) return true;
+#endif
+      char* slash = strrchr(current.get(), '/');
+      if (!slash || slash == current.get()) return false;
+      *slash = '\0';
+    }
+  }
+  bool definitelyAbsentBoth(const char* first, const char* second) {
+#if defined(SIMULATOR)
+    return definitelyAbsent(first) && definitelyAbsent(second);
+#else
+    return Storage.arePathsDefinitelyAbsentChecked(first, second);
+#endif
+  }
+  bool rename(const char* from, const char* to) {
+    // SdFat creates the destination with O_EXCL. The simulator uses POSIX
+    // rename, so check its destination under the same storage lock.
+#if defined(SIMULATOR)
+    HalStorage::ExclusiveStorage lock;
+    if (!definitelyAbsent(to)) return false;
+#endif
+    return Storage.rename(from, to);
+  }
+  bool remove(const char* path) {
+    if (Storage.remove(path)) return true;
+    LOG_ERR("SCT", "Failed to remove section recovery file");
+    removalFailed = true;
+    return false;
+  }
+  sectionCache::FileRelation relation(const char* first, const char* second) {
+    HalFile file;
+    if (!Storage.openFileForRead("SCT", first, file)) return sectionCache::FileRelation::SameOrUnknown;
+    const uint32_t clusterA = file.firstCluster();
+    if (!file.close() || clusterA == 0 || !Storage.openFileForRead("SCT", second, file))
+      return sectionCache::FileRelation::SameOrUnknown;
+    const uint32_t clusterB = file.firstCluster();
+    if (!file.close() || clusterB == 0 || clusterA == clusterB) return sectionCache::FileRelation::SameOrUnknown;
+    return sectionCache::FileRelation::Different;
+  }
+};
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -144,10 +218,10 @@ uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
   return position;
 }
 
-void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
+bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
   if (!file) {
     LOG_DBG("SCT", "File not open for writing header");
-    return;
+    return false;
   }
   static_assert(HEADER_SIZE == sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
                                    sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
@@ -160,33 +234,40 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
                 "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
-  serialization::writePod(file, SECTION_FILE_INCOMPLETE_VERSION);
-  serialization::writePod(file, spec.fontId);
-  serialization::writePod(file, spec.lineCompression);
-  serialization::writePod(file, spec.extraParagraphSpacing);
-  serialization::writePod(file, spec.paragraphIndentSpaces);
-  serialization::writePod(file, spec.paragraphAlignment);
-  serialization::writePod(file, spec.viewportWidth);
-  serialization::writePod(file, spec.viewportHeight);
-  serialization::writePod(file, spec.hyphenationEnabled);
-  serialization::writePod(file, spec.embeddedStyle);
-  serialization::writePod(file, spec.imageRendering);
-  serialization::writePod(file, spec.focusReadingEnabled);
-  serialization::writePod(file, spec.characterSpacing);
-  serialization::writePod(file, spec.wordSpacingPercent);
-  serialization::writePod(file, pageCount);  // Placeholder for page count (will be initially 0, patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for anchor map offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for paragraph LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for li LUT offset (patched later)
-  serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for visible-offset LUT (patched later)
+  return serialization::tryWritePod(file, SECTION_FILE_INCOMPLETE_VERSION) &&
+         serialization::tryWritePod(file, spec.fontId) && serialization::tryWritePod(file, spec.lineCompression) &&
+         serialization::tryWritePod(file, spec.extraParagraphSpacing) &&
+         serialization::tryWritePod(file, spec.paragraphIndentSpaces) &&
+         serialization::tryWritePod(file, spec.paragraphAlignment) &&
+         serialization::tryWritePod(file, spec.viewportWidth) &&
+         serialization::tryWritePod(file, spec.viewportHeight) &&
+         serialization::tryWritePod(file, spec.hyphenationEnabled) &&
+         serialization::tryWritePod(file, spec.embeddedStyle) &&
+         serialization::tryWritePod(file, spec.imageRendering) &&
+         serialization::tryWritePod(file, spec.focusReadingEnabled) &&
+         serialization::tryWritePod(file, spec.characterSpacing) &&
+         serialization::tryWritePod(file, spec.wordSpacingPercent) && serialization::tryWritePod(file, pageCount) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0));
 }
 
 sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
   using sectionCache::LoadResult;
+  backupDiscardable_ = false;
   if (!Storage.openFileForRead("SCT", filePath, file)) {
-    if (isSectionDefinitelyAbsent()) return LoadResult::Rebuild;
-    return LoadResult::Unavailable;
+    HalStorage::ExclusiveStorage lock;
+    SectionReplacementStorage storage;
+    const auto backup = makeSectionBackupPath(filePath);
+    if (!backup) return LoadResult::Unavailable;
+    const auto recovery = sectionCache::recoverBackup(storage, filePath.c_str(), backup.get());
+    if (recovery == sectionCache::RecoveryResult::Absent) return LoadResult::Rebuild;
+    if (recovery != sectionCache::RecoveryResult::Restored || !Storage.openFileForRead("SCT", filePath, file)) {
+      LOG_ERR("SCT", "Section cache recovery unavailable");
+      return LoadResult::Unavailable;
+    }
   }
   sectionCache::Header header;
   const auto result = sectionCache::readHeader(file, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header);
@@ -201,11 +282,14 @@ sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) 
   return LoadResult::Loaded;
 }
 
-// Your updated class method (assuming you are using the 'SD' object, which is a wrapper for a specific filesystem)
 bool Section::clearCache() const {
+  HalStorage::ExclusiveStorage lock;
+  SectionReplacementStorage storage;
   const std::string tmpBin = binTmpPath();
-  if (Storage.exists(tmpBin.c_str())) {
-    Storage.remove(tmpBin.c_str());
+  const auto backup = makeSectionBackupPath(filePath);
+  if (!backup || !sectionCache::prepareReplacement(storage, filePath.c_str(), backup.get(), tmpBin.c_str(), false)) {
+    LOG_ERR("SCT", "Cannot safely clear section recovery files");
+    return false;
   }
   if (!Storage.exists(filePath.c_str())) {
     LOG_DBG("SCT", "Cache does not exist, no action needed");
@@ -246,14 +330,6 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   // Pages from a loaded partial stay readable (from filePath) while this build writes
   // to the tmp .bin, so availability never drops below the partial's watermark.
   pageCount = partial_ ? partialPageCount_ : 0;
-
-  // Remove a stale tmp .bin from a crash-interrupted build; this build recreates it.
-  {
-    const std::string staleTmp = binTmpPath();
-    if (Storage.exists(staleTmp.c_str())) {
-      Storage.remove(staleTmp.c_str());
-    }
-  }
 
   const auto localPath = epub->getSpineItem(spineIndex).href;
   const auto htmlDir = epub->getCachePath() + "/html";
@@ -329,12 +405,49 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
     }
   }
 
-  if (!Storage.openFileForWrite("SCT", binTmpPath(), file)) {
-    if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
+  {
+    SectionReplacementStorage storage;
+    const auto backup = makeSectionBackupPath(filePath);
+    if (!backup) {
+      if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
+      return false;
+    }
+    const std::string temp = binTmpPath();
+    const auto prepare = [&]() {
+      HalStorage::ExclusiveStorage lock;
+      if (sectionCache::prepareReplacement(storage, filePath.c_str(), backup.get(), temp.c_str(), backupDiscardable_))
+        return true;
+      LOG_ERR("SCT", "Cannot safely prepare section replacement");
+      return false;
+    };
+    if (storage.exists(backup.get()) && !prepare()) {
+      if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
+      return false;
+    }
+    // Exclusive creation cannot truncate a stale temp that aliases the live file.
+    file = Storage.open(temp.c_str(), O_RDWR | O_CREAT | O_EXCL);
+    if (!file) {
+      if (!prepare()) {
+        if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
+        return false;
+      }
+      file = Storage.open(temp.c_str(), O_RDWR | O_CREAT | O_EXCL);
+      if (!file) {
+        LOG_ERR("SCT", "Failed to create section build file");
+        if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
+        return false;
+      }
+    }
+  }
+  backupDiscardable_ = false;
+  // Header is written with the incomplete-version sentinel; finalizeBuild() commits it.
+  if (!writeSectionFileHeader(spec)) {
+    LOG_ERR("SCT", "Failed to write section header");
+    file.close();
+    Storage.remove(binTmpPath().c_str());
+    if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
     return false;
   }
-  // Header is written with the incomplete-version sentinel; finalizeBuild() commits it.
-  writeSectionFileHeader(spec);
 
   auto ctx = makeUniqueNoThrow<BuildContext>();
   if (!ctx) {
@@ -625,11 +738,16 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   for (const auto& [anchor, page] : anchors) {
     if (!asPartial || page < builtPageCount_) anchorCount++;
   }
-  serialization::writePod(file, anchorCount);
+  if (!serialization::tryWritePod(file, anchorCount)) {
+    LOG_ERR("SCT", "Failed to write anchor count");
+    return failCommit();
+  }
   for (const auto& [anchor, page] : anchors) {
     if (asPartial && page >= builtPageCount_) continue;
-    serialization::writeString(file, anchor);
-    serialization::writePod(file, page);
+    if (!serialization::tryWriteString(file, anchor) || !serialization::tryWritePod(file, page)) {
+      LOG_ERR("SCT", "Failed to write anchor map");
+      return failCommit();
+    }
   }
 
   const uint32_t paragraphLutOffset = file.position();
@@ -652,37 +770,39 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     return failCommit();
   }
 
-  if (asPartial) {
-    // Watermark trailer, located on load immediately after the visible-offset LUT.
-    serialization::writePod(file, bytesConsumed);
-    serialization::writePod(file, totalBytes);
+  // Partial caches store the parse watermark after the visible-offset table.
+  if (asPartial &&
+      (!serialization::tryWritePod(file, bytesConsumed) || !serialization::tryWritePod(file, totalBytes))) {
+    LOG_ERR("SCT", "Failed to write section watermark");
+    return failCommit();
   }
 
-  // Patch header with the built page count and section offsets...
-  file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_));
-  serialization::writePod(file, builtPageCount_);
-  serialization::writePod(file, lutOffset);
-  serialization::writePod(file, anchorMapOffset);
-  serialization::writePod(file, paragraphLutOffset);
-  serialization::writePod(file, liLutFileOffset);
-  serialization::writePod(file, visibleLutFileOffset);
-  // ...then commit by overwriting the sentinel version with the real one. Writing the
-  // version last makes it the commit point: a crash before here leaves version 0.
-  file.seek(0);
-  serialization::writePod(file, version);
-  // Explicit close() required: member variable persists beyond function scope
-  file.close();
-
-  // Swap into place. A crash between remove and rename loses the old file but keeps a
-  // fully-committed tmp; the next build just removes it and rebuilds.
-  if (Storage.exists(filePath.c_str())) {
-    Storage.remove(filePath.c_str());
+  // Write the version last so an interrupted header patch remains incomplete.
+  if (!file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_)) ||
+      !serialization::tryWritePod(file, builtPageCount_) || !serialization::tryWritePod(file, lutOffset) ||
+      !serialization::tryWritePod(file, anchorMapOffset) || !serialization::tryWritePod(file, paragraphLutOffset) ||
+      !serialization::tryWritePod(file, liLutFileOffset) || !serialization::tryWritePod(file, visibleLutFileOffset) ||
+      !file.seek(0) || !serialization::tryWritePod(file, version)) {
+    LOG_ERR("SCT", "Failed to commit section header");
+    return failCommit();
   }
-  if (!Storage.rename(binTmpPath().c_str(), filePath.c_str())) {
-    LOG_ERR("SCT", "Failed to move built section into place");
+  if (!file.close()) {
+    LOG_ERR("SCT", "Failed to close built section");
     Storage.remove(binTmpPath().c_str());
     return false;
   }
+
+  SectionReplacementStorage storage;
+  const auto backup = makeSectionBackupPath(filePath);
+  const std::string temp = binTmpPath();
+  {
+    HalStorage::ExclusiveStorage lock;
+    if (!backup || !sectionCache::publishReplacement(storage, filePath.c_str(), backup.get(), temp.c_str())) {
+      LOG_ERR("SCT", "Failed to publish built section; recovery files retained");
+      return false;
+    }
+  }
+  backupDiscardable_ = storage.removalFailed;
   return true;
 }
 
@@ -709,7 +829,7 @@ bool Section::finalizeBuild() {
   if (build_->cssParser) build_->cssParser->clear();
   build_.reset();
   if (!committed) {
-    // commitBuildFile removed filePath before the failed swap, so nothing valid remains.
+    // A failed publication may leave recovery files for the next open.
     partial_ = false;
     partialPageCount_ = 0;
     pageCount = 0;
@@ -871,8 +991,13 @@ std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, i
 }
 
 bool Section::hasUnresolvedBuildFile() const {
-  return !section_path::definitelyAbsent(binTmpPath(),
-                                         [](const std::string& path) { return Storage.isPathDefinitelyAbsent(path); });
+  const auto absent = [](const std::string& path) {
+    return section_path::definitelyAbsent(path, [](const std::string& p) { return Storage.isPathDefinitelyAbsent(p); });
+  };
+  if (!absent(binTmpPath())) return true;
+  const auto backup = makeSectionBackupPath(filePath);
+  SectionReplacementStorage storage;
+  return !backup || !storage.definitelyAbsent(backup.get());
 }
 
 bool Section::isSectionDefinitelyAbsent() const {
