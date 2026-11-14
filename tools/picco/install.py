@@ -58,7 +58,11 @@ def run_esptool(*arguments: str) -> str:
     )
     if result.returncode:
         output = re.sub(r"(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", "<device address>", result.stdout)
-        raise RuntimeError(f"esptool failed:\n{output[-2000:]}")
+        # Progress updates can otherwise push the original exception out of
+        # the retained output when esptool also fails during cleanup.
+        lines = output.replace("\r", "\n").splitlines()
+        output = "\n".join(line for line in lines if not line.lstrip().startswith(("Writing at ", "Reading at ")))
+        raise RuntimeError(f"esptool failed:\n{output[-12000:]}")
     return result.stdout
 
 
@@ -157,14 +161,21 @@ def flash_verified_image(port: str, image: Path, workdir: Path) -> None:
         raise ValueError("The connected device changed during preflight")
     check_partition_table(table.read_bytes())
 
-    print("Writing the app partition and rebooting via the watchdog...", flush=True)
+    print("Writing and verifying the app partition through the ROM bootloader...", flush=True)
     output = run_esptool(
-        "--port", port, "--before", "no-reset", "--after", "watchdog-reset", "--connect-attempts", "1",
-        "write-flash", "--compress", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
+        *connection, "--before", "no-reset", "--after", "no-reset",
+        "write-flash", "--no-compress", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
         hex(APP_OFFSET), str(image),
     )
-    if "Hash of data verified" not in output or "Hard resetting with a watchdog" not in output:
-        raise RuntimeError("The write did not report both hash verification and a watchdog reboot")
+    if "Hash of data verified" not in output:
+        raise RuntimeError("The app write did not report a verified hash; a watchdog reboot was not requested")
+    if identity.group(1).lower() not in output.lower():
+        raise RuntimeError("The connected device changed during the app write; a watchdog reboot was not requested")
+
+    print("App image verified; requesting a watchdog reboot...", flush=True)
+    reboot = run_esptool(*connection, "--before", "no-reset", "--after", "watchdog-reset", "get-security-info")
+    if identity.group(1).lower() not in reboot.lower() or "Hard resetting with a watchdog" not in reboot:
+        raise RuntimeError("The watchdog reboot could not be confirmed for the expected device")
     print("App image verified; watchdog reboot requested.")
 
 

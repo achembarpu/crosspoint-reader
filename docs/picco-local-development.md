@@ -92,11 +92,14 @@ capacity, and stock partition table. Picco builds verify the prebuilt USB and
 PSRAM settings, the pinned framework configuration fingerprint, and that the
 framework remains unchanged during the build. A framework upgrade must update
 the verified fingerprint in the build check and installer together. The
-installer writes only the app partition, verifies the write, and requests a
-watchdog reboot. Save reading progress first; these
-checks do not measure battery charge or prove runtime behavior. A failure can
-leave the device in download mode or with an incomplete app; preserve the
-recovery and backup data and inspect the error before trying again.
+installer writes only the app partition through the ROM bootloader without
+compression or the RAM helper. It requires esptool's full-image hash
+verification before requesting a separate watchdog reboot. The ROM transfer is
+slower; on this Picco one 5.6 MB image took about a minute. Save reading
+progress first; these checks do not measure battery charge or prove runtime
+behavior. A failure can leave the device in download mode or with an incomplete
+app; preserve the recovery and backup data and inspect the error before trying
+again.
 
 `test-sim` uses a fresh simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
 that reject unmatched requests, log-synchronized input and a bounded timeout. It

@@ -22,7 +22,26 @@ def partition_table() -> bytes:
 
 
 class InstallTest(unittest.TestCase):
-    def run_install(self, table: bytes, *, error: str = "", revision: str = "0.2", environment: str = "picco") -> list[tuple[str, ...]]:
+    def test_error_keeps_original_failure_and_redacts_device_address(self):
+        output = ("MAC: aa:bb:cc:dd:ee:ff\n" + "Writing at 0x1000 50%\r" * 1000 +
+                  "Original write error\n" + "Cleanup failure\n")
+        failed = SimpleNamespace(returncode=1, stdout=output)
+        with patch.object(install.subprocess, "run", return_value=failed):
+            with self.assertRaises(RuntimeError) as result:
+                install.run_esptool("write-flash")
+        message = str(result.exception)
+        self.assertIn("Original write error", message)
+        self.assertIn("Cleanup failure", message)
+        self.assertIn("<device address>", message)
+        self.assertNotIn("aa:bb:cc:dd:ee:ff", message)
+        self.assertNotIn("Writing at", message)
+
+    def run_install(
+        self, table: bytes, *, error: str = "", error_type: type[Exception] = ValueError,
+        revision: str = "0.2", environment: str = "picco",
+        write_result: str = "MAC: 00:00:00:00:00:00\nHash of data verified.",
+        write_error: bool = False, reset_result: str = "Hard resetting with a watchdog",
+    ) -> list[tuple[str, ...]]:
         commands = []
 
         def fake_esptool(*args: str) -> str:
@@ -32,16 +51,19 @@ class InstallTest(unittest.TestCase):
                         "Flash size: 16MB\nFlash freq: 80m\nFlash mode: DIO\n"
                         "Minimal chip revision: v0.0\nMaximal chip revision: v655.35")
             if "get-security-info" in args:
-                return (f"Chip type: ESP32-S3 (QFN56) (revision v{revision})\nSecure Boot: Disabled\n"
-                        "Flash Encryption: Disabled\nFeatures: Embedded PSRAM 8MB\n"
-                        "USB mode: USB-Serial/JTAG\nMAC: 00:00:00:00:00:00")
+                result = (f"Chip type: ESP32-S3 (QFN56) (revision v{revision})\nSecure Boot: Disabled\n"
+                          "Flash Encryption: Disabled\nFeatures: Embedded PSRAM 8MB\n"
+                          "USB mode: USB-Serial/JTAG\nMAC: 00:00:00:00:00:00")
+                return result + ("\n" + reset_result if "watchdog-reset" in args else "")
             if "flash-id" in args:
                 return "Detected flash size: 16MB\nMAC: 00:00:00:00:00:00"
             if "read-flash" in args:
                 Path(args[-1]).write_bytes(table)
                 return "MAC: 00:00:00:00:00:00"
             if "write-flash" in args:
-                return "Hash of data verified\nHard resetting with a watchdog"
+                if write_error:
+                    raise RuntimeError("write interrupted")
+                return write_result
             self.fail(f"Unexpected esptool arguments: {args}")
 
         device = SimpleNamespace(device="test-port", vid=0x303A, pid=0x1001)
@@ -68,24 +90,51 @@ class InstallTest(unittest.TestCase):
                 install, "run_esptool", side_effect=fake_esptool
             ):
                 if error:
-                    with self.assertRaisesRegex(ValueError, error):
+                    with self.assertRaisesRegex(error_type, error):
                         install.install("test-port", image)
                 else:
                     install.install("test-port", image)
         return commands
 
-    def test_valid_table_writes_only_app_and_uses_watchdog_reset(self):
+    def test_valid_table_writes_only_app_via_rom_then_requests_watchdog_reset(self):
         commands = self.run_install(partition_table())
-        write = commands[-1]
+        write, reboot = commands[-2:]
         self.assertIn("write-flash", write)
-        self.assertEqual(write[write.index("--after") + 1], "watchdog-reset")
+        self.assertIn("--no-stub", write)
+        self.assertIn("--no-compress", write)
+        self.assertNotIn("--compress", write)
+        self.assertEqual(write[write.index("--after") + 1], "no-reset")
         self.assertEqual(write[-2], "0xe0000")
         self.assertNotIn("--erase-all", write)
+        self.assertIn("get-security-info", reboot)
+        self.assertIn("--no-stub", reboot)
+        self.assertEqual(reboot[reboot.index("--after") + 1], "watchdog-reset")
+
+    def test_unverified_write_does_not_request_reboot(self):
+        commands = self.run_install(partition_table(), error="verif", error_type=RuntimeError,
+                                    write_result="MAC: 00:00:00:00:00:00\nWrote image")
+        self.assertFalse(any("watchdog-reset" in command for command in commands))
+
+    def test_interrupted_write_does_not_request_reboot(self):
+        commands = self.run_install(partition_table(), error="write interrupted", error_type=RuntimeError,
+                                    write_error=True)
+        self.assertFalse(any("watchdog-reset" in command for command in commands))
+
+    def test_changed_device_after_write_does_not_request_reboot(self):
+        commands = self.run_install(partition_table(), error="device changed", error_type=RuntimeError,
+                                    write_result="MAC: 11:11:11:11:11:11\nHash of data verified.")
+        self.assertFalse(any("watchdog-reset" in command for command in commands))
+
+    def test_missing_reboot_confirmation_reports_failure(self):
+        commands = self.run_install(partition_table(), error="reboot", error_type=RuntimeError,
+                                    reset_result="No reboot confirmation")
+        self.assertTrue(any("watchdog-reset" in command for command in commands))
 
     def test_diagnostic_image_keeps_app_only_checks(self):
         commands = self.run_install(partition_table(), environment="picco_heap_diag")
-        self.assertEqual(commands[-1][-2], "0xe0000")
-        self.assertNotIn("--erase-all", commands[-1])
+        write = next(command for command in commands if "write-flash" in command)
+        self.assertEqual(write[-2], "0xe0000")
+        self.assertNotIn("--erase-all", write)
 
     def test_corrupt_partition_table_prevents_write(self):
         table = bytearray(partition_table())
