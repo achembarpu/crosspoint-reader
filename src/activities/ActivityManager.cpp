@@ -155,7 +155,16 @@ void ActivityManager::loop() {
     if (mappedInput.hasTouch() && currentActivity->allowsGlobalLightPanel() &&
         currentActivity->name != "FrontlightPanel" && (statusBarTap || mappedInput.wasLightPanelGesture())) {
       haptic_feedback::touchAction();
-      pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
+      if (currentActivity->usesBottomSwipeForReaderMenu()) {
+        Activity* reader = currentActivity.get();
+        reader->prepareForQuickSettings();
+        reader->startActivityForResult(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput),
+                                       [reader](const ActivityResult& result) {
+                                         if (result.isCancelled) reader->openReaderMenuFromQuickSettings();
+                                       });
+      } else {
+        pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
+      }
       return;
     }
 

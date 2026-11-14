@@ -14,6 +14,7 @@ class XtcReaderActivity final : public ReaderActivity {
   uint32_t currentPage = 0;
   std::optional<uint32_t> lastSavedPage;
   std::unique_ptr<OptionPopup> progressErrorPopup;
+  std::unique_ptr<OptionPopup> readerMenuPopup;
   bool loadProgressError = false;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
@@ -25,6 +26,7 @@ class XtcReaderActivity final : public ReaderActivity {
 
   bool renderPage();
   void openChapterSelection();
+  void openReaderMenu();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;
   void saveProgress();
@@ -45,6 +47,8 @@ class XtcReaderActivity final : public ReaderActivity {
 
   void loop() override;
   void render(RenderLock&& lock) override;
+  void prepareForQuickSettings() override;
+  void openReaderMenuFromQuickSettings() override;
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;
   bool isAtEndOfBook() const override;

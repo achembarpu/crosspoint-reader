@@ -59,8 +59,9 @@ def main() -> None:
             raise RuntimeError(f"{label} failed; see {root / (label + '.log')}")
 
     run("first-open", [r"Rendered page 1/2"], r"Rendered page 1/2")
-    run("bottom-swipe-without-chapters", [r"Rendered page 1/2"], "", [
-        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300", "1800:QUIT",
+    run("bottom-swipe-without-chapters", [r"SCREEN:.*No chapters.*Go to"], "", [
+        "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:SCREEN:.*No chapters.*Go to", "500:QUIT",
     ])
     if "Exiting activity: XtcReader" in (root / "bottom-swipe-without-chapters.log").read_text():
         raise RuntimeError("bottom swipe unexpectedly left the XTC reader")
@@ -68,6 +69,7 @@ def main() -> None:
     make_book(book, with_chapters=True)
     run("bottom-swipe-chapters", [r"Entering activity: XtcReaderChapterSelection"], "", [
         "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
+        "0:WAIT:SCREEN:.*Select Chapter.*Go to", "500:ENTER",
         "0:WAIT:Entering activity: XtcReaderChapterSelection", "500:QUIT",
     ])
     make_book(book)
