@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -227,6 +229,20 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 
 }  // namespace
 
+#if FREEINK_DEVICE_PICCO
+void EpubReaderActivity::onExit() {
+  invalidateRasterCache();
+  ReaderActivity::onExit();
+}
+
+void EpubReaderActivity::releaseRebuildableResources() {
+  invalidateRasterCache();
+#if defined(SIMULATOR)
+  LOG_DBG("ERS", "Page raster: released for child activity");
+#endif
+}
+#endif
+
 EpubReaderActivity::~EpubReaderActivity() {
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
@@ -426,6 +442,9 @@ void EpubReaderActivity::openReaderMenu() {
 // refused rather than run next to it. The stop finishes on the main loop (the module's tick) and
 // the start on its own task; neither needs the render lock this task holds.
 bool EpubReaderActivity::makeRoomForChapterBuild() {
+#if FREEINK_DEVICE_PICCO
+  invalidateRasterCache();
+#endif
   bool asked = false;
   const auto roomMade = [this, &asked] {
     // The first ask stops the radio. A later one asks again only once a start that was still
@@ -468,6 +487,199 @@ bool EpubReaderActivity::anyButtonPressed() const {
   }
   return false;
 }
+
+#if FREEINK_DEVICE_PICCO
+void EpubReaderActivity::invalidateRasterCache() {
+  rasterPendingPage.reset();
+  rasterPreparedPage.reset();
+  rasterPreparedPageNumber = -1;
+  rasterPendingEntry = nullptr;
+  rasterStage = RasterStage::None;
+  rasterCache.clear();
+  rasterBasePage = -1;
+  rasterSpine = -1;
+  rasterLayoutSignature = 0;
+}
+
+void EpubReaderActivity::synchronizeRasterSettings() {
+  const uint32_t signature =
+      readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
+  // The clipping layout signature does not include paragraph indentation.
+  if (rasterSpine != currentSpineIndex || rasterLayoutSignature != signature ||
+      rasterOrientation != SETTINGS.orientation || rasterParagraphIndent != SETTINGS.paragraphIndentSpaces ||
+      rasterAntiAliasing != SETTINGS.textAntiAliasing || rasterInverted != SETTINGS.screenInverted) {
+    invalidateRasterCache();
+    rasterSpine = currentSpineIndex;
+    rasterLayoutSignature = signature;
+    rasterOrientation = SETTINGS.orientation;
+    rasterParagraphIndent = SETTINGS.paragraphIndentSpaces;
+    rasterAntiAliasing = SETTINGS.textAntiAliasing;
+    rasterInverted = SETTINGS.screenInverted;
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: invalidated for layout/display change");
+#endif
+  }
+}
+
+void EpubReaderActivity::idleRasterTick() {
+  RenderLock lock(RenderLock::Mode::Try);
+  int touchX = 0, touchY = 0;
+  if (!lock.ownsLock()) return;
+  const auto internalHeap = HalMemory::getInternalHeap();
+  if (rasterPreparedPage && (internalHeap.freeBytes < RASTER_PREPARED_FREE_RESERVE ||
+                             internalHeap.largestBlockBytes < RASTER_PREPARED_BLOCK_RESERVE)) {
+    rasterPreparedPage.reset();
+    rasterPreparedPageNumber = -1;
+  }
+  if (!section || section->isBuilding() || CLIPPINGS.hasClippings() ||
+      internalHeap.freeBytes < BACKGROUND_BUILD_MIN_FREE_HEAP ||
+      internalHeap.largestBlockBytes < BACKGROUND_BUILD_MIN_MAX_ALLOC ||
+      HalMemory::getPsramHeap().freeBytes < PageRasterCache::kPsramReserve) {
+    if (rasterSpine >= 0) invalidateRasterCache();
+    return;
+  }
+  // Page deserialization uses containers that cannot recover from every OOM.
+  // Do not spend the reader's remaining internal heap on speculative work.
+  if (internalHeap.freeBytes < RASTER_IDLE_MIN_FREE || internalHeap.largestBlockBytes < RASTER_PREPARED_BLOCK_RESERVE) {
+    if (rasterPendingPage) {
+      rasterPendingPage.reset();
+      rasterPendingEntry = nullptr;
+      rasterStage = RasterStage::None;
+      rasterBasePage = -1;
+    }
+    return;
+  }
+  if (!renderer.hasFrameBuffer() || overlay != Overlay::None || !lastRenderCompleteMs ||
+      millis() - lastRenderCompleteMs < 100 || buttonContactClosed() || anyButtonPressed() ||
+      mappedInput.isScreenTouchHeld(touchX, touchY) || gpio.wasTouchActivity() || pendingManualTurn)
+    return;
+  if (renderer.getBufferSize() != 48000 || (SETTINGS.textAntiAliasing && !renderer.grayscaleCapabilities().supported()))
+    return;
+
+  synchronizeRasterSettings();
+  const int current = section->currentPage;
+  if (rasterBasePage != current) {
+    // On an early turn, prioritize the new next page over finishing the old target.
+    if (rasterPendingPage && rasterPendingEntry) {
+#if defined(SIMULATOR)
+      LOG_DBG("ERS", "Page raster: cancel page=%d after turn", rasterPendingEntry->page);
+#endif
+      rasterPendingPage.reset();
+      rasterPendingEntry = nullptr;
+      rasterStage = RasterStage::None;
+    }
+    if (rasterPreparedPage && rasterPreparedPageNumber != current + 1) {
+      rasterPreparedPage.reset();
+      rasterPreparedPageNumber = -1;
+    }
+    rasterBasePage = current;
+    rasterAttemptedNext = false;
+    rasterAttemptedCurrent = false;
+  }
+  if (!rasterPendingPage) {
+    int target = -1;
+    if (!rasterAttemptedNext) {
+      rasterAttemptedNext = true;
+      if (current + 1 < static_cast<int>(section->pageCount) && !rasterCache.find(current + 1)) target = current + 1;
+    }
+    if (target < 0 && !rasterAttemptedCurrent) {
+      rasterAttemptedCurrent = true;
+      if (!rasterCache.find(current)) target = current;
+    }
+    if (target < 0) return;
+#if defined(SIMULATOR)
+    const auto loadStarted = millis();
+#endif
+    auto page = section->loadPage(target);
+    if (!page || page->hasImages()) return;
+    const auto heapAfterLoad = HalMemory::getInternalHeap();
+    if (heapAfterLoad.freeBytes < RASTER_PREPARED_FREE_RESERVE ||
+        heapAfterLoad.largestBlockBytes < RASTER_PREPARED_BLOCK_RESERVE)
+      return;
+    constexpr size_t kPlaneBytes = 48000;
+    auto* entry = rasterCache.prepare(target, kPlaneBytes * (SETTINGS.textAntiAliasing ? 3 : 1));
+    if (!entry) return;
+    rasterPendingPage = std::move(page);
+    rasterPendingEntry = entry;
+    rasterStage = RasterStage::Bw;
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: begin page=%d current=%d load_alloc=%lums", target, current, millis() - loadStarted);
+#endif
+  }
+
+#if defined(SIMULATOR)
+  const auto started = millis();
+#endif
+  constexpr size_t kPlaneBytes = 48000;
+  size_t plane = 0;
+  GfxRenderer::RenderMode mode = GfxRenderer::BW;
+  switch (rasterStage) {
+    case RasterStage::None:
+      return;
+    case RasterStage::Bw:
+      break;
+    case RasterStage::GrayLsb:
+      plane = 1;
+      mode = GfxRenderer::GRAYSCALE_LSB;
+      break;
+    case RasterStage::GrayMsb:
+      plane = 2;
+      mode = GfxRenderer::GRAYSCALE_MSB;
+      break;
+  }
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  top += SETTINGS.screenMargin;
+  left += SETTINGS.screenMargin;
+  renderer.setRenderMode(mode);
+  renderer.beginStripTarget(rasterPendingEntry->pixels.get() + plane * kPlaneBytes, 0, renderer.getDisplayHeight());
+  renderer.clearScreen(mode == GfxRenderer::BW ? 0xFF : 0x00);
+  auto scope = renderer.getFontCacheManager()->createPrewarmScope();
+  rasterPendingPage->render(renderer, SETTINGS.getReaderFontId(), left, top);
+  scope.endScanAndPrewarm();
+  renderer.clearScreen(mode == GfxRenderer::BW ? 0xFF : 0x00);
+  rasterPendingPage->render(renderer, SETTINGS.getReaderFontId(), left, top);
+  renderer.endStripTarget();
+  renderer.setRenderMode(GfxRenderer::BW);
+#if defined(SIMULATOR)
+  LOG_DBG("ERS", "Page raster: page=%d plane=%u idle=%lums", rasterPendingEntry->page, static_cast<unsigned>(plane),
+          millis() - started);
+#endif
+  bool complete = false;
+  switch (rasterStage) {
+    case RasterStage::None:
+      return;
+    case RasterStage::Bw:
+      if (SETTINGS.textAntiAliasing)
+        rasterStage = RasterStage::GrayLsb;
+      else
+        complete = true;
+      break;
+    case RasterStage::GrayLsb:
+      rasterStage = RasterStage::GrayMsb;
+      break;
+    case RasterStage::GrayMsb:
+      complete = true;
+      break;
+  }
+  if (complete) {
+    rasterPendingEntry->ready = true;
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: ready page=%d", rasterPendingEntry->page);
+#endif
+    const auto heapAfterRender = HalMemory::getInternalHeap();
+    if (rasterPendingEntry->page == current + 1 && heapAfterRender.freeBytes >= RASTER_PREPARED_FREE_RESERVE &&
+        heapAfterRender.largestBlockBytes >= RASTER_PREPARED_BLOCK_RESERVE) {
+      rasterPreparedPageNumber = rasterPendingEntry->page;
+      rasterPreparedPage = std::move(rasterPendingPage);
+    } else {
+      rasterPendingPage.reset();
+    }
+    rasterPendingEntry = nullptr;
+    rasterStage = RasterStage::None;
+  }
+}
+#endif
 
 void EpubReaderActivity::backgroundBuildTick() {
   RenderLock lock(RenderLock::Mode::Try);
@@ -767,6 +979,10 @@ void EpubReaderActivity::loop() {
         (SETTINGS.sdFontFamilyName[0] != '\0' || !renderer.getSdCardFonts().empty() ||
          !renderer.getTtfFonts().empty()) &&
         section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
+#if FREEINK_DEVICE_PICCO
+        !(rasterPendingEntry && rasterPendingEntry->page == section->currentPage + 1) &&
+        !rasterCache.contains(section->currentPage + 1) &&
+#endif
         millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
         ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
         (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage)) {
@@ -795,6 +1011,9 @@ void EpubReaderActivity::loop() {
         !partialRebuildStartFailed && !bleturner::holdsHeap() &&
         section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount)) {
       const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+#if FREEINK_DEVICE_PICCO
+      invalidateRasterCache();
+#endif
       if (!section->startBuild(buildSpec)) {
         partialRebuildStartFailed = true;
         LOG_ERR("ERS", "Failed to start deferred partial extension build");
@@ -1076,7 +1295,10 @@ void EpubReaderActivity::loop() {
   prevTriggered = prevTriggered || touch.prev;
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
-    // Nothing to act on in this frame: build more of the chapter.
+    // Input has priority over both the build and idle rendering.
+#if FREEINK_DEVICE_PICCO
+    idleRasterTick();
+#endif
     backgroundBuildTick();
     return;
   }
@@ -1890,6 +2112,9 @@ void EpubReaderActivity::renderBook() {
     validatedLegacyImagePage = -1;
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
+#if FREEINK_DEVICE_PICCO
+    invalidateRasterCache();
+#endif
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     partialRebuildStartFailed = false;
 
@@ -2272,7 +2497,35 @@ void EpubReaderActivity::renderBook() {
   updateBookmarkFlag();
 
   {
-    auto p = section->loadPage(section->currentPage);
+#if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
+    const auto pageLoadStarted = millis();
+#endif
+    std::unique_ptr<Page> p;
+#if FREEINK_DEVICE_PICCO
+    if (!section->isBuilding() && !CLIPPINGS.hasClippings()) {
+      synchronizeRasterSettings();
+      const auto internalHeap = HalMemory::getInternalHeap();
+      if (rasterPreparedPage && (internalHeap.freeBytes < RASTER_PREPARED_FREE_RESERVE ||
+                                 internalHeap.largestBlockBytes < RASTER_PREPARED_BLOCK_RESERVE)) {
+        rasterPreparedPage.reset();
+        rasterPreparedPageNumber = -1;
+      }
+      if (rasterPreparedPage && rasterPreparedPageNumber == section->currentPage &&
+          rasterCache.contains(section->currentPage)) {
+        p = std::move(rasterPreparedPage);
+        rasterPreparedPageNumber = -1;
+#if defined(SIMULATOR)
+        LOG_DBG("ERS", "Page raster: reused prepared page=%d", section->currentPage);
+#endif
+      }
+    }
+#endif
+    if (!p) {
+      p = section->loadPage(section->currentPage);
+#if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
+      LOG_DBG("ERS", "Raster study: foreground_load=%lums", millis() - pageLoadStarted);
+#endif
+    }
     if (!p) {
       LOG_ERR("ERS", "Failed to load page from SD; preserving section cache");
       automaticPageTurnActive = false;
@@ -2349,6 +2602,11 @@ void EpubReaderActivity::renderBook() {
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
+#if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
+    if (lastPageTurnTime != 0) {
+      LOG_DBG("ERS", "Raster study: request_to_render_end=%lums", lastRenderCompleteMs - lastPageTurnTime);
+    }
+#endif
     pageReadFailed = false;
     markPageRendered();
   }
@@ -2535,8 +2793,18 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   } pxcSlotGuard;
 
   auto* fcm = renderer.getFontCacheManager();
+#if FREEINK_DEVICE_PICCO
+  PageRasterCache::Entry* cachedRaster = nullptr;
+  if (section && !section->isBuilding() && !CLIPPINGS.hasClippings() && !page->hasImages()) {
+    synchronizeRasterSettings();
+    cachedRaster = rasterCache.find(section->currentPage);
+  }
+#endif
   auto scope = fcm->createPrewarmScope();
-  page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+#if FREEINK_DEVICE_PICCO
+  if (!cachedRaster)
+#endif
+    page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
   // Share the chapter lookup between the scan and draws of this page only.
   std::optional<std::string> chapterTitle;
   // Scan the status bar too: a CJK book/chapter title redirected to the SD
@@ -2593,12 +2861,67 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     renderer.clearScreen();
   }
 
-  drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
-  page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+#if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
+  if (cachedRaster && needsAnyGrayscale && std::getenv("CROSSPOINT_RASTER_VERIFY")) {
+    auto reference = HalMemory::allocatePsram(renderer.getBufferSize());
+    if (reference) {
+      for (int plane = 1; plane <= 2; ++plane) {
+        renderer.setRenderMode(plane == 1 ? GfxRenderer::GRAYSCALE_LSB : GfxRenderer::GRAYSCALE_MSB);
+        renderer.beginStripTarget(reference.get(), 0, renderer.getDisplayHeight());
+        renderer.clearScreen(0x00);
+        renderGrayscalePass();
+        renderer.endStripTarget();
+        const int different = memcmp(reference.get(), cachedRaster->pixels.get() + plane * renderer.getBufferSize(),
+                                     renderer.getBufferSize()) != 0;
+        LOG_DBG("ERS", "Page raster: verify gray plane=%d different=%d", plane, different);
+      }
+      renderer.setRenderMode(GfxRenderer::BW);
+    }
+  }
+#endif
+
+#if FREEINK_DEVICE_PICCO
+  if (cachedRaster) {
+    // Preserve any current status-scan ink; the cached page body starts white.
+    auto* target = renderer.getFrameBuffer();
+    const auto* source = cachedRaster->pixels.get();
+#if defined(SIMULATOR)
+    HalMemory::PsramBuffer reference;
+    if (std::getenv("CROSSPOINT_RASTER_VERIFY")) {
+      reference = HalMemory::allocatePsram(renderer.getBufferSize());
+      if (reference) {
+        memcpy(reference.get(), target, renderer.getBufferSize());
+        renderer.beginStripTarget(reference.get(), 0, renderer.getDisplayHeight());
+        drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+        page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+        renderer.endStripTarget();
+      }
+    }
+#endif
+    for (size_t i = 0; i < renderer.getBufferSize(); ++i) target[i] &= source[i];
+#if defined(SIMULATOR)
+    if (reference)
+      LOG_DBG("ERS", "Page raster: verify bw different=%d",
+              memcmp(reference.get(), target, renderer.getBufferSize()) != 0);
+#endif
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: hit page=%d", section->currentPage);
+#endif
+  } else
+#endif
+  {
+    drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+    page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+  }
   renderStatusBar(&chapterTitle);
   const auto tBwRender = millis();
   if (!absoluteImageGrayscale && !BoardConfig::isEegoA4()) chapterTitle.reset();
 
+#if FREEINK_DEVICE_PICCO && defined(SIMULATOR)
+  if (lastPageTurnTime != 0) {
+    LOG_DBG("ERS", "Raster study: request_to_display_start=%lums", millis() - lastPageTurnTime);
+  }
+#endif
   if (absoluteImageGrayscale) {
     const auto baseMode = cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
     if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode)) {
@@ -2636,7 +2959,39 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   }
   const auto tDisplay = millis();
 
-  if (tiledGrayscale) {
+#if FREEINK_DEVICE_PICCO
+  if (cachedRaster && needsAnyGrayscale && !tiledGrayscale) {
+    constexpr size_t kPlaneBytes = 48000;
+    if (!renderer.storeBwBuffer()) {
+      LOG_ERR("ERS", "Page raster: failed to save B/W buffer; skipping grayscale");
+      return;
+    }
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+    memcpy(renderer.getFrameBuffer(), cachedRaster->pixels.get() + kPlaneBytes, kPlaneBytes);
+    renderer.copyGrayscaleLsbBuffers();
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+    memcpy(renderer.getFrameBuffer(), cachedRaster->pixels.get() + 2 * kPlaneBytes, kPlaneBytes);
+    renderer.copyGrayscaleMsbBuffers();
+    renderer.displayGrayBuffer();
+    renderer.setRenderMode(GfxRenderer::BW);
+    renderer.restoreBwBuffer();
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: hit full-plane render=%lums", millis() - t0);
+#endif
+  } else if (cachedRaster && tiledGrayscale) {
+    constexpr size_t kPlaneBytes = 48000;
+    renderer.waitRefreshComplete();
+    renderer.writeGrayscalePlaneStrip(true, cachedRaster->pixels.get() + kPlaneBytes, 0, renderer.getDisplayHeight());
+    renderer.writeGrayscalePlaneStrip(false, cachedRaster->pixels.get() + 2 * kPlaneBytes, 0,
+                                      renderer.getDisplayHeight());
+    renderer.displayGrayBuffer();
+    renderer.cleanupGrayscaleWithFrameBuffer();
+#if defined(SIMULATOR)
+    LOG_DBG("ERS", "Page raster: hit render=%lums", millis() - t0);
+#endif
+  } else
+#endif
+      if (tiledGrayscale) {
     constexpr int STRIP_ROWS = 80;
     const int gh = renderer.getDisplayHeight();
     const int gwBytes = renderer.getDisplayWidthBytes();
