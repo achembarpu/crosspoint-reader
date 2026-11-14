@@ -21,7 +21,8 @@ def make_book(path: Path) -> None:
   <dc:language>en</dc:language><dc:creator>Test</dc:creator>
  </metadata>
  <manifest><item id="preface" href="preface.xhtml" media-type="application/xhtml+xml"/>
-  <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>
+  <item id="style" href="style.css" media-type="text/css"/></manifest>
  <spine><itemref idref="preface"/><itemref idref="body"/></spine>
  <guide><reference type="start" href="body.xhtml"/></guide>
 </package>'''
@@ -29,6 +30,7 @@ def make_book(path: Path) -> None:
         book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
         book.writestr("META-INF/container.xml", container)
         book.writestr("OPS/package.opf", package)
+        book.writestr("OPS/style.css", "p { font-style: italic; }")
         book.writestr("OPS/preface.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
                       '<body><p>PREFACE TOKEN</p></body></html>')
         book.writestr("OPS/body.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
@@ -68,6 +70,15 @@ def main() -> None:
             raise RuntimeError("legacy text progress was not backed up during the format upgrade")
     progress.write_bytes(b"\1\0\0\0")
     check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
+    # An old derived CSS cache is rebuilt without resetting the saved spine.
+    css_cache = cache_dirs[0] / "css_rules.cache"
+    css = bytearray(css_cache.read_bytes())
+    css[0] = 19
+    css_cache.write_bytes(css)
+    check("css-cache-upgrade", [r"CSS cache missing, partial, or invalid", r"Loaded cache: 1, 0",
+                                r"SCREEN:.*BODY.*TOKEN"])
+    if css_cache.read_bytes()[0] != 20:
+        raise RuntimeError("old CSS cache was not rebuilt")
     progress.write_bytes(b"\0\0\0")
     error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]
     run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
