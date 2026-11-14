@@ -1698,6 +1698,7 @@ constexpr char rulesCache[] = "/css_rules.cache";
 constexpr char rulesCacheTmp[] = "/css_rules.cache.tmp";
 constexpr char rulesCacheBackup[] = "/css_rules.cache.bak";
 constexpr char fontFacesCache[] = "/css_fonts.cache";
+constexpr uint8_t PREVIOUS_CSS_CACHE_VERSION = 19;
 constexpr uint8_t CSS_CACHE_FLAG_PARTIAL = 1 << 0;
 constexpr uint8_t CSS_CACHE_KNOWN_FLAGS = CSS_CACHE_FLAG_PARTIAL;
 
@@ -1741,12 +1742,27 @@ CssParser::CacheStatus CssParser::inspectCache() const {
 
   uint8_t version = 0, flags = 0;
   uint16_t ruleCount = 0;
-  if (file.read(&version, 1) != 1 || version != CSS_CACHE_VERSION || file.read(&flags, 1) != 1 ||
-      (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 || file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount) ||
-      ruleCount > MAX_RULES) {
+  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION) ||
+      file.read(&flags, 1) != 1 || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 ||
+      file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount) || ruleCount > MAX_RULES) {
     return CacheStatus::Invalid;
   }
   const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;
+  if (version == PREVIOUS_CSS_CACHE_VERSION) {
+    // Complete old caches are checked during the one-time upgrade.
+    if (!partial) return CacheStatus::LegacyComplete;
+    size_t selectorBytes = 0;
+    for (uint16_t i = 0; i < ruleCount; ++i) {
+      uint16_t length = 0;
+      if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH)
+        return CacheStatus::Invalid;
+      selectorBytes += length;
+      if (selectorBytes > SELECTOR_POOL_CAP || static_cast<size_t>(file.available()) < length + STYLE_WIRE_BYTES ||
+          !file.seekCur(length + STYLE_WIRE_BYTES))
+        return CacheStatus::Invalid;
+    }
+    return file.available() == 0 ? CacheStatus::Partial : CacheStatus::Invalid;
+  }
 
   struct Scratch {
     char current[MAX_STORED_KEY_LENGTH];
@@ -1964,7 +1980,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
 
   // Read and verify version
   uint8_t version = 0;
-  if (file.read(&version, 1) != 1 || version != CSS_CACHE_VERSION) {
+  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION)) {
     LOG_DBG("CSS", "Cache version mismatch (got %u, expected %u), removing stale cache for rebuild", version,
             CssParser::CSS_CACHE_VERSION);
     // Explicitly close() file before calling Storage.remove()
@@ -1999,6 +2015,45 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   if (entryCapacityResult == PoolResult::Limit) {
     clear();
     return CacheLoadResult::Invalid;
+  }
+
+  if (version == PREVIOUS_CSS_CACHE_VERSION) {
+    // Keep the one-time legacy decoder off the normal loader's stack frame.
+    const auto loadPrevious = [this, &file, ruleCount]() __attribute__((noinline)) -> CacheLoadResult {
+      struct Scratch {
+        char selector[MAX_STORED_KEY_LENGTH];
+        uint8_t wire[STYLE_WIRE_BYTES];
+        CssStyle style;
+      };
+      auto scratch = ruleCount ? makeUniqueNoThrow<Scratch>() : nullptr;
+      if (ruleCount && !scratch) {
+        clear();
+        return CacheLoadResult::LowMemory;
+      }
+      for (uint16_t i = 0; i < ruleCount; ++i) {
+        uint16_t length = 0;
+        if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH ||
+            file.read(scratch->selector, length) != length ||
+            file.read(scratch->wire, sizeof(scratch->wire)) != sizeof(scratch->wire) ||
+            !decodeStyleWire(scratch->wire, scratch->style)) {
+          clear();
+          return CacheLoadResult::Invalid;
+        }
+        KeyPieces key;
+        key.add(std::string_view(scratch->selector, length));
+        const auto result = insertOrMerge(key, scratch->style);
+        if (result != RuleInsertResult::Inserted) {
+          clear();
+          return result == RuleInsertResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
+        }
+      }
+      if (file.available() != 0) {
+        clear();
+        return CacheLoadResult::Invalid;
+      }
+      return CacheLoadResult::Complete;
+    };
+    return loadPrevious();
   }
 
   {
