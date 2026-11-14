@@ -433,6 +433,25 @@ void EpubReaderActivity::openReaderMenu() {
                          });
 }
 
+void EpubReaderActivity::openLiveReaderTextSettings() {
+  pendingManualTurn = 0;
+  {
+    RenderLock lock;
+    settleOverlayRefresh();
+    overlayPopup.dismiss();
+    controlCenterOverlay = true;
+    overlay = Overlay::Text;
+    focusedTool = 1;
+    panelIndex = 0;
+    panelHoldJumped = false;
+    panelCursorShown = !mappedInput.hasTouch();
+    if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
+    toolbarUi->begin();
+    discardOverlayPage();
+  }
+  requestUpdate();
+}
+
 // Runs on the render task, under its lock, right before every chapter build. The page turner's
 // radio holds about 50 KB while it runs, and no heap figure taken before a build tells whether the
 // build fits next to it (X3: with the radio up, 55 KB free and a 47 KB block, a 6 KB chapter ran
@@ -1065,7 +1084,7 @@ void EpubReaderActivity::loop() {
   // open, so the timer must neither flip the page under it nor eat the panel's next
   // Confirm/Back release.
   if (overlay != Overlay::None) {
-    if (usesToolbarMenu()) {
+    if (usesToolbarMenu() || controlCenterOverlay) {
       // Hold the interval at zero elapsed so closing the panel starts a fresh one.
       lastPageTurnTime = millis();
       handleOverlayInput();
@@ -1078,6 +1097,7 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
+  controlCenterOverlay = false;
 
   int selectionX = 0;
   int selectionY = 0;
@@ -2686,7 +2706,7 @@ void EpubReaderActivity::renderBook() {
   pageBufferStale = false;  // the page is back in the framebuffer
 
   // Toolbar menu: overlay the toolbar / panel on top of the freshly rendered page.
-  if (overlay != Overlay::None && usesToolbarMenu()) {
+  if (overlay != Overlay::None) {
     // The page just re-rendered under the overlay: refresh the snapshot that
     // backs panel->toolbar restores (any previous copy is stale).
     overlayPageStored = renderer.storeBwBuffer();
@@ -3369,11 +3389,42 @@ void EpubReaderActivity::renderStatusBar(std::optional<std::string>* chapterTitl
 // ---------------------------------------------------------------------------
 
 namespace {
-constexpr StrId kTextRowNames[] = {StrId::STR_FONT, StrId::STR_FONT_SIZE, StrId::STR_LINE_SPACING,
-                                   StrId::STR_PARA_ALIGNMENT, StrId::STR_FOCUS_READING};
+enum class TextRow {
+  Font,
+  Size,
+  LineSpacing,
+  Alignment,
+  Focus,
+  WordSpacing,
+  CharacterSpacing,
+  ExtraSpacing,
+  Indentation,
+  Margin,
+  Hyphenation,
+  EmbeddedStyle,
+  AntiAliasing,
+  Count
+};
+constexpr StrId kTextRowNames[] = {StrId::STR_FONT,
+                                   StrId::STR_FONT_SIZE,
+                                   StrId::STR_LINE_SPACING,
+                                   StrId::STR_PARA_ALIGNMENT,
+                                   StrId::STR_FOCUS_READING,
+                                   StrId::STR_WORD_SPACING,
+                                   StrId::STR_CHARACTER_SPACING,
+                                   StrId::STR_EXTRA_SPACING,
+                                   StrId::STR_PARAGRAPH_INDENTATION,
+                                   StrId::STR_SCREEN_MARGIN,
+                                   StrId::STR_HYPHENATION,
+                                   StrId::STR_EMBEDDED_STYLE,
+                                   StrId::STR_TEXT_AA};
+constexpr StrId kCharacterSpacingIds[] = {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1,
+                                          StrId::STR_SPACING_ZERO, StrId::STR_SPACING_PLUS_1,
+                                          StrId::STR_SPACING_PLUS_2};
 constexpr StrId kAlignIds[] = {StrId::STR_JUSTIFY,     StrId::STR_ALIGN_LEFT,   StrId::STR_CENTER,
                                StrId::STR_ALIGN_RIGHT, StrId::STR_BOOK_S_STYLE, StrId::STR_BALANCED_SPACING};
 constexpr int kTextRowCount = static_cast<int>(std::size(kTextRowNames));
+static_assert(kTextRowCount == static_cast<int>(TextRow::Count));
 static_assert(std::size(kAlignIds) == CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT, "alignment labels");
 }  // namespace
 
@@ -3398,16 +3449,25 @@ std::string EpubReaderActivity::textRowName(int row) const {
 
 std::string EpubReaderActivity::textRowValue(int row) const {
   static constexpr StrId kFamily[] = {StrId::STR_NOTO_SANS};
-  switch (row) {
-    case 0:
+  switch (static_cast<TextRow>(row)) {
+    case TextRow::Font:
       if (SETTINGS.sdFontFamilyName[0] != '\0') return SETTINGS.sdFontFamilyName;
       return I18N.get(kFamily[SETTINGS.fontFamily % CrossPointSettings::FONT_FAMILY_COUNT]);
-    case 1:
+    case TextRow::Size:
       return std::to_string(SETTINGS.fontPointSize) + " pt";
-    case 2:
+    case TextRow::LineSpacing:
       return I18N.get(LINE_SPACING_IDS[SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT]);
-    case 3:
+    case TextRow::Alignment:
       return I18N.get(kAlignIds[SETTINGS.paragraphAlignment % CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT]);
+    case TextRow::WordSpacing:
+      return std::to_string(SETTINGS.wordSpacing) + "%";
+    case TextRow::CharacterSpacing:
+      return I18N.get(
+          kCharacterSpacingIds[std::min<size_t>(SETTINGS.characterSpacing, std::size(kCharacterSpacingIds) - 1)]);
+    case TextRow::Indentation:
+      return SETTINGS.paragraphIndentSpaces ? std::to_string(SETTINGS.paragraphIndentSpaces) : tr(STR_STATE_OFF);
+    case TextRow::Margin:
+      return std::to_string(SETTINGS.screenMargin);
     default:
       return "";
   }
@@ -3424,8 +3484,8 @@ void EpubReaderActivity::applyTextSettingLive() {
 // Settings-style option pickers for the Text panel's enum rows. Every
 // selection applies immediately to the page under the sheet.
 void EpubReaderActivity::showTextRowPopup(const int row) {
-  switch (row) {
-    case 1: {
+  switch (static_cast<TextRow>(row)) {
+    case TextRow::Size: {
       // The point sizes the active family actually ships.
       const auto sizes = readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName);
       if (sizes.empty()) return;
@@ -3444,20 +3504,68 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
       });
       break;
     }
-    case 2:
+    case TextRow::LineSpacing:
       overlayPopup.show(StrId::STR_LINE_SPACING, LINE_SPACING_IDS, static_cast<int>(std::size(LINE_SPACING_IDS)),
                         SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT, [this](int idx) {
                           SETTINGS.lineSpacing = static_cast<uint8_t>(idx);
                           applyTextSettingLive();
                         });
       break;
-    case 3:
+    case TextRow::Alignment:
       overlayPopup.show(StrId::STR_PARA_ALIGNMENT, kAlignIds, static_cast<int>(std::size(kAlignIds)),
                         SETTINGS.paragraphAlignment % CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT, [this](int idx) {
                           SETTINGS.paragraphAlignment = static_cast<uint8_t>(idx);
                           applyTextSettingLive();
                         });
       break;
+    case TextRow::WordSpacing: {
+      constexpr int min = CrossPointSettings::WORD_SPACING_MIN;
+      constexpr int max = CrossPointSettings::WORD_SPACING_MAX;
+      constexpr int step = CrossPointSettings::WORD_SPACING_STEP;
+      std::vector<std::string> labels;
+      labels.reserve((max - min) / step + 1);
+      for (int value = min; value <= max; value += step) labels.push_back(std::to_string(value) + "%");
+      const int current = (std::clamp<int>(SETTINGS.wordSpacing, min, max) - min) / step;
+      overlayPopup.show(StrId::STR_WORD_SPACING, labels, current, [this](int idx) {
+        SETTINGS.wordSpacing =
+            static_cast<uint8_t>(CrossPointSettings::WORD_SPACING_MIN + idx * CrossPointSettings::WORD_SPACING_STEP);
+        applyTextSettingLive();
+      });
+      break;
+    }
+    case TextRow::CharacterSpacing:
+      overlayPopup.show(StrId::STR_CHARACTER_SPACING, kCharacterSpacingIds,
+                        static_cast<int>(std::size(kCharacterSpacingIds)), SETTINGS.characterSpacing, [this](int idx) {
+                          SETTINGS.characterSpacing = static_cast<uint8_t>(idx);
+                          applyTextSettingLive();
+                        });
+      break;
+    case TextRow::Indentation: {
+      std::vector<std::string> labels{tr(STR_STATE_OFF)};
+      labels.reserve(6);
+      for (int value = 1; value <= 5; ++value) labels.push_back(std::to_string(value));
+      overlayPopup.show(StrId::STR_PARAGRAPH_INDENTATION, labels, std::min<int>(SETTINGS.paragraphIndentSpaces, 5),
+                        [this](int idx) {
+                          SETTINGS.paragraphIndentSpaces = static_cast<uint8_t>(idx);
+                          applyTextSettingLive();
+                        });
+      break;
+    }
+    case TextRow::Margin: {
+      constexpr int min = CrossPointSettings::SCREEN_MARGIN_MIN;
+      constexpr int max = CrossPointSettings::SCREEN_MARGIN_MAX;
+      constexpr int step = CrossPointSettings::SCREEN_MARGIN_STEP;
+      std::vector<std::string> labels;
+      labels.reserve((max - min) / step + 1);
+      for (int value = min; value <= max; value += step) labels.push_back(std::to_string(value));
+      const int current = (std::clamp<int>(SETTINGS.screenMargin, min, max) - min) / step;
+      overlayPopup.show(StrId::STR_SCREEN_MARGIN, labels, current, [this](int idx) {
+        SETTINGS.screenMargin =
+            static_cast<uint8_t>(CrossPointSettings::SCREEN_MARGIN_MIN + idx * CrossPointSettings::SCREEN_MARGIN_STEP);
+        applyTextSettingLive();
+      });
+      break;
+    }
     default:
       return;
   }
@@ -3518,6 +3626,14 @@ void EpubReaderActivity::openOverlay(Overlay target) {
       panelIndex = 0;
       toolbarUi->nav().reset();
       break;
+    case Overlay::FontFamily: {
+      const int selected =
+          SETTINGS.sdFontFamilyName[0] ? sdFontSystem.registry().getFamilyIndex(SETTINGS.sdFontFamilyName) + 1 : 0;
+      panelIndex = std::max(0, selected);
+      toolbarUi->nav().reset(panelIndex);
+      toolbarUi->nav().top = panelIndex;
+      break;
+    }
     case Overlay::More:
       panelIndex = 0;
       buildMoreActions();
@@ -3635,7 +3751,37 @@ void EpubReaderActivity::renderOverlay() {
     model.rowText = [this](int i) { return textRowName(i); };
     model.rowValue = [this](int i) { return textRowValue(i); };
     model.rowCheckbox = [](void*, int i, freeink::ui::ListItem& item) {
-      if (i == 4) GUI.setCheckboxRow(item, SETTINGS.focusReadingEnabled);
+      switch (static_cast<TextRow>(i)) {
+        case TextRow::Focus:
+          GUI.setCheckboxRow(item, SETTINGS.focusReadingEnabled);
+          break;
+        case TextRow::ExtraSpacing:
+          GUI.setCheckboxRow(item, SETTINGS.extraParagraphSpacing);
+          break;
+        case TextRow::Hyphenation:
+          GUI.setCheckboxRow(item, SETTINGS.hyphenationEnabled);
+          break;
+        case TextRow::EmbeddedStyle:
+          GUI.setCheckboxRow(item, SETTINGS.embeddedStyle);
+          break;
+        case TextRow::AntiAliasing:
+          GUI.setCheckboxRow(item, SETTINGS.textAntiAliasing);
+          break;
+        default:
+          break;
+      }
+    };
+  } else if (overlay == Overlay::FontFamily) {
+    model.panelTitle = tr(STR_FONT);
+    model.itemCount = 1 + sdFontSystem.registry().getFamilyCount();
+    model.rowText = [](int i) {
+      if (i == 0) return std::string(tr(STR_NOTO_SANS));
+      return sdFontSystem.registry().getFamilies()[i - 1].name;
+    };
+    model.rowValue = [](int i) {
+      const bool selected = i == 0 ? SETTINGS.sdFontFamilyName[0] == '\0'
+                                   : sdFontSystem.registry().getFamilies()[i - 1].name == SETTINGS.sdFontFamilyName;
+      return selected ? std::string(tr(STR_SELECTED)) : std::string();
     };
   } else {
     model.panelTitle = tr(STR_TOOL_MORE);
@@ -3765,9 +3911,10 @@ void EpubReaderActivity::handleOverlayInput() {
   }
 
   // --- Panels (Contents / Text / More) ---
-  const int count = overlay == Overlay::Contents ? epub->getTocItemsCount()
-                    : overlay == Overlay::Text   ? kTextRowCount
-                                                 : static_cast<int>(moreItems.size());
+  const int count = overlay == Overlay::Contents     ? epub->getTocItemsCount()
+                    : overlay == Overlay::Text       ? kTextRowCount
+                    : overlay == Overlay::FontFamily ? 1 + sdFontSystem.registry().getFamilyCount()
+                                                     : static_cast<int>(moreItems.size());
   const int pageRows = std::max(1, toolbarUi->visibleRows());
 
   // Activate the highlighted row: change a value / jump to a chapter / run an
@@ -3775,33 +3922,50 @@ void EpubReaderActivity::handleOverlayInput() {
   const auto activateRow = [this, count, &fastRedraw] {
     if (panelIndex < 0 || panelIndex >= count) return;
     if (overlay == Overlay::Text) {
-      if (panelIndex == 0) {
-        // Full font picker (built-in + SD fonts, live preview) -- the same
-        // screen Settings uses; a popup cannot scroll a long font list.
-        overlay = Overlay::None;
-        overlayPopup.dismiss();
-        discardOverlayPage();
-        {
-          RenderLock lock;  // the picker paints the framebuffer next
-          settleOverlayRefresh();
+      if (panelIndex == static_cast<int>(TextRow::Font)) {
+        openOverlay(Overlay::FontFamily);
+      } else if (panelIndex == static_cast<int>(TextRow::Focus) ||
+                 panelIndex == static_cast<int>(TextRow::ExtraSpacing) ||
+                 panelIndex == static_cast<int>(TextRow::Hyphenation) ||
+                 panelIndex == static_cast<int>(TextRow::EmbeddedStyle) ||
+                 panelIndex == static_cast<int>(TextRow::AntiAliasing)) {
+        switch (static_cast<TextRow>(panelIndex)) {
+          case TextRow::Focus:
+            SETTINGS.focusReadingEnabled = !SETTINGS.focusReadingEnabled;
+            break;
+          case TextRow::ExtraSpacing:
+            SETTINGS.extraParagraphSpacing = !SETTINGS.extraParagraphSpacing;
+            break;
+          case TextRow::Hyphenation:
+            SETTINGS.hyphenationEnabled = !SETTINGS.hyphenationEnabled;
+            break;
+          case TextRow::EmbeddedStyle:
+            SETTINGS.embeddedStyle = !SETTINGS.embeddedStyle;
+            break;
+          case TextRow::AntiAliasing:
+            SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
+            break;
+          default:
+            break;
         }
-        startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                      TextSettingsActivity::Tab::Family),
-                               [this](const ActivityResult&) {
-                                 applyReaderTextSettings();
-                                 overlay = Overlay::Text;  // back to the Text panel
-                                 panelIndex = 0;
-                                 if (toolbarUi) toolbarUi->begin();  // the picker drew its own FUI screen
-                                 requestUpdate();                    // re-render page + Text panel
-                               });
-      } else if (panelIndex == 4) {
-        // Focus Reading is a genuine on/off: a tap toggles and applies live.
-        SETTINGS.focusReadingEnabled = SETTINGS.focusReadingEnabled ? 0 : 1;
         applyTextSettingLive();
       } else {
         // Enum rows open the Settings-style option picker.
         showTextRowPopup(panelIndex);
       }
+    } else if (overlay == Overlay::FontFamily) {
+      if (panelIndex == 0) {
+        SETTINGS.fontFamily = CrossPointSettings::NOTOSANS;
+        SETTINGS.sdFontFamilyName[0] = '\0';
+      } else {
+        const auto& name = sdFontSystem.registry().getFamilies()[panelIndex - 1].name;
+        strncpy(SETTINGS.sdFontFamilyName, name.c_str(), sizeof(SETTINGS.sdFontFamilyName) - 1);
+        SETTINGS.sdFontFamilyName[sizeof(SETTINGS.sdFontFamilyName) - 1] = '\0';
+      }
+      overlay = Overlay::Text;
+      panelIndex = 0;
+      toolbarUi->nav().reset();
+      applyTextSettingLive();
     } else if (overlay == Overlay::Contents) {
       const auto item = epub->getTocItem(panelIndex);
       if (item.spineIndex != -1) {
@@ -3823,6 +3987,10 @@ void EpubReaderActivity::handleOverlayInput() {
   // Steps up to the toolbar -- the Back button and a tap on the page above
   // the sheet.
   const auto dismissPanel = [this, &fastRedraw] {
+    if (overlay == Overlay::FontFamily) {
+      openOverlay(Overlay::Text);
+      return;
+    }
     overlay = Overlay::Toolbar;
     // Restore the snapshotted page under the toolbar instead of re-rendering
     // it (2+ refreshes -> one FAST). Re-store right away so another panel
@@ -3962,13 +4130,16 @@ void EpubReaderActivity::applyReaderTextSettings() {
     // Release the old parser and page table before settings serialization needs heap.
     section.reset();  // force re-pagination with the new settings
   }
-  SETTINGS.saveToFile();
   // (Re)load or unload the selected SD-card font for the current family/size.
   // The reader otherwise only loads SD fonts on book open, so without this an
   // in-reader font change wouldn't take effect until re-opening the book.
   // Locked because the render task can load or unload SD font variants too.
-  RenderLock lock;
-  sdFontSystem.ensureLoaded(renderer);
+  {
+    RenderLock lock;
+    sdFontSystem.ensureLoaded(renderer);
+  }
+  // Loading a family can snap the size to one it supports.
+  SETTINGS.saveToFile();
 }
 
 // The More panel carries everything the classic list menu offers except the
