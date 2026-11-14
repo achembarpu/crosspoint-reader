@@ -992,41 +992,6 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
-  {
-    RenderLock lock(RenderLock::Mode::Try);
-    // Built-in glyph buffers are freed at the end of the prewarm scope, so
-    // loading the next page here only repeats work. SD/TTF fonts may retain
-    // useful data across scopes and keep their existing prewarm behavior.
-    if (lock.ownsLock() && overlay == Overlay::None &&
-        (SETTINGS.sdFontFamilyName[0] != '\0' || !renderer.getSdCardFonts().empty() ||
-         !renderer.getTtfFonts().empty()) &&
-        section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
-#if FREEINK_DEVICE_PICCO
-        !(rasterPendingEntry && rasterPendingEntry->page == section->currentPage + 1) &&
-        !rasterCache.contains(section->currentPage + 1) &&
-#endif
-        millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
-        ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
-        (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage) &&
-        !hasPendingReaderInput()) {
-      idlePrewarmSpine = currentSpineIndex;
-      idlePrewarmPage = section->currentPage;
-      const int nextPage = section->currentPage + 1;
-      if (nextPage < static_cast<int>(section->pageCount)) {
-        if (const auto p = section->loadPage(nextPage)) {
-          if (auto* fcm = renderer.getFontCacheManager()) {
-            const auto t0 = millis();
-            auto scope = fcm->createPrewarmScope();
-            p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
-            scope.endScanAndPrewarm();
-            LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
-          }
-        }
-      }
-    }
-  }
-
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
 
@@ -1302,6 +1267,41 @@ void EpubReaderActivity::loop() {
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
     // Input has priority over both the build and idle rendering.
+    constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      // Built-in glyph buffers are freed at the end of the prewarm scope, so
+      // loading the next page here only repeats work. SD/TTF fonts may retain
+      // useful data across scopes and keep their existing prewarm behavior.
+      if (lock.ownsLock() && overlay == Overlay::None &&
+          (SETTINGS.sdFontFamilyName[0] != '\0' || !renderer.getSdCardFonts().empty() ||
+           !renderer.getTtfFonts().empty()) &&
+          section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
+#if FREEINK_DEVICE_PICCO
+          !(rasterPendingEntry && rasterPendingEntry->page == section->currentPage + 1) &&
+          !rasterCache.contains(section->currentPage + 1) &&
+#endif
+          millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
+          ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
+          (idlePrewarmSpine != currentSpineIndex || idlePrewarmPage != section->currentPage) &&
+          !hasPendingReaderInput()) {
+        idlePrewarmSpine = currentSpineIndex;
+        idlePrewarmPage = section->currentPage;
+        const int nextPage = section->currentPage + 1;
+        if (nextPage < static_cast<int>(section->pageCount)) {
+          if (const auto p = section->loadPage(nextPage)) {
+            if (auto* fcm = renderer.getFontCacheManager()) {
+              const auto t0 = millis();
+              auto scope = fcm->createPrewarmScope();
+              p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
+              scope.endScanAndPrewarm();
+              LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
+            }
+          }
+        }
+      }
+    }
+
     {
       RenderLock lock(RenderLock::Mode::Try);
       // At the watermark, renderBook starts the required build after releasing the radio.
