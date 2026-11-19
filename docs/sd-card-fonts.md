@@ -19,10 +19,9 @@ OTF files through File Transfer.
 
 ### Option 1: Download from device (recommended)
 
-1. Connect your CrossPoint reader to Wi-Fi
-2. Go to **Settings > Reader > Manage Fonts**
-3. Browse available font families and tap to download
-4. Downloaded fonts appear immediately in **Settings > Reader > Font Family**
+1. Go to **Settings > Reader > Manage Fonts**. CrossPoint connects to Wi-Fi if needed.
+2. Browse available font families and tap to download.
+3. Downloaded fonts appear immediately in **Settings > Reader > Font Family**.
 
 Each downloaded font file is checked for its declared size, checksum, and
 format before it replaces an installed file. A cancelled or failed download

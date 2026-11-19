@@ -47,7 +47,6 @@ class HttpDownloader {
    * Not thread-safe by design: one fetch runs at a time.
    */
   static int lastStatus();
-  static uint32_t lastTransportMillis();
 
   /**
    * True when the last answer came from a different origin (scheme, host or

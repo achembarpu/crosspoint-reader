@@ -16,7 +16,6 @@ def method(signature):
 loop_start = "void WifiSelectionActivity::loop()"
 loop = loop_start + source.split(loop_start, 1)[1].split("  // Reached once the hidden-network", 1)[0] + "}\n"
 code = r'''
-#include "WifiConnectionStatus.h"
 #include <algorithm>
 #include <cassert>
 #include <optional>
@@ -32,7 +31,7 @@ struct Store {
     return {};
   }
 } WIFI_STORE;
-struct Wifi { void disconnect() {} void scanDelete() {} } WiFi;
+namespace wifi { void cancelJoin() {} }
 struct MappedInputManager {
   enum class Button { Back, Confirm };
   bool back = false, confirm = false, tap = false;

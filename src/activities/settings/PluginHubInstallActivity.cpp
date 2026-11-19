@@ -3,7 +3,6 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <WiFi.h>
 
 #include <utility>
 
@@ -34,10 +33,7 @@ void PluginHubInstallActivity::onEnter() {
   CatalogActivity::onEnter();
 
   if (!showConfirmation) {
-    state = State::CHECK_WIFI;
-    statusMessage = tr(STR_CHECKING_WIFI);
-    requestUpdate();
-    checkAndConnectWifi();
+    connectForBrowse();
     return;
   }
 
@@ -55,10 +51,7 @@ void PluginHubInstallActivity::onEnter() {
       finish();
       return;
     }
-    state = State::CHECK_WIFI;
-    statusMessage = tr(STR_CHECKING_WIFI);
-    requestUpdate();
-    checkAndConnectWifi();
+    connectForBrowse();
   });
 }
 
@@ -109,8 +102,6 @@ HttpDownloader::DownloadError PluginHubInstallActivity::installPluginHub() {
 }
 
 void PluginHubInstallActivity::wifiSelectionCancelled() {
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
   ActivityResult result;
   result.isCancelled = true;
   setResult(std::move(result));
