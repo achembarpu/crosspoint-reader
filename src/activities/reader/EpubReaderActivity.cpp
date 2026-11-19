@@ -535,7 +535,6 @@ void EpubReaderActivity::synchronizeRasterSettings() {
 
 void EpubReaderActivity::idleRasterTick() {
   RenderLock lock(RenderLock::Mode::Try);
-  int touchX = 0, touchY = 0;
   if (!lock.ownsLock()) return;
   const auto internalHeap = HalMemory::getInternalHeap();
   if (rasterPreparedPage && (internalHeap.freeBytes < RASTER_PREPARED_FREE_RESERVE ||
@@ -562,8 +561,7 @@ void EpubReaderActivity::idleRasterTick() {
     return;
   }
   if (!renderer.hasFrameBuffer() || overlay != Overlay::None || !lastRenderCompleteMs ||
-      millis() - lastRenderCompleteMs < 100 || buttonContactClosed() || anyButtonPressed() ||
-      mappedInput.isScreenTouchHeld(touchX, touchY) || gpio.wasTouchActivity() || pendingManualTurn)
+      millis() - lastRenderCompleteMs < 100 || hasPendingReaderInput())
     return;
   if (renderer.getBufferSize() != 48000 || (SETTINGS.textAntiAliasing && !renderer.grayscaleCapabilities().supported()))
     return;
@@ -617,6 +615,8 @@ void EpubReaderActivity::idleRasterTick() {
 #if defined(SIMULATOR)
     LOG_DBG("ERS", "Page raster: begin page=%d current=%d load_alloc=%lums", target, current, millis() - loadStarted);
 #endif
+    // Let the main loop sample input between SD work and the first raster pass.
+    return;
   }
 
 #if defined(SIMULATOR)
@@ -2589,6 +2589,19 @@ void EpubReaderActivity::renderBook() {
 #if defined(SIMULATOR)
         LOG_DBG("ERS", "Page raster: reused prepared page=%d", section->currentPage);
 #endif
+      }
+      if (!p && rasterPendingEntry && rasterPendingEntry->page == section->currentPage) {
+        // An early turn can use the decoded page even when its pixels aren't ready.
+        if (internalHeap.freeBytes >= RASTER_PREPARED_FREE_RESERVE &&
+            internalHeap.largestBlockBytes >= RASTER_PREPARED_BLOCK_RESERVE) {
+          p = std::move(rasterPendingPage);
+#if defined(SIMULATOR)
+          LOG_DBG("ERS", "Page raster: reused pending page=%d", section->currentPage);
+#endif
+        }
+        rasterPendingPage.reset();
+        rasterPendingEntry = nullptr;
+        rasterStage = RasterStage::None;
       }
     }
 #endif
