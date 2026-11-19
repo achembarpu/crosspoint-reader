@@ -2138,7 +2138,7 @@ bool EpubReaderActivity::skipLoopDelay() {
 }
 
 void EpubReaderActivity::renderBook() {
-  currentPageLinks.clear();
+  currentPageLinks = {};
   if (!epub) return;
   // A radio start in flight takes ~50 KB while the stack comes up: the page waits for it rather than
   // take the heap beside it (X3: abort() in a page restore at free 22,676 B). About 20 ms, once a visit.
@@ -2709,7 +2709,7 @@ void EpubReaderActivity::renderBook() {
 #endif
     }
     if (!p) {
-      LOG_ERR("ERS", "Failed to load page from SD; preserving section cache");
+      LOG_ERR("ERS", "Failed to load page; preserving section cache");
       automaticPageTurnActive = false;
       pageReadFailed = true;
       nextPageNumber = section->currentPage;

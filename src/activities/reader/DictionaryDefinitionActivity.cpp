@@ -510,7 +510,7 @@ bool DictionaryDefinitionActivity::buildPlainSelectionPages() {
     heap = HalMemory::getDefaultHeap();
     const size_t pageBytes = (lastLine - firstLine) * (sizeof(PageLine) + sizeof(std::unique_ptr<PageElement>));
     if (heap.freeBytes < pageBytes + HEAP_HEADROOM || heap.largestBlockBytes < pageBytes) return false;
-    page->elements.reserve(lastLine - firstLine);
+    if (!page->elements.tryReserve(lastLine - firstLine)) return false;
     for (int row = firstLine; row < lastLine; ++row) {
       const auto& line = content.lines[row];
       if (!line.len) continue;
@@ -531,7 +531,7 @@ bool DictionaryDefinitionActivity::buildPlainSelectionPages() {
         LOG_ERR("DICT", "OOM: selection element (%u bytes)", static_cast<unsigned>(sizeof(PageLine)));
         return false;
       }
-      page->elements.push_back(std::move(element));
+      if (!page->elements.tryPushBack(std::move(element))) return false;
     }
     lookup->selectionPages.push_back(std::move(page));
   }

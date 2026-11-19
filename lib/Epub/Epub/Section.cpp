@@ -570,7 +570,7 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
     const auto status = build_->parser->parseStep();
     if (status == ChapterHtmlSlimParser::ParseStatus::Error) {
       LOG_ERR("SCT", "Parse error during incremental build");
-      abandonBuild();
+      abandonBuild(/*discardPartial=*/!build_->parser->hadLayoutOom());
       return false;
     }
     if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
@@ -888,7 +888,7 @@ bool Section::finalizeBuild() {
   // section cache with holes in the text, so abandon the build instead.
   if (!build_->parser->finishParse()) {
     LOG_ERR("SCT", "Parse finalize failed; abandoning section build");
-    abandonBuild();
+    abandonBuild(/*discardPartial=*/!build_->parser->hadLayoutOom());
     return false;
   }
 
@@ -971,7 +971,7 @@ void Section::abandonBuild(const bool discardPartial) {
     file.close();
     Storage.remove(binTmpPath().c_str());
   }
-  // Parse errors discard the old partial; setup failures keep it readable for a retry.
+  // Keep the old partial when setup or transient layout allocation fails.
   if (discardPartial && Storage.exists(filePath.c_str())) {
     Storage.remove(filePath.c_str());
   }

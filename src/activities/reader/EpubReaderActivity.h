@@ -1,8 +1,7 @@
 #pragma once
 
 #include <Epub.h>
-#include <Epub/FootnoteEntry.h>
-#include <Epub/PageLink.h>
+#include <Epub/Page.h>
 #include <Epub/Section.h>
 #include <HalMemory.h>
 
@@ -164,8 +163,8 @@ class EpubReaderActivity final : public ReaderActivity {
   EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
 
   // Footnote support
-  std::vector<FootnoteEntry> currentPageFootnotes;
-  std::vector<PageLink> currentPageLinks;
+  Page::Footnotes currentPageFootnotes;
+  Page::Links currentPageLinks;
   int currentPageLinkMarginLeft = 0;
   int currentPageLinkMarginTop = 0;
   struct SavedPosition {

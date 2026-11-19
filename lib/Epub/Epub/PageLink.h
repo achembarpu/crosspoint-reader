@@ -15,7 +15,7 @@ struct PageLink {
   int16_t height = 0;
 
   // Zero the whole buffer: Page::serialize writes all of href, not just the string.
-  PageLink() : href{} {}
+  PageLink() noexcept : href{} {}
 
   bool contains(const int pageX, const int pageY, const int slop, const int minWidth) const {
     const int horizontalSlop = std::max(slop, (minWidth - width) / 2);

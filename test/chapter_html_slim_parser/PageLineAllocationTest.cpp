@@ -1,4 +1,6 @@
 #include <Epub/Page.h>
+#include <Epub/parsers/ChapterHtmlSlimParser.h>
+#include <GfxRenderer.h>
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -8,6 +10,7 @@
 
 namespace {
 int failNothrowAfter = -1;
+size_t failArrayBytes = 0;
 bool failAllocation() {
   if (failNothrowAfter < 0) return false;
   if (failNothrowAfter-- > 0) return false;
@@ -25,6 +28,10 @@ void* operator new(size_t size, const std::nothrow_t&) noexcept {
   }
 }
 void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+  if (failArrayBytes != 0 && size == failArrayBytes) {
+    failArrayBytes = 0;
+    return nullptr;
+  }
   if (failAllocation()) return nullptr;
   try {
     return ::operator new[](size);
@@ -44,8 +51,8 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
   const std::vector<EpdFontFamily::Style> styles(20, EpdFontFamily::REGULAR);
   std::vector<std::string> ruby(20);
   ruby[18] = "ruby";
-  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{},
-                                           std::vector<uint16_t>{}, BlockStyle{}, ruby);
+  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{},
+                                           BlockStyle{}, ruby);
   ASSERT_TRUE(block->valid());
   PageLine original(std::move(block), 3, 7);
   {
@@ -104,8 +111,8 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
     EXPECT_FALSE(HalFileTest::failNextSeek);
   }
   {
-    auto sizedBlock = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{},
-                                                   std::vector<uint16_t>{});
+    auto sizedBlock =
+        std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
     const uint8_t slots[20] = {1};
     const int32_t fonts[TextBlock::MAX_WORD_FONTS] = {17, 0, 0};
     ASSERT_TRUE(sizedBlock->setWordFonts(slots, fonts));
@@ -134,4 +141,77 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
   }
   std::filesystem::remove(path);
   std::filesystem::remove(outputPath);
+}
+
+TEST(PageRecordAllocation, FailedCacheReadReturnsNoPageAndCanRetry) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-record-allocation.bin";
+  Page original;
+  for (int i = 0; i < 257; ++i) {
+    ASSERT_TRUE(original.elements.tryPushBack(std::make_unique<PageHorizontalRule>(20, 2, 1, i)));
+  }
+  ASSERT_TRUE(original.addFootnote("1", "chapter.xhtml#note"));
+  ASSERT_EQ(original.addLink("chapter.xhtml#note", 1, 2, 3, 4), Page::LinkResult::Added);
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(original.serialize(file));
+  }
+  // The first two allocations are the Page and its initial element array.
+  for (int fail : {0, 1}) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    failNothrowAfter = fail;
+    EXPECT_EQ(Page::deserialize(file), nullptr);
+    EXPECT_EQ(failNothrowAfter, -1);
+  }
+  // After 256 decoded elements, fail growth, then fail each of the two optional lists.
+  for (int fail : {259, 260, 261}) {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    failNothrowAfter = fail;
+    EXPECT_EQ(Page::deserialize(file), nullptr) << fail;
+    EXPECT_EQ(failNothrowAfter, -1);
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    const auto restored = Page::deserialize(file);
+    ASSERT_NE(restored, nullptr);
+    ASSERT_EQ(restored->elements.size(), 257u);
+    EXPECT_EQ(restored->elements.back()->yPos, 256);
+    ASSERT_EQ(restored->footnotes.size(), 1u);
+    EXPECT_STREQ(restored->footnotes[0].number, "1");
+    ASSERT_EQ(restored->links.size(), 1u);
+    EXPECT_STREQ(restored->links[0].href, "chapter.xhtml#note");
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(PageRecordAllocation, LinkStorageFailureStopsLayoutWithoutEmittingPartialPage) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-link-allocation.xhtml";
+  {
+    std::ofstream html(path);
+    html << "<html><body><p>Before <a href='#note'>note</a> after.</p></body></html>";
+  }
+  GfxRenderer renderer;
+  const std::string input = path.string();
+  for (bool fail : {true, false}) {
+    size_t emitted = 0;
+    ChapterHtmlSlimParser parser(
+        nullptr, input, renderer, 0, 1.0f, false, 0, 350, 350, false, false,
+        [&emitted](std::unique_ptr<Page> page, uint16_t, uint16_t, uint32_t) {
+          ++emitted;
+          ASSERT_NE(page, nullptr);
+          ASSERT_EQ(page->links.size(), 1u);
+          EXPECT_STREQ(page->links[0].href, "#note");
+        },
+        false, "", "", 2);
+    if (fail) failArrayBytes = sizeof(PageLink);
+    EXPECT_EQ(parser.parseAndBuildPages(), !fail);
+    EXPECT_EQ(parser.hadLayoutOom(), fail);
+    EXPECT_EQ(emitted, fail ? 0u : 1u);
+    EXPECT_EQ(failArrayBytes, 0u);
+    failArrayBytes = 0;
+  }
+  std::filesystem::remove(path);
 }

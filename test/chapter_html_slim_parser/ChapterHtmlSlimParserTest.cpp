@@ -229,13 +229,15 @@ TEST(ImageSourcePosition, ReadsTaggedNamesAndFindsImagesAfterText) {
     EXPECT_FALSE(ImageBlock(name, "book.gif", 1, 1).getSourcePosition()) << name;
   }
   Page page;
-  page.elements.push_back(image("/cache/img_7_x123_0.gif"));
+  ASSERT_TRUE(page.elements.tryPushBack(image("/cache/img_7_x123_0.gif")));
   ASSERT_TRUE(page.leadingImageSourcePosition());
   EXPECT_TRUE(page.containsImageSourcePosition({123, 0}));
   EXPECT_FALSE(page.containsImageSourcePosition({123, 1}));
-  page.elements.insert(page.elements.begin(), std::make_unique<PageHorizontalRule>(10, 1, 0, 0));
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageHorizontalRule>(10, 1, 0, 0)));
+  std::swap(page.elements[0], page.elements[1]);
   EXPECT_TRUE(page.leadingImageSourcePosition());
-  page.elements.insert(page.elements.begin(), std::make_unique<PageLine>(nullptr, 0, 0));
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageLine>(nullptr, 0, 0)));
+  std::rotate(page.elements.begin(), page.elements.end() - 1, page.elements.end());
   EXPECT_FALSE(page.leadingImageSourcePosition());
   EXPECT_TRUE(page.containsImageSourcePosition({123, 0}));
 }
@@ -700,9 +702,9 @@ TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) 
 TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
   const auto path = std::filesystem::temp_directory_path() / "crosspoint-truncated-page-cache.bin";
   Page page;
-  page.elements.push_back(std::make_unique<PageHorizontalRule>(20, 2, 3, 4));
-  ASSERT_TRUE(page.addLink("chapter.xhtml", 1, 2, 3, 4));
-  page.addFootnote("1", "chapter.xhtml#note");
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageHorizontalRule>(20, 2, 3, 4)));
+  ASSERT_EQ(page.addLink("chapter.xhtml", 1, 2, 3, 4), Page::LinkResult::Added);
+  ASSERT_TRUE(page.addFootnote("1", "chapter.xhtml#note"));
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
@@ -733,13 +735,13 @@ TEST(SectionPageWrite, RejectsEveryFailedWriteWithoutPublishingSuccess) {
   const std::vector<EpdFontFamily::Style> styles{EpdFontFamily::REGULAR};
   auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
   ASSERT_TRUE(block->valid());
-  page.elements.push_back(std::make_unique<PageLine>(std::move(block), -12, 37));
-  page.elements.push_back(std::make_unique<PageHorizontalRule>(20, 2, 3, 4));
-  page.elements.push_back(std::make_unique<PageDropCap>(1, 256, EpdFontFamily::REGULAR, "A", 1, 2));
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageLine>(std::move(block), -12, 37)));
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageHorizontalRule>(20, 2, 3, 4)));
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageDropCap>(1, 256, EpdFontFamily::REGULAR, "A", 1, 2)));
   const CssBorderSide sides[4]{};
-  page.elements.push_back(std::make_unique<PageBorderBox>(10, 12, sides, true, 2, 3));
-  ASSERT_TRUE(page.addLink("chapter.xhtml", 1, 2, 3, 4));
-  page.addFootnote("1", "chapter.xhtml#note");
+  ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageBorderBox>(10, 12, sides, true, 2, 3)));
+  ASSERT_EQ(page.addLink("chapter.xhtml", 1, 2, 3, 4), Page::LinkResult::Added);
+  ASSERT_TRUE(page.addFootnote("1", "chapter.xhtml#note"));
   size_t writes = 0;
   {
     HalFile file;
@@ -2678,11 +2680,11 @@ TEST_F(ChapterWidowOrphanTest, CarriedReferenceKeepsItsFootnote) {
     parser.recentLineCount = 2;
     parser.recentLineOffsets[0] = 0;
     parser.recentLineOffsets[1] = 10;
-    parser.currentPage->addFootnote("1", "#note");
-    parser.currentPage->addFootnote("2", "#other");
-    parser.currentPage->addLink("#note", 0, 16, 8, 16);
-    parser.currentPage->addLink("#other", 8, 0, 8, 16);
-    if (repeated) parser.currentPage->addLink("#note", 0, 0, 8, 16);
+    ASSERT_TRUE(parser.currentPage->addFootnote("1", "#note"));
+    ASSERT_TRUE(parser.currentPage->addFootnote("2", "#other"));
+    ASSERT_EQ(parser.currentPage->addLink("#note", 0, 16, 8, 16), Page::LinkResult::Added);
+    ASSERT_EQ(parser.currentPage->addLink("#other", 8, 0, 8, 16), Page::LinkResult::Added);
+    if (repeated) ASSERT_EQ(parser.currentPage->addLink("#note", 0, 0, 8, 16), Page::LinkResult::Added);
     ASSERT_TRUE(parser.canCarry(1));
     parser.breakPageCarryingLines(1, 1, 20);
     ASSERT_EQ(pages.size(), 1u);
@@ -2706,9 +2708,9 @@ TEST_F(ChapterWidowOrphanTest, CarriedLinksKeepOrderAndCoordinates) {
   parser.recentLineCount = 2;
   parser.recentLineOffsets[0] = 0;
   parser.recentLineOffsets[1] = 10;
-  ASSERT_TRUE(parser.currentPage->addLink("#stay", 1, 0, 8, 16));
-  ASSERT_TRUE(parser.currentPage->addLink("#first", 2, 16, 9, 12));
-  ASSERT_TRUE(parser.currentPage->addLink("#second", 3, 20, 10, 12));
+  ASSERT_EQ(parser.currentPage->addLink("#stay", 1, 0, 8, 16), Page::LinkResult::Added);
+  ASSERT_EQ(parser.currentPage->addLink("#first", 2, 16, 9, 12), Page::LinkResult::Added);
+  ASSERT_EQ(parser.currentPage->addLink("#second", 3, 20, 10, 12), Page::LinkResult::Added);
   ASSERT_TRUE(parser.canCarry(1));
   parser.breakPageCarryingLines(1, 1, 20);
   ASSERT_EQ(pages.size(), 1u);
@@ -2730,8 +2732,8 @@ TEST_F(ChapterWidowOrphanTest, StopAfterEmittingPageDiscardsCarriedLinks) {
   parser.recentLineCount = 2;
   parser.recentLineOffsets[0] = 0;
   parser.recentLineOffsets[1] = 10;
-  ASSERT_TRUE(parser.currentPage->addLink("#stay", 1, 0, 8, 16));
-  ASSERT_TRUE(parser.currentPage->addLink("#carry", 2, 16, 9, 12));
+  ASSERT_EQ(parser.currentPage->addLink("#stay", 1, 0, 8, 16), Page::LinkResult::Added);
+  ASSERT_EQ(parser.currentPage->addLink("#carry", 2, 16, 9, 12), Page::LinkResult::Added);
   parser.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
     pages.push_back(std::move(page));
     parser.requestStop();
@@ -3427,7 +3429,7 @@ TEST(TextSpacingLayout, CachedPageRestoresSpacing) {
       [&](std::unique_ptr<TextBlock> line, auto) {
         ++lines;
         Page page;
-        page.elements.push_back(std::make_unique<PageLine>(std::move(line), 4, 12));
+        ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageLine>(std::move(line), 4, 12)));
         const auto* original = static_cast<const PageLine&>(*page.elements[0]).getBlock();
         {
           HalFile file;
