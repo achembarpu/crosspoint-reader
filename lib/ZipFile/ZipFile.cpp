@@ -34,6 +34,37 @@ uint32_t readLe32(const uint8_t* bytes) {
   return value;
 }
 
+// One buffer serves both the sequential window and the callback's contiguous name.
+class CentralDirectoryReader {
+ public:
+  static constexpr size_t BUFFER_SIZE = 255;  // Previously the usable bytes of itemName.
+
+  CentralDirectoryReader(HalFile& file, size_t end) : file(file), end(end) {}
+
+  const uint8_t* read(size_t offset, size_t count, bool prefetch) {
+    if (count == 0) return buffer;
+    const size_t consumed = offset - start;  // Requests move forward through the directory.
+    const size_t available = consumed < length ? length - consumed : 0;
+    if (count <= available) return buffer + consumed;
+
+    const size_t readOffset = offset + available;
+    if (available) memmove(buffer, buffer + consumed, available);
+    if ((length == 0 || readOffset != start + length) && !file.seek(readOffset)) return nullptr;
+    const size_t requested = prefetch ? std::min(sizeof(buffer) - available, end - readOffset) : count - available;
+    if (file.read(buffer + available, requested) != static_cast<int>(requested)) return nullptr;
+    start = offset;
+    length = available + requested;
+    return buffer;
+  }
+
+ private:
+  HalFile& file;
+  const size_t end;
+  size_t start = 0;
+  size_t length = 0;
+  uint8_t buffer[BUFFER_SIZE];
+};
+
 // RAII zip: opens the zip if not already open, closes on destruction only if
 // it performed the open.  Removes the wasOpen/close boilerplate from every method.
 class ScopedOpenClose final {
@@ -240,6 +271,46 @@ long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
   return fileOffset + localHeaderSize + filenameLength + extraOffset;
 }
 
+bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
+  const ScopedOpenClose zip{*this};
+  if (!zip || !loadZipDetails()) return false;
+
+  size_t offset = zipDetails.centralDirOffset;
+  const size_t fileSize = file.size();
+  if (offset > fileSize || zipDetails.centralDirSize > fileSize - offset) return false;
+  const size_t end = offset + zipDetails.centralDirSize;
+  CentralDirectoryReader reader(file, end);
+  bool prefetchHeader = false;
+  bool previousCompact = false;
+  size_t entries = 0;
+  while (end - offset >= CENTRAL_HEADER_BYTES) {
+    const auto* header = reader.read(offset, CENTRAL_HEADER_BYTES, prefetchHeader);
+    if (!header) return false;
+    if (readLe32(header) != CENTRAL_HEADER_SIGNATURE) break;
+
+    const size_t nameLen = readLe16(header + 28);
+    const size_t recordSize = CENTRAL_HEADER_BYTES + nameLen + readLe16(header + 30) + readLe16(header + 32);
+    if (recordSize > end - offset) return false;
+
+    // Wait for consecutive compact records so an isolated short entry
+    // between large gaps does not restart read-ahead.
+    const bool compact = recordSize < CentralDirectoryReader::BUFFER_SIZE;
+    prefetchHeader = previousCompact && compact;
+    previousCompact = compact;
+    if (nameLen <= CentralDirectoryReader::BUFFER_SIZE) {
+      const uint32_t crc = readLe32(header + 16);
+      const uint32_t compressedSize = readLe32(header + 20);
+      const auto* name = reader.read(offset + CENTRAL_HEADER_BYTES, nameLen, prefetchHeader);
+      if (!name) return false;
+      visit(context, {reinterpret_cast<const char*>(name), nameLen}, crc, compressedSize);
+    }
+    offset += recordSize;
+    ++entries;
+  }
+  // The 16-bit end-record count can saturate. The directory size bounds the scan.
+  return entries >= zipDetails.totalEntries;
+}
+
 bool ZipFile::loadZipDetails() {
   if (zipDetails.isSet) {
     return true;
@@ -263,14 +334,16 @@ bool ZipFile::loadZipDetails() {
     return false;
   }
 
-  file.seek(fileSize - scanRange);
-  file.read(buffer, scanRange);
+  if (!file.seek(fileSize - scanRange) || file.read(buffer, scanRange) != scanRange) {
+    free(buffer);
+    return false;
+  }
 
   // Scan backwards for the signature
   int foundOffset = -1;
   for (int i = scanRange - 22; i >= 0; i--) {
     constexpr uint32_t signature = 0x06054b50;
-    if (*reinterpret_cast<uint32_t*>(&buffer[i]) == signature) {
+    if (readLe32(buffer + i) == signature) {
       foundOffset = i;
       break;
     }
@@ -285,9 +358,10 @@ bool ZipFile::loadZipDetails() {
   // Now extract the values we need from the EOCD record
   // Relative positions within EOCD:
   // Offset 10: Total number of entries (2 bytes)
-  // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
-  zipDetails.totalEntries = *reinterpret_cast<uint16_t*>(&buffer[foundOffset + 10]);
-  zipDetails.centralDirOffset = *reinterpret_cast<uint32_t*>(&buffer[foundOffset + 16]);
+  // Offsets 12 and 16: central directory size and start.
+  zipDetails.totalEntries = readLe16(buffer + foundOffset + 10);
+  zipDetails.centralDirSize = readLe32(buffer + foundOffset + 12);
+  zipDetails.centralDirOffset = readLe32(buffer + foundOffset + 16);
   zipDetails.isSet = true;
 
   free(buffer);

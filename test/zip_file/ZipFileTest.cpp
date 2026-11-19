@@ -41,9 +41,9 @@ void putBytes(std::vector<uint8_t>& out, const std::string& bytes) {
 class ZipBuilder {
  public:
   ZipBuilder& addStored(const std::string& name, const std::string& content, const std::string& extra = "",
-                        const std::string& comment = "") {
+                        const std::string& comment = "", const uint32_t crc = 0) {
     entries.push_back({name, std::vector<uint8_t>(content.begin(), content.end()),
-                       static_cast<uint32_t>(content.size()), METHOD_STORED, extra, comment, 0});
+                       static_cast<uint32_t>(content.size()), METHOD_STORED, extra, comment, 0, crc});
     return *this;
   }
 
@@ -61,7 +61,7 @@ class ZipBuilder {
       putLe16(out, 0);   // flags
       putLe16(out, entry.method);
       putLe32(out, 0);  // time + date
-      putLe32(out, 0);  // crc, not checked by the reader
+      putLe32(out, entry.crc);
       putLe32(out, static_cast<uint32_t>(entry.data.size()));
       putLe32(out, entry.uncompressedSize);
       putLe16(out, static_cast<uint16_t>(entry.name.size()));
@@ -78,7 +78,7 @@ class ZipBuilder {
       putLe16(out, 0);   // flags
       putLe16(out, entry.method);
       putLe32(out, 0);  // time + date
-      putLe32(out, 0);  // crc
+      putLe32(out, entry.crc);
       putLe32(out, static_cast<uint32_t>(entry.data.size()));
       putLe32(out, entry.uncompressedSize);
       putLe16(out, static_cast<uint16_t>(entry.name.size()));
@@ -115,6 +115,7 @@ class ZipBuilder {
     std::string extra;
     std::string comment;
     uint32_t localOffset;
+    uint32_t crc = 0;
   };
   std::vector<Entry> entries;
 };
@@ -288,6 +289,45 @@ TEST_F(ZipFileTest, MissingNamesFailWithoutBreakingLaterLookups) {
   EXPECT_FALSE(zip.getInflatedFileSize("missing.txt", &size));
   EXPECT_EQ(sizeOf(zip, "one.txt"), 1u);
   EXPECT_EQ(nullptr, zip.readFileToMemory("missing.txt"));
+}
+
+TEST_F(ZipFileTest, EnumeratesIdentitiesAcrossWindowAndRecordBoundaries) {
+  const std::string maxName(255, 'n');
+  const std::string tooLongName(256, 'n');
+  ZipBuilder builder;
+  builder.addStored("first.css", "a", "", "", 0x01020304)
+      .addStored(maxName, "bb", std::string(2048, 'x'), "comment", 0x546780fe)
+      .addStored(tooLongName, "skip")
+      .addDeflated("last.css", DEFLATED_BYTES, DEFLATED_TEXT.size());
+  install(builder);
+
+  ZipFile zip(path);
+  std::vector<std::string> names;
+  std::vector<uint32_t> crcs;
+  std::vector<uint32_t> sizes;
+  ASSERT_TRUE(zip.enumerateFileEntries([&](std::string_view name, uint32_t crc, uint32_t compressedSize) {
+    names.emplace_back(name);
+    crcs.push_back(crc);
+    sizes.push_back(compressedSize);
+  }));
+  EXPECT_EQ(names, (std::vector<std::string>{"first.css", maxName, "last.css"}));
+  EXPECT_EQ(crcs, (std::vector<uint32_t>{0x01020304, 0x546780fe, 0}));
+  EXPECT_EQ(sizes, (std::vector<uint32_t>{1, 2, static_cast<uint32_t>(DEFLATED_BYTES.size())}));
+  EXPECT_FALSE(zip.isOpen());
+}
+
+TEST_F(ZipFileTest, RejectsAnIncompleteIdentityScanAfterAValidEntry) {
+  ZipBuilder builder;
+  auto bytes = builder.addStored("first.css", "a").addStored("second.css", "b").build();
+  constexpr size_t secondNameLengthOffset = 46 + sizeof("first.css") - 1 + 28;
+  bytes[builder.centralDirOffset + secondNameLengthOffset + 1] = 0xff;
+  Storage.setFile(path, std::move(bytes));
+
+  ZipFile zip(path);
+  std::vector<std::string> names;
+  EXPECT_FALSE(zip.enumerateFilePaths([&](std::string_view name) { names.emplace_back(name); }));
+  EXPECT_EQ(names, (std::vector<std::string>{"first.css"}));
+  EXPECT_FALSE(zip.isOpen());
 }
 
 TEST_F(ZipFileTest, SkipsOversizedNamesAndEntriesWithExtraFieldsAndComments) {
