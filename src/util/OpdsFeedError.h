@@ -5,6 +5,7 @@
 enum class OpdsFeedError {
   Unreachable,   // DNS, TCP, TLS or timeout: no HTTP response at all
   Unauthorized,  // 401: the catalog wants credentials, or different ones
+  Forbidden,     // 403: the server denied access to the catalog
   Redirected,    // 401 from another origin after a redirect, where credentials are withheld
   ServerError,   // 5xx, including Cloudflare's 530 for an origin tunnel that is down
   Other,         // anything else; the generic "failed to fetch"
@@ -14,6 +15,7 @@ enum class OpdsFeedError {
 constexpr OpdsFeedError classifyFeedFailure(const int status, const bool redirected = false) {
   if (status <= 0) return OpdsFeedError::Unreachable;
   if (status == 401) return redirected ? OpdsFeedError::Redirected : OpdsFeedError::Unauthorized;
+  if (status == 403) return OpdsFeedError::Forbidden;
   if (status >= 500) return OpdsFeedError::ServerError;
   return OpdsFeedError::Other;
 }
