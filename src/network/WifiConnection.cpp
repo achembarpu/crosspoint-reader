@@ -13,7 +13,7 @@ namespace {
 unsigned users = 0;
 bool idle = false;
 uint32_t idleSince = 0;
-constexpr uint32_t IDLE_MS = 15000;
+constexpr uint32_t IDLE_MS = 30000;
 }  // namespace
 
 bool isReady() {
