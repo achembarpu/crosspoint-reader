@@ -1,23 +1,22 @@
 #include "WifiSelectionActivity.h"
 
 #include <GfxRenderer.h>
-#include <HalClock.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <TrustedTime.h>
 #include <WiFi.h>
 #include <esp_mac.h>
+#ifndef SIMULATOR
+#include <esp_wifi.h>
+#endif
 
 #include <algorithm>
 
-#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
-#include "WifiConnectionStatus.h"
 #include "WifiCredentialStore.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
 
@@ -75,16 +74,7 @@ void WifiSelectionActivity::onPromptEvent(const fui::ActionEvent& event, void* u
   if (self->state == WifiSelectionState::FORGET_PROMPT) {
     self->forgetPromptSelection = event.value;
     self->app.clearTapFlash();  // the action leaves this screen
-    if (self->forgetPromptSelection == 1) {
-      RenderLock lock(*self);
-      WIFI_STORE.removeCredential(self->selectedSSID);
-      const auto network = find_if(self->networks.begin(), self->networks.end(),
-                                   [self](const WifiNetworkInfo& net) { return net.ssid == self->selectedSSID; });
-      if (network != self->networks.end()) {
-        network->hasSavedPassword = false;
-      }
-    }
-    self->startWifiScan();
+    self->finishForgetPrompt(self->forgetPromptSelection == 1);
   }
 }
 
@@ -166,18 +156,15 @@ void WifiSelectionActivity::onEnter() {
 void WifiSelectionActivity::onExit() {
   Activity::onExit();
 
-  LOG_DBG("WIFI", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
-
-  // Stop any ongoing WiFi scan
-  LOG_DBG("WIFI", "Deleting WiFi scan...");
-  WiFi.scanDelete();
-  LOG_DBG("WIFI", "Free heap after scanDelete: %d bytes", ESP.getFreeHeap());
-
-  // Note: We do NOT disconnect WiFi here - the parent activity
-  // (CrossPointWebServerActivity) manages WiFi connection state. We just clean
-  // up the scan and task.
-
-  LOG_DBG("WIFI", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+  if (state == WifiSelectionState::SCANNING) {
+#ifndef SIMULATOR
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) esp_wifi_scan_stop();
+#endif
+    WiFi.scanDelete();
+  }
+  if (state == WifiSelectionState::CONNECTING || state == WifiSelectionState::AUTO_CONNECTING) {
+    wifi::cancelJoin();
+  }
 }
 
 void WifiSelectionActivity::startWifiScan(const bool autoScan) {
@@ -191,17 +178,8 @@ void WifiSelectionActivity::startWifiScan(const bool autoScan) {
   networkRowItems.clear();
   requestUpdate();
 
-  // Set WiFi mode to station
-  WiFi.mode(WIFI_STA);
-  scanRetriesLeft = SCAN_RETRIES;
-  requestScan();
-}
-
-void WifiSelectionActivity::requestScan() {
-  WiFi.disconnect();
-  delay(100);
-  scanRequestedAt = millis();
-  WiFi.scanNetworks(true);  // true = async scan
+  wifi::enableStation();
+  WiFi.scanNetworks(true);
 }
 
 void WifiSelectionActivity::processWifiScanResults() {
@@ -309,9 +287,12 @@ void WifiSelectionActivity::rebuildNetworkRowItems() {
   networkStatuses.assign(networks.size(), std::string());
   networkRowItems.clear();
   networkRowItems.reserve(networks.size());
+  const String activeSsid = wifi::isReady() ? WiFi.SSID() : String();
   for (size_t i = 0; i < networks.size(); i++) {
     const auto& network = networks[i];
-    if (!network.isHiddenPlaceholder) {
+    if (!network.isHiddenPlaceholder && activeSsid == network.ssid.c_str()) {
+      networkStatuses[i] = tr(STR_CONNECTED);
+    } else if (!network.isHiddenPlaceholder) {
       networkStatuses[i] = std::string(network.hasSavedPassword ? "+ " : "") + (network.isEncrypted ? "* " : "") +
                            getSignalStrengthIndicator(network.rssi);
     }
@@ -344,11 +325,11 @@ void WifiSelectionActivity::selectNetwork(const int index) {
 
   // Check if we have saved credentials for this network
   const auto savedCred = WIFI_STORE.findCredential(selectedSSID);
-  if (savedCred && !savedCred->password.empty()) {
-    // Use saved password - connect directly
+  if (savedCred && (!selectedRequiresPassword || !savedCred->password.empty())) {
+    // Use saved credentials - connect directly
     enteredPassword = savedCred->password;
     usedSavedPassword = true;
-    LOG_DBG("WiFi", "Using saved password for %s, length: %zu", selectedSSID.c_str(), enteredPassword.size());
+    LOG_DBG("WIFI", "Using saved credentials for %s", selectedSSID.c_str());
     attemptConnection();
     return;
   }
@@ -359,6 +340,20 @@ void WifiSelectionActivity::selectNetwork(const int index) {
     // Connect directly for open networks
     attemptConnection();
   }
+}
+
+void WifiSelectionActivity::finishForgetPrompt(const bool forget) {
+  if (forget) {
+    RenderLock lock(*this);
+    WIFI_STORE.removeCredential(selectedSSID);
+    if (wifi::isReady() && WiFi.SSID() == selectedSSID.c_str()) wifi::stop();
+    const auto network = std::find_if(networks.begin(), networks.end(),
+                                      [this](const WifiNetworkInfo& net) { return net.ssid == selectedSSID; });
+    if (network != networks.end()) network->hasSavedPassword = false;
+    rebuildNetworkRowItems();
+  }
+  state = WifiSelectionState::NETWORK_LIST;
+  requestUpdate();
 }
 
 void WifiSelectionActivity::promptPasswordEntry() {
@@ -443,7 +438,7 @@ bool WifiSelectionActivity::tryNextSavedNetworkFromScan() {
 
 void WifiSelectionActivity::handleAutoConnectFailure() {
   LOG_DBG("WIFI", "Saved network failed: %s", selectedSSID.c_str());
-  WiFi.disconnect();
+  wifi::cancelJoin();
 
   if (!networks.empty()) {
     if (tryNextSavedNetworkFromScan()) {
@@ -464,7 +459,7 @@ void WifiSelectionActivity::handleAutoConnectFailure() {
 
 void WifiSelectionActivity::showNetworkListFromAutoConnect() {
   LOG_DBG("WIFI", "User requested manual network list");
-  WiFi.disconnect();
+  wifi::cancelJoin();
   autoConnecting = false;
   manualNetworkListRequested = true;
 
@@ -481,37 +476,13 @@ void WifiSelectionActivity::showNetworkListFromAutoConnect() {
 
 void WifiSelectionActivity::attemptConnection() {
   state = autoConnecting ? WifiSelectionState::AUTO_CONNECTING : WifiSelectionState::CONNECTING;
-  connectionStartTime = millis();
   connectedIP.clear();
   connectionError.clear();
   requestUpdate();
 
-  WiFi.persistent(false);  // Credentials are managed by WifiCredentialStore; suppress SDK NVS auto-connect
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true, true);  // Abort any in-progress SDK auto-connect and clear NVS-saved SSID
-  delay(100);
-
-  // Scan all channels so networks with multiple APs use the strongest matching
-  // BSSID instead of the first match found by the framework's default fast scan.
-  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
-  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-
-  // Set hostname so routers show "CrossPoint-Reader-AABBCCDDEEFF" instead of "esp32-XXXXXXXXXXXX"
-  uint8_t mac[6] = {};
-  const esp_err_t macResult = esp_read_mac(mac, ESP_MAC_WIFI_STA);
-  if (macResult == ESP_OK) {
-    char hostname[sizeof("CrossPoint-Reader-") + 12];
-    snprintf(hostname, sizeof(hostname), "CrossPoint-Reader-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3],
-             mac[4], mac[5]);
-    WiFi.setHostname(hostname);
-  } else {
-    LOG_ERR("WIFI", "Failed to read station MAC for hostname (err=%d)", static_cast<int>(macResult));
-  }
-
-  if (selectedRequiresPassword && !enteredPassword.empty()) {
-    WiFi.begin(selectedSSID.c_str(), enteredPassword.c_str());
-  } else {
-    WiFi.begin(selectedSSID.c_str());
+  // Selecting the active network from Settings should leave it up.
+  if (!wifi::isReady() || WiFi.SSID() != selectedSSID.c_str()) {
+    join.start(selectedSSID.c_str(), selectedRequiresPassword ? enteredPassword.c_str() : nullptr);
   }
 }
 
@@ -520,9 +491,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
     return;
   }
 
-  const wl_status_t status = WiFi.status();
-  const WifiConnectionOutcome outcome =
-      wifiConnectionOutcome(status, millis() - connectionStartTime, WIFI_CONNECTION_TIMEOUT_MS);
+  const auto outcome = join.poll(selectedSSID.c_str());
 
   if (outcome == WifiConnectionOutcome::Connected) {
     // Successfully connected
@@ -542,43 +511,19 @@ void WifiSelectionActivity::checkConnectionStatus() {
             WiFi.RSSI());
 #endif
 
-    // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
-    // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > System > Clock > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
-      if (halClock.syncFromNTP()) {
-        SETTINGS.clockHasBeenSynced = 1;
-        SETTINGS.saveToFile();
-      }
-    }
-
-    // Every station join is a chance to snap the loan-clock floor to real
-    // time (non-blocking; see TrustedTime).
     trustedtime::startSync();
 
-    // Save this as the last connected network - SD card operations need lock as
-    // we use SPI for both
     {
       RenderLock lock(*this);
       WIFI_STORE.setLastConnectedSsid(selectedSSID);
     }
 
-    // Every station join is a window where plugin senders are deliverable, so
-    // drain the plugin outboxes here (web server up and sleep entry are the
-    // other such moments). Cheap no-op when nothing is queued.
-    pluginevents::drain(&renderer);
-
-    // If we entered a new password, ask if user wants to save it
-    // Otherwise, immediately complete so parent can start web server
     if (!usedSavedPassword && !enteredPassword.empty()) {
       state = WifiSelectionState::SAVE_PROMPT;
       savePromptSelection = 0;  // Default to "Yes"
       requestUpdate();
     } else {
-      // Using saved password or open network - complete immediately
-      LOG_DBG("WIFI",
-              "Connected with saved/open credentials, "
-              "completing immediately");
+      LOG_DBG("WIFI", "Connected with saved/open credentials");
       onComplete(true);
     }
     return;
@@ -586,7 +531,6 @@ void WifiSelectionActivity::checkConnectionStatus() {
 
   if (outcome == WifiConnectionOutcome::Failed || outcome == WifiConnectionOutcome::NetworkNotFound ||
       outcome == WifiConnectionOutcome::TimedOut) {
-    if (outcome != WifiConnectionOutcome::Failed) WiFi.disconnect();
     connectionError = tr(STR_ERROR_GENERAL_FAILURE);
     if (outcome == WifiConnectionOutcome::NetworkNotFound) {
       connectionError = tr(STR_ERROR_NETWORK_NOT_FOUND);
@@ -597,6 +541,7 @@ void WifiSelectionActivity::checkConnectionStatus() {
       handleAutoConnectFailure();
       return;
     }
+    wifi::cancelJoin();
     state = WifiSelectionState::CONNECTION_FAILED;
     requestUpdate();
     return;
@@ -607,7 +552,6 @@ void WifiSelectionActivity::loop() {
   // Check scan progress
   if (state == WifiSelectionState::SCANNING) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      WiFi.scanDelete();
       onComplete(false);
       return;
     }
@@ -626,12 +570,11 @@ void WifiSelectionActivity::loop() {
 
   // Check connection progress
   if (state == WifiSelectionState::CONNECTING || state == WifiSelectionState::AUTO_CONNECTING) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      onComplete(false);
+      return;
+    }
     if (state == WifiSelectionState::AUTO_CONNECTING) {
-      if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-        WiFi.disconnect();
-        onComplete(false);
-        return;
-      }
       int tapX = 0;
       int tapY = 0;
       if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(tapX, tapY)) {
@@ -646,7 +589,7 @@ void WifiSelectionActivity::loop() {
   // Reached once the hidden-network SSID has been entered (and was non-empty).
   if (state == WifiSelectionState::HIDDEN_SSID_ENTRY) {
     const auto savedCred = WIFI_STORE.findCredential(selectedSSID);
-    if (savedCred && !savedCred->password.empty()) {
+    if (savedCred) {
       // We already know this hidden network - connect with the saved password
       enteredPassword = savedCred->password;
       usedSavedPassword = true;
@@ -721,31 +664,10 @@ void WifiSelectionActivity::loop() {
         requestUpdate();
       }
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-      if (forgetPromptSelection == 1) {
-        RenderLock lock(*this);
-        // User chose "Forget network" - forget the network
-        WIFI_STORE.removeCredential(selectedSSID);
-        // Update the network list to reflect the change
-        const auto network = find_if(networks.begin(), networks.end(),
-                                     [this](const WifiNetworkInfo& net) { return net.ssid == selectedSSID; });
-        if (network != networks.end()) {
-          network->hasSavedPassword = false;
-        }
-      }
-      // Go back to network list (whether Cancel or Forget network was selected)
-      startWifiScan();
+      finishForgetPrompt(forgetPromptSelection == 1);
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      // Skip forgetting, go back to network list
-      startWifiScan();
+      finishForgetPrompt(false);
     }
-    return;
-  }
-
-  // Handle connected state (should not normally be reached - connection
-  // completes immediately)
-  if (state == WifiSelectionState::CONNECTED) {
-    // Safety fallback - immediately complete
-    onComplete(true);
     return;
   }
 
@@ -885,22 +807,16 @@ void WifiSelectionActivity::render(RenderLock&&) {
 
   switch (state) {
     case WifiSelectionState::AUTO_CONNECTING:
-      renderConnecting(&screen, &metrics);
-      break;
     case WifiSelectionState::SCANNING:
-      renderConnecting(&screen, &metrics);  // Reuse connecting screen with different message
+    case WifiSelectionState::CONNECTING:
+      renderConnecting(&screen, &metrics);
       break;
     case WifiSelectionState::NETWORK_LIST:
       renderNetworkList(&screen, &metrics);
       break;
+    case WifiSelectionState::PASSWORD_ENTRY:
     case WifiSelectionState::HIDDEN_SSID_ENTRY:
-      // Transitioning to/from the SSID keyboard subactivity - nothing to draw
-      break;
-    case WifiSelectionState::CONNECTING:
-      renderConnecting(&screen, &metrics);
-      break;
-    case WifiSelectionState::CONNECTED:
-      renderConnected(&screen, &metrics);
+      // The keyboard activity owns this screen.
       break;
     case WifiSelectionState::SAVE_PROMPT:
     case WifiSelectionState::FORGET_PROMPT: {
@@ -1068,10 +984,6 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
     const char* statusText = autoConnecting ? tr(STR_FINDING_SAVED_WIFI) : tr(STR_SCANNING);
     const Rect statusBounds{statusX, screen->y, statusWidth, screen->height};
     UITheme::drawCenteredWrappedText(renderer, statusBounds, UI_10_FONT_ID, statusText, MAX_STATUS_LINES);
-    if (autoConnecting) {
-      const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_SHOW_NETWORKS), "", "");
-      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    }
   } else {
     const char* statusText = autoConnecting ? tr(STR_CONNECTING_SAVED_WIFI) : tr(STR_CONNECTING);
     const Rect statusBounds{statusX, screen->y, statusWidth, top - metrics->verticalSpacing - screen->y};
@@ -1081,11 +993,9 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
     const std::string ssidInfo =
         renderer.truncatedText(UI_10_FONT_ID, (std::string(tr(STR_TO_PREFIX)) + selectedSSID).c_str(), statusWidth);
     UITheme::drawCenteredText(renderer, *screen, UI_10_FONT_ID, top, ssidInfo.c_str());
-    if (autoConnecting) {
-      const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_SHOW_NETWORKS), "", "");
-      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    }
   }
+  const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), autoConnecting ? tr(STR_SHOW_NETWORKS) : "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (autoConnecting && mappedInput.hasTouch()) {
     char hint[80];
     snprintf(hint, sizeof(hint), "%s: %s", tr(STR_STATE_TAP), tr(STR_WIFI_NETWORKS));
@@ -1093,25 +1003,6 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
                      Rect{screen->x, screen->y + screen->height - metrics->contentSidePadding - 15, screen->width, 20},
                      hint);
   }
-}
-
-void WifiSelectionActivity::renderConnected(const Rect* screen, const ThemeMetrics* metrics) const {
-  const auto height = renderer.getLineHeight(UI_10_FONT_ID);
-  const auto top = screen->y + (screen->height - height * 4) / 2;
-
-  UITheme::drawCenteredText(renderer, *screen, UI_12_FONT_ID, top - 30, tr(STR_CONNECTED), true, EpdFontFamily::BOLD);
-
-  const std::string ssidInfo =
-      renderer.truncatedText(UI_10_FONT_ID, (std::string(tr(STR_NETWORK_PREFIX)) + selectedSSID).c_str(),
-                             screen->width - metrics->contentSidePadding * 2);
-  UITheme::drawCenteredText(renderer, *screen, UI_10_FONT_ID, top + 10, ssidInfo.c_str());
-
-  const std::string ipInfo = std::string(tr(STR_IP_ADDRESS_PREFIX)) + connectedIP;
-  UITheme::drawCenteredText(renderer, *screen, UI_10_FONT_ID, top + 40, ipInfo.c_str());
-
-  // Use centralized button hints
-  const auto labels = mappedInput.mapLabels("", tr(STR_DONE), "", "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
 void WifiSelectionActivity::renderConnectionFailed(const Rect* screen, const ThemeMetrics* metrics) const {
@@ -1131,7 +1022,9 @@ void WifiSelectionActivity::onComplete(const bool connected) {
   ActivityResult result;
   result.isCancelled = !connected;
   if (connected) {
-    result.data = WifiResult{true, selectedSSID, connectedIP};
+    // onExit cancels only an unfinished join.
+    state = WifiSelectionState::NETWORK_LIST;
+    result.data = WifiResult{WifiResult::Status::Connected, selectedSSID, connectedIP};
   }
   setResult(std::move(result));
   finish();

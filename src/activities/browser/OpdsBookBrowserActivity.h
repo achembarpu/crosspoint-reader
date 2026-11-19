@@ -138,6 +138,8 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
 
   void fetchFeed(const std::string& path);
   void releaseEntries();
+  void releaseEntriesForTransfer();
+  void restoreBrowse();
   void navigateToEntry(const OpdsEntry& entry);
   void navigateBack();
   void downloadBook(const OpdsEntry& book);
@@ -151,6 +153,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   const char* acquireLabel(const OpdsAvailability& av) const;
   const char* browserTitle() const;
   bool ensureSearchTemplate();
+  void searchFeed(const std::string& query);
   // Client status hook: reflect the login phase in the status line.
   static void onClientStatus(void* ctx, freeink::opds::ClientPhase phase);
   // Persist the client's current token state (or clear it) for this server.

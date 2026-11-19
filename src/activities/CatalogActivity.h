@@ -10,7 +10,6 @@
 class CatalogActivity : public UiListActivity {
  public:
   enum class State {
-    CHECK_WIFI,
     WIFI_SELECTION,
     SEARCH_INPUT,
     LOADING,
@@ -25,8 +24,6 @@ class CatalogActivity : public UiListActivity {
   };
 
   void onEnter() override;
-  void onExit() override;
-  void render(RenderLock&& lock) override;
 
  protected:
   using UiListActivity::UiListActivity;
@@ -56,16 +53,14 @@ class CatalogActivity : public UiListActivity {
   // transfer, sign-in poll, or child flow (Wi-Fi picker, search keyboard).
   // Settled screens (lists, pickers, errors, done, not signed in) may auto-sleep.
   bool preventAutoSleep() override {
-    return state == State::CHECK_WIFI || state == State::WIFI_SELECTION || state == State::SEARCH_INPUT ||
-           state == State::LOADING || state == State::DOWNLOADING || state == State::AUTH;
+    return state == State::WIFI_SELECTION || state == State::SEARCH_INPUT || state == State::LOADING ||
+           state == State::DOWNLOADING || state == State::AUTH;
   }
-  static bool wifiConnected();
   // `detail` (e.g. "HTTP 404") follows the message when not empty.
   void fail(StrId message, const std::string& detail = {});
   void onDownloadProgress(size_t downloaded, size_t total);
   void beginLoading();
-  void checkAndConnectWifi();
-  void launchWifiSelection();
+  void connectForBrowse(bool retry = false);
   void launchSearch();
   void beginDownload(const std::string& title);
   // `detail` (e.g. "HTTP 404") follows the failure message when not empty.
