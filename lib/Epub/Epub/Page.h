@@ -6,9 +6,9 @@
 #include <memory>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "FootnoteEntry.h"
+#include "PageItems.h"
 #include "PageLink.h"
 #include "blocks/ImageBlock.h"
 #include "blocks/TextBlock.h"
@@ -123,12 +123,14 @@ class PageBorderBox final : public PageElement {
 
 class Page {
  public:
-  // the list of block index and line numbers on this page
-  std::vector<std::unique_ptr<PageElement>> elements;
-  std::vector<FootnoteEntry> footnotes;
   static constexpr uint16_t MAX_FOOTNOTES_PER_PAGE = 16;
-  std::vector<PageLink> links;
   static constexpr uint16_t MAX_LINKS_PER_PAGE = 32;
+  using Footnotes = PageItems<FootnoteEntry, MAX_FOOTNOTES_PER_PAGE>;
+  using Links = PageItems<PageLink, MAX_LINKS_PER_PAGE>;
+
+  PageItems<std::unique_ptr<PageElement>, UINT16_MAX> elements;
+  Footnotes footnotes;
+  Links links;
 
   // Zero-based visible-codepoint offset where this page starts. Not part of the serialized page
   // body (it lives in the section's visible-offset LUT); Section::loadPage* fills it in from the
@@ -136,32 +138,35 @@ class Page {
   // progress without a second section-file open per page turn.
   uint32_t visibleTextOffset = 0;
 
-  void addFootnote(const char* number, const char* href) {
-    if (footnotes.size() >= MAX_FOOTNOTES_PER_PAGE) return;  // Cap per-page footnotes
-    FootnoteEntry entry;
-    strncpy(entry.number, number, sizeof(entry.number) - 1);
-    entry.number[sizeof(entry.number) - 1] = '\0';
-    strncpy(entry.href, href, sizeof(entry.href) - 1);
-    entry.href[sizeof(entry.href) - 1] = '\0';
-    footnotes.push_back(entry);
+  [[nodiscard]] bool addFootnote(const char* number, const char* href) {
+    if (footnotes.size() >= MAX_FOOTNOTES_PER_PAGE) return true;  // Existing per-page cap
+    auto* entry = footnotes.tryAppend();
+    if (!entry) return false;
+    strncpy(entry->number, number, sizeof(entry->number) - 1);
+    entry->number[sizeof(entry->number) - 1] = '\0';
+    strncpy(entry->href, href, sizeof(entry->href) - 1);
+    entry->href[sizeof(entry->href) - 1] = '\0';
+    return true;
   }
 
-  bool addLink(const char* href, int16_t x, int16_t y, int16_t width, int16_t height) {
+  enum class LinkResult { Added, Ignored, OutOfMemory };
+  [[nodiscard]] LinkResult addLink(const char* href, int16_t x, int16_t y, int16_t width, int16_t height) {
     if (!href || width <= 0 || height <= 0 || links.size() >= MAX_LINKS_PER_PAGE) {
-      return false;
+      return LinkResult::Ignored;
     }
     const size_t hrefLen = strnlen(href, sizeof(PageLink::href));
     if (hrefLen == 0 || hrefLen == sizeof(PageLink::href)) {
-      return false;
+      return LinkResult::Ignored;
     }
-    links.emplace_back();
-    auto& link = links.back();
-    memcpy(link.href, href, hrefLen + 1);
-    link.x = x;
-    link.y = y;
-    link.width = width;
-    link.height = height;
-    return true;
+    auto* link = links.tryAppend();
+    if (!link) return LinkResult::OutOfMemory;
+    memcpy(link->href, href, hrefLen);
+    memset(link->href + hrefLen, 0, sizeof(link->href) - hrefLen);
+    link->x = x;
+    link->y = y;
+    link->width = width;
+    link->height = height;
+    return LinkResult::Added;
   }
 
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;

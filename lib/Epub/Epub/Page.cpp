@@ -10,10 +10,12 @@
 #include <Serialization.h>
 #include <Utf8.h>
 
+#include <span>
+
 namespace {
 
 template <typename Predicate>
-void renderFilteredPageElements(const std::vector<std::unique_ptr<PageElement>>& elements, GfxRenderer& renderer,
+void renderFilteredPageElements(std::span<const std::unique_ptr<PageElement>> elements, GfxRenderer& renderer,
                                 const int fontId, const int xOffset, const int yOffset, Predicate&& predicate) {
   for (const auto& element : elements) {
     if (predicate(*element)) {
@@ -24,7 +26,7 @@ void renderFilteredPageElements(const std::vector<std::unique_ptr<PageElement>>&
 
 bool isBorderBox(const PageElement& element) { return element.getTag() == TAG_PageBorderBox; }
 
-void renderBoxBackgrounds(const std::vector<std::unique_ptr<PageElement>>& elements, GfxRenderer& renderer,
+void renderBoxBackgrounds(std::span<const std::unique_ptr<PageElement>> elements, GfxRenderer& renderer,
                           const int xOffset, const int yOffset) {
   for (const auto& element : elements) {
     if (isBorderBox(*element)) {
@@ -378,55 +380,38 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
   uint16_t count = 0;
   if (!serialization::tryReadPod(file, count)) return nullptr;
 
-  // Reserve up front so a page load costs one allocation for the element vector
-  // instead of a grow-copy-free cycle every doubling. `count` is untrusted (it
-  // comes straight off the SD cache), so clamp it: a real page holds a few dozen
-  // elements, while a corrupt header could ask for 65535 * sizeof(unique_ptr) and
-  // abort() on the failed allocation (vector's operator new is throwing, and this
-  // firmware builds with -fno-exceptions). Under-reserving is harmless -- the
-  // push_back path below still grows normally.
+  // The SD count is untrusted. Reserve enough for an ordinary page and
+  // grow only as we successfully decode more elements.
   static constexpr uint16_t RESERVE_CAP = 256;
-  page->elements.reserve(std::min(count, RESERVE_CAP));
+  if (!page->elements.tryReserve(std::min(count, RESERVE_CAP))) return nullptr;
 
   bool pageHasRuby = false;
   for (uint16_t i = 0; i < count; i++) {
     uint8_t tag = 0;
     if (!serialization::tryReadPod(file, tag)) return nullptr;
 
-    if (tag == TAG_PageLine) {
-      auto pl = PageLine::deserialize(file, &pageHasRuby);
-      if (!pl) {
+    std::unique_ptr<PageElement> element;
+    switch (tag) {
+      case TAG_PageLine:
+        element = PageLine::deserialize(file, &pageHasRuby);
+        break;
+      case TAG_PageImage:
+        element = PageImage::deserialize(file);
+        break;
+      case TAG_PageHorizontalRule:
+        element = PageHorizontalRule::deserialize(file);
+        break;
+      case TAG_PageDropCap:
+        element = PageDropCap::deserialize(file);
+        break;
+      case TAG_PageBorderBox:
+        element = PageBorderBox::deserialize(file);
+        break;
+      default:
+        LOG_ERR("PGE", "Deserialization failed: Unknown tag %u", tag);
         return nullptr;
-      }
-      page->elements.push_back(std::move(pl));
-    } else if (tag == TAG_PageImage) {
-      auto pi = PageImage::deserialize(file);
-      if (!pi) {
-        return nullptr;
-      }
-      page->elements.push_back(std::move(pi));
-    } else if (tag == TAG_PageHorizontalRule) {
-      auto rule = PageHorizontalRule::deserialize(file);
-      if (!rule) {
-        return nullptr;
-      }
-      page->elements.push_back(std::move(rule));
-    } else if (tag == TAG_PageDropCap) {
-      auto dropCap = PageDropCap::deserialize(file);
-      if (!dropCap) {
-        return nullptr;
-      }
-      page->elements.push_back(std::move(dropCap));
-    } else if (tag == TAG_PageBorderBox) {
-      auto box = PageBorderBox::deserialize(file);
-      if (!box) {
-        return nullptr;
-      }
-      page->elements.push_back(std::move(box));
-    } else {
-      LOG_ERR("PGE", "Deserialization failed: Unknown tag %u", tag);
-      return nullptr;
     }
+    if (!element || !page->elements.tryPushBack(std::move(element))) return nullptr;
   }
 
   // Deserialize footnotes
@@ -436,7 +421,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     LOG_ERR("PGE", "Invalid footnote count %u", fnCount);
     return nullptr;
   }
-  page->footnotes.resize(fnCount);
+  if (!page->footnotes.tryResize(fnCount)) return nullptr;
   for (uint16_t i = 0; i < fnCount; i++) {
     auto& entry = page->footnotes[i];
     if (file.read(entry.number, sizeof(entry.number)) != sizeof(entry.number) ||
@@ -454,7 +439,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     LOG_ERR("PGE", "Invalid link count %u", linkCount);
     return nullptr;
   }
-  page->links.resize(linkCount);
+  if (!page->links.tryResize(linkCount)) return nullptr;
   for (uint16_t i = 0; i < linkCount; i++) {
     auto& link = page->links[i];
     if (file.read(link.href, sizeof(link.href)) != sizeof(link.href)) {

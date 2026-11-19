@@ -19,6 +19,7 @@
 #include "Epub/css/CssStyle.h"
 
 class Page;
+class PageElement;
 class GfxRenderer;
 class Epub;
 
@@ -227,7 +228,7 @@ class ChapterHtmlSlimParser {
   int currentFootnoteLinkTextLen = 0;
   std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <wordIndex, entry>
   int wordsExtractedInBlock = 0;
-  // Latched when a ParsedText could not be created (OOM). Together with
+  // Latched when page storage or text layout fails to allocate. Together with
   // ParsedText::hadDroppedWords() this turns layout OOM into ParseStatus::Error
   // so the section build fails readably instead of emitting pages with holes.
   bool layoutOom = false;
@@ -248,6 +249,9 @@ class ChapterHtmlSlimParser {
   void flushPendingAnchor();
   void completeCurrentPage();
   void emitCurrentPage();
+  bool startPage();
+  bool appendPageElement(std::unique_ptr<PageElement> element);
+  void stopForLayoutOom();
   void noteContent(int top, int bottom);
   int lastLineGlyphBottom() const;
   void openBoxScope(BlockStyle& ownStyle, const CssStyle& cssStyle);
@@ -343,6 +347,7 @@ class ChapterHtmlSlimParser {
   void abortParse();   // tear down without flushing (error / abandon)
   // Safe from completePageFn; cleanup waits until the active callback returns.
   void requestStop();
+  bool hadLayoutOom() const { return layoutOom; }
 
   void addLineToPage(std::unique_ptr<TextBlock> line, uint32_t visibleOffset);
   const std::deque<std::pair<std::string, uint16_t>>& getAnchors() const { return anchorData; }
