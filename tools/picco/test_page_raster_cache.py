@@ -60,12 +60,14 @@ def main() -> None:
         if (mono / left).read_bytes() != (mono / right).read_bytes():
             raise RuntimeError(f"monochrome revisited page changed pixels: {left} vs {right}")
 
-    early = enter + ["0:WAIT:Page raster: page=1 plane=0", "20:DOWN",
+    early = enter + ["0:WAIT:Page raster: begin page=1 current=0", "0:DOWN",
                      "0:WAIT:SCREEN:.*2/5", "0:WAIT:Page raster: begin page=2 current=1", "500:QUIT"]
     smoke.run_scenario(root, "early", early, [], [])
     early_log = (root / "early/simulator.log").read_text()
-    if "Page raster: cancel page=1 after turn" not in early_log:
-        raise RuntimeError("early turn did not cancel the unfinished preparation")
+    if "Page raster: reused pending page=1" not in early_log:
+        raise RuntimeError("early turn reread the already decoded page")
+    if early_log.count("foreground_load=") != 1:
+        raise RuntimeError("early turn performed a second foreground SD load")
 
     # Global light-panel navigation also pushes the reader underneath a child.
     panel = enter + ["0:WAIT:Page raster: ready page=1", "600:SWIPE:240,2,240,280,250",
