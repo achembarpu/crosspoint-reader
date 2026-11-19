@@ -55,7 +55,7 @@ Use either URL from a phone, tablet, or computer on the same network.
 Wi-Fi connections used by File Transfer, OPDS and other online tools use the
 same network picker. To choose or forget a network directly, open
 **Settings > Network > Wi-Fi Networks**. On Picco, an established connection
-stays available for up to 15 seconds after the last tool closes, so the next
+stays available for up to 30 seconds after the last tool closes, so the next
 tool can reuse it. Opening a book or entering sleep turns idle Wi-Fi off.
 
 ## Create Hotspot Mode
