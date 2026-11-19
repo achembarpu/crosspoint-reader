@@ -15,7 +15,6 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <TrustedTime.h>
-#include <WiFi.h>
 #include <esp_rom_crc.h>
 #include <esp_system.h>
 
@@ -54,8 +53,6 @@
 #include "RecentBooksStore.h"
 #include "SdCardFont.h"
 #include "SdCardFontSystem.h"
-#include "SilentRestart.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
@@ -1950,21 +1947,14 @@ bool EpubReaderActivity::handleLoadFailure() {
 }
 
 void EpubReaderActivity::beginLoanTimeSync() {
-  auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
-  if (!wifi) {
-    LOG_ERR("ERS", "OOM: Wi-Fi selection for loan time sync");
-    finish();
-    return;
-  }
-  startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
-    if (result.isCancelled || WiFi.status() != WL_CONNECTED) {
+  connectToWifi([this](const WifiResult& result) {
+    if (!result.connected()) {
       finish();
       return;
     }
     GUI.drawPopup(renderer, tr(STR_SYNCING_TIME));
     const bool synced = trustedtime::syncNow(5000);
-    WiFi.disconnect(false);
-    delay(30);
+    releaseWifi();
     if (!synced) {
       // Reopening would hit the same unverified-time refusal: offer a retry.
       const char* options[2] = {I18N.get(StrId::STR_RETRY), I18N.get(StrId::STR_OK_BUTTON)};
@@ -1983,9 +1973,6 @@ void EpubReaderActivity::beginLoanTimeSync() {
     }
     APP_STATE.openEpubPath = bookPath;
     APP_STATE.saveToFile();
-    // Reboot straight back into this book with a clean heap (no-op on touch
-    // boards, which fall through to the in-place relaunch below).
-    silentRestartToReader();
     activityManager.goToReader(bookPath);
   });
 }

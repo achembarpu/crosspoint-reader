@@ -30,7 +30,6 @@ class CalibreConnectActivity final : public Activity {
 
   void renderServerRunning() const;
 
-  void onWifiSelectionComplete(bool connected);
   void startWebServer();
 
  public:

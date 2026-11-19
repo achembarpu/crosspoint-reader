@@ -8,7 +8,6 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <WiFi.h>
 #include <esp_rom_crc.h>
 
 #include <algorithm>
@@ -18,8 +17,6 @@
 
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
-#include "SilentRestart.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -28,24 +25,6 @@
 #include "util/TaskWatchdog.h"
 
 namespace fui = freeink::ui;
-
-namespace {
-HttpDownloader::DownloadError downloadFontManifest(const char* path) {
-  auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
-  // The first DNS, TCP or TLS attempt can fail just after joining Wi-Fi.
-  // Retry only a failure with no HTTP response, not server or storage errors.
-  if (result == HttpDownloader::HTTP_ERROR && HttpDownloader::lastStatus() == 0 &&
-      HttpDownloader::lastTransportMillis() <= 2000 && WiFi.status() == WL_CONNECTED) {
-    delay(500);
-    if (WiFi.status() == WL_CONNECTED && ESP.getFreeHeap() >= HttpDownloader::MIN_TLS_FREE_HEAP &&
-        ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC) {
-      LOG_DBG("FONT", "Retrying font list after connection failure");
-      result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, path, nullptr);
-    }
-  }
-  return result;
-}
-}  // namespace
 
 FontDownloadActivity::FontDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("FontDownload", renderer, mappedInput), fontInstaller_(sdFontSystem.registry()) {}
@@ -62,7 +41,7 @@ void FontDownloadActivity::activateIndex(const int index) {
       // Activation starts a download or opens a menu; a lingering
       // flash would gray an unrelated row.
       app.clearTapFlash();
-      activateSelected();  // ends with requestUpdateAndWait itself
+      activateSelected();
       return;
     case FAMILY_ACTIONS: {
       app.clearTapFlash();
@@ -76,7 +55,6 @@ void FontDownloadActivity::activateIndex(const int index) {
           currentFileIndex_ = 0;
           currentFileTotal_ = families_[familyIndex].fileCount;
           downloadFamily(families_[familyIndex]);
-          requestUpdateAndWait();
           return;
         case FamilyAction::Delete:
           returnToFamilyList();
@@ -126,27 +104,20 @@ void FontDownloadActivity::onBackButton() {
 
 void FontDownloadActivity::onEnter() {
   UiListActivity::onEnter();
-  WiFi.mode(WIFI_STA);
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                         [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
+  loadManifest();
 }
 
-void FontDownloadActivity::onExit() {
-  Activity::onExit();
-
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestart();
-  }
+void FontDownloadActivity::loadManifest() {
+  connectToWifi([this](const WifiResult& result) {
+    if (!result.connected()) {
+      finish();
+      return;
+    }
+    fetchManifest();
+  });
 }
 
-void FontDownloadActivity::onWifiSelectionComplete(const bool success) {
-  if (!success) {
-    finish();
-    return;
-  }
-
+void FontDownloadActivity::fetchManifest() {
   {
     RenderLock lock(*this);
     state_ = LOADING_MANIFEST;
@@ -245,7 +216,7 @@ bool FontDownloadActivity::fetchAndParseManifest() {
   // No downgradeRedirectsToHttp here, unlike the font transfers below: this
   // response carries the crc32 values that are the only integrity anchor for
   // those plain-HTTP downloads.
-  auto result = downloadFontManifest(manifestPath.c_str());
+  auto result = HttpDownloader::downloadToFile(FONT_MANIFEST_URL, manifestPath.c_str(), nullptr);
   if (result != HttpDownloader::OK) {
     LOG_ERR("FONT", "Failed to fetch manifest from %s", FONT_MANIFEST_URL);
     errorMessage_ = "Failed to fetch font list";
@@ -495,32 +466,30 @@ bool FontDownloadActivity::fetchAndParseManifest() {
 
 // --- Download ---
 
-void FontDownloadActivity::downloadAll() {
-  cancelRequested_ = false;
-  for (const int familyIndex : filteredIndices_) {
-    if (families_[familyIndex].installed) continue;
-    downloadFamily(families_[familyIndex]);
-    if (state_ == ERROR || cancelRequested_) return;
-  }
+void FontDownloadActivity::downloadBatch(const bool updatesOnly) {
+  connectToWifi([this, updatesOnly](const WifiResult& result) {
+    if (!result.connected()) return;
 
-  {
+    const auto needsDownload = [updatesOnly](const ManifestFamily& family) {
+      return updatesOnly ? family.hasUpdate : !family.installed;
+    };
+    currentFileIndex_ = 0;
+    currentFileTotal_ = 0;
+    cancelRequested_ = false;
+    for (const int familyIndex : filteredIndices_) {
+      const auto& family = families_[familyIndex];
+      if (needsDownload(family)) currentFileTotal_ += family.fileCount;
+    }
+    for (const int familyIndex : filteredIndices_) {
+      auto& family = families_[familyIndex];
+      if (!needsDownload(family)) continue;
+      performFamilyDownload(family);
+      if (state_ == ERROR || cancelRequested_) return;
+    }
+
     RenderLock lock(*this);
     state_ = COMPLETE;
-  }
-}
-
-void FontDownloadActivity::updateAll() {
-  cancelRequested_ = false;
-  for (const int familyIndex : filteredIndices_) {
-    if (!families_[familyIndex].hasUpdate) continue;
-    downloadFamily(families_[familyIndex]);
-    if (state_ == ERROR || cancelRequested_) return;
-  }
-
-  {
-    RenderLock lock(*this);
-    state_ = COMPLETE;
-  }
+  });
 }
 
 bool FontDownloadActivity::showDownloadAllRow() const {
@@ -652,6 +621,21 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
 }
 
 void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
+  const auto index = static_cast<size_t>(&family - families_.data());
+  connectToWifi([this, index](const WifiResult& result) {
+    if (!result.connected()) {
+      RenderLock lock(*this);
+      downloadingFamilyIndex_ = static_cast<int>(index);
+      manifestLoadFailed_ = false;
+      errorMessage_ = tr(STR_WIFI_CONN_FAILED);
+      state_ = ERROR;
+      return;
+    }
+    performFamilyDownload(families_[index]);
+  });
+}
+
+void FontDownloadActivity::performFamilyDownload(ManifestFamily& family) {
   {
     RenderLock lock(*this);
     manifestLoadFailed_ = false;
@@ -810,6 +794,7 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
 
   if (fontInstaller_.deleteFamily(str(family.name)) != FontInstaller::Error::OK) {
     RenderLock lock(*this);
+    downloadingFamilyIndex_ = -1;
     state_ = ERROR;
     errorMessage_ = "Failed to delete font";
   } else {
@@ -858,19 +843,9 @@ void FontDownloadActivity::returnToFamilyList() {
 void FontDownloadActivity::activateSelected() {
   if (filteredIndices_.empty()) return;
   if (isDownloadAllRow(nav.selected)) {
-    currentFileIndex_ = 0;
-    currentFileTotal_ = 0;
-    for (const int familyIndex : filteredIndices_) {
-      if (!families_[familyIndex].installed) currentFileTotal_ += families_[familyIndex].fileCount;
-    }
-    downloadAll();
+    downloadBatch(false);
   } else if (isUpdateAllRow(nav.selected)) {
-    currentFileIndex_ = 0;
-    currentFileTotal_ = 0;
-    for (const int familyIndex : filteredIndices_) {
-      if (families_[familyIndex].hasUpdate) currentFileTotal_ += families_[familyIndex].fileCount;
-    }
-    updateAll();
+    downloadBatch(true);
   } else {
     // The special rows disappear when a download starts, so a stale selection
     // can map past the family table.
@@ -886,7 +861,6 @@ void FontDownloadActivity::activateSelected() {
       return;
     }
   }
-  requestUpdateAndWait();
 }
 
 void FontDownloadActivity::buildScreen(UiScreen& screen) {
@@ -1029,19 +1003,11 @@ bool FontDownloadActivity::handleCustomInput() {
       int x = 0;
       int y = 0;
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
-        if (manifestLoadFailed_ && WiFi.status() != WL_CONNECTED) {
-          startActivityForResult(
-              std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-              [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
-          return true;
-        }
-        if (downloadingFamilyIndex_ >= 0 && downloadingFamilyIndex_ < static_cast<int>(families_.size())) {
+        if (manifestLoadFailed_) {
+          loadManifest();
+        } else if (downloadingFamilyIndex_ >= 0 && downloadingFamilyIndex_ < static_cast<int>(families_.size())) {
           downloadFamily(families_[downloadingFamilyIndex_]);
-          requestUpdateAndWait();
-          return true;
         }
-        onWifiSelectionComplete(true);
-        requestUpdate();
       }
     }
   }
@@ -1148,9 +1114,10 @@ void FontDownloadActivity::render(RenderLock&& lock) {
     if (!errorMessage_.empty()) {
       renderer.drawCenteredText(UI_10_FONT_ID, centerY + metrics.verticalSpacing, errorMessage_.c_str());
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_RETRY), "", "");
+    const bool canRetry = manifestLoadFailed_ || downloadingFamilyIndex_ >= 0;
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), canRetry ? tr(STR_RETRY) : "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    if (mappedInput.hasTouch()) {
+    if (canRetry && mappedInput.hasTouch()) {
       GUI.drawHelpText(renderer, Rect{0, pageHeight - metrics.contentSidePadding - 18, pageWidth, 20},
                        tr(STR_TAP_TO_RETRY));
     }

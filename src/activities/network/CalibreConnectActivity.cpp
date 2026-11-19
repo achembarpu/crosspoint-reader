@@ -4,11 +4,9 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
-#include <WiFi.h>
+#include <Memory.h>
 
 #include "MappedInputManager.h"
-#include "SilentRestart.h"
-#include "WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/TaskWatchdog.h"
@@ -33,42 +31,21 @@ void CalibreConnectActivity::onEnter() {
   lastProcessedCompleteAt = 0;
   exitRequested = false;
 
-  if (WiFi.status() != WL_CONNECTED) {
-    startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                           [this](const ActivityResult& result) {
-                             if (!result.isCancelled) {
-                               const auto& wifi = std::get<WifiResult>(result.data);
-                               connectedIP = wifi.ip;
-                               connectedSSID = wifi.ssid;
-                             }
-                             onWifiSelectionComplete(!result.isCancelled);
-                           });
-  } else {
-    connectedIP = WiFi.localIP().toString().c_str();
-    connectedSSID = WiFi.SSID().c_str();
+  connectToWifi([this](const WifiResult& result) {
+    if (!result.connected()) {
+      finish();
+      return;
+    }
+    connectedIP = result.ip;
+    connectedSSID = result.ssid;
     startWebServer();
-  }
+  });
 }
 
 void CalibreConnectActivity::onExit() {
   Activity::onExit();
-
+  webServer.reset();
   MDNS.end();
-
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestart();
-  }
-}
-
-void CalibreConnectActivity::onWifiSelectionComplete(const bool connected) {
-  if (!connected) {
-    finish();
-    return;
-  }
-
-  startWebServer();
 }
 
 void CalibreConnectActivity::startWebServer() {
@@ -91,10 +68,10 @@ void CalibreConnectActivity::startWebServer() {
     LOG_DBG("CAL", "Free heap before server alloc: %d bytes", ESP.getFreeHeap());
   }
 
-  webServer.reset(new CrossPointWebServer());
-  webServer->begin();
+  webServer = makeUniqueNoThrow<CrossPointWebServer>();
+  if (webServer) webServer->begin();
 
-  if (webServer->isRunning()) {
+  if (webServer && webServer->isRunning()) {
     state = CalibreConnectState::SERVER_RUNNING;
     requestUpdate();
   } else {
