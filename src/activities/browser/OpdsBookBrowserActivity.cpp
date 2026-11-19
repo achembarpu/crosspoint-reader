@@ -89,6 +89,8 @@ StrId feedFailureMessage() {
       return StrId::STR_FEED_UNREACHABLE;
     case OpdsFeedError::Unauthorized:
       return StrId::STR_FEED_UNAUTHORIZED;
+    case OpdsFeedError::Forbidden:
+      return StrId::STR_FEED_FORBIDDEN;
     case OpdsFeedError::Redirected:
       return StrId::STR_FEED_REDIRECTED;
     case OpdsFeedError::ServerError:
