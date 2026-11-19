@@ -79,10 +79,13 @@ harness = r'''
 #include <BidiUtils.h>
 #include <Utf8.h>
 #include <Memory.h>
+#include "PageItems.h"
 #include "activities/ActivityResult.h"
 #include "components/HeaderBackTapTarget.h"
+#undef LOG_ERR
 #define LOG_ERR(...) ((void)0)
 template<typename... Args> void logDebug(Args&&...) {}
+#undef LOG_DBG
 #define LOG_DBG(...) logDebug(__VA_ARGS__)
 
 ''' + constants + '\nnamespace ReaderUtils {\n' + reader_constants + '}\n' + marker + '\n' + r'''
@@ -117,7 +120,7 @@ struct PageLine : PageElement {
   int y;
   PageLine(std::unique_ptr<TextBlock> block, int, int y) : block(std::move(block)), y(y) {}
 };
-struct Page { std::vector<std::unique_ptr<PageElement>> elements; };
+struct Page { PageItems<std::unique_ptr<PageElement>, UINT16_MAX> elements; };
 struct FontCacheManager {
   bool released = false;
   void releaseSdFontCaches() { released = true; }
@@ -680,6 +683,7 @@ with tempfile.TemporaryDirectory() as directory:
         "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
         "-I", str(ROOT / "src"), "-I", str(ROOT / "lib/Memory"),
         "-I", str(ROOT / "lib/MiniBidi"), "-I", str(ROOT / "lib/Utf8"),
+        "-I", str(ROOT / "lib/Epub/Epub"),
         "-I", str(ROOT / "test/minibidi_arabic/stubs"),
         str(path / "navigation.cpp"), str(path / "minibidi.o"),
         str(ROOT / "lib/MiniBidi/BidiUtils.cpp"), str(ROOT / "lib/Utf8/Utf8.cpp"),

@@ -481,10 +481,35 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
   pendingAnchorId.clear();
 }
 
+bool ChapterHtmlSlimParser::startPage() {
+  currentPage = makeUniqueNoThrow<Page>();
+  if (!currentPage) {
+    LOG_ERR("EHP", "OOM: Page (%zu bytes)", sizeof(Page));
+    stopForLayoutOom();
+    return false;
+  }
+  currentPageNextY = 0;
+  currentPageVisibleOffsetSet = false;
+  return true;
+}
+
+bool ChapterHtmlSlimParser::appendPageElement(std::unique_ptr<PageElement> element) {
+  if (currentPage->elements.tryPushBack(std::move(element))) return true;
+  stopForLayoutOom();
+  return false;
+}
+
+void ChapterHtmlSlimParser::stopForLayoutOom() {
+  layoutOom = true;
+  requestStop();
+}
+
 void ChapterHtmlSlimParser::emitCurrentPage() {
+  if (stopRequested) return;
   // Open boxes are sliced at the page break and continue on the next page.
   for (BoxScope& box : boxScopes) {
     emitBoxSegment(box, false);
+    if (stopRequested) return;
     if (box.top >= 0) box.continued = true;
     box.top = box.bottom = -1;
   }
@@ -570,11 +595,7 @@ void ChapterHtmlSlimParser::closeBoxScope() {
       below = pending.marginBottom;
       pending.marginTop = pending.paddingTop = pending.marginBottom = pending.paddingBottom = 0;
     }
-    if (!currentPage) {
-      currentPage.reset(new Page());
-      currentPageNextY = 0;
-      currentPageVisibleOffsetSet = false;
-    }
+    if (!currentPage && !startPage()) return;
     if (!currentPage->elements.empty() && currentPageNextY + above + height > viewportHeight) {
       completeCurrentPage();
       if (stopRequested) return;
@@ -612,9 +633,10 @@ void ChapterHtmlSlimParser::emitBoxSegment(const BoxScope& box, const bool closi
                                        sides, box.shaded, box.left, static_cast<int16_t>(top));
   if (!element) {
     LOG_ERR("EHP", "OOM: PageBorderBox");
+    stopForLayoutOom();
     return;
   }
-  currentPage->elements.push_back(std::move(element));
+  appendPageElement(std::move(element));
 }
 
 uint8_t ChapterHtmlSlimParser::dropCapLines(const CssStyle& style) {
@@ -807,11 +829,7 @@ void ChapterHtmlSlimParser::layoutDropCapLines(
 
   // Keep every spanned line on the letter's page.
   const int contentHeight = lines * lineHeight + std::max(0, renderer.getLineHeight(layoutFontId) - lineHeight);
-  if (!currentPage) {
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
-    currentPageVisibleOffsetSet = false;
-  }
+  if (!currentPage && !startPage()) return;
   if (!currentPage->elements.empty() && currentPageNextY + contentHeight > viewportHeight) {
     breakPageCarryingLines(keepWithNextCarry(), 0, visibleTextOffset);
     if (stopRequested) return;
@@ -821,12 +839,13 @@ void ChapterHtmlSlimParser::layoutDropCapLines(
   auto element =
       makeUniqueNoThrow<PageDropCap>(capFontId, static_cast<uint16_t>(scale256), capStyle, text, blockStyle.leftInset(),
                                      static_cast<int16_t>(top + (lines - 1) * lineHeight + ascender));
-  if (element) {
-    currentPage->elements.push_back(std::move(element));
-    noteContent(top, top + contentHeight);
-  } else {
+  if (!element) {
     LOG_ERR("EHP", "OOM: PageDropCap");
+    stopForLayoutOom();
+    return;
   }
+  if (!appendPageElement(std::move(element))) return;
+  noteContent(top, top + contentHeight);
 
   // The spanned lines wrap beside the letter; a drop-cap paragraph has no first-line indent.
   currentTextBlock->suppressFirstLineIndent();
@@ -844,9 +863,7 @@ void ChapterHtmlSlimParser::completeCurrentPage() {
   emitCurrentPage();
   completedPageCount++;
   if (stopRequested) return;
-  currentPage.reset(new Page());
-  currentPageNextY = 0;
-  currentPageVisibleOffsetSet = false;
+  startPage();
 }
 
 // Honors a pending page-break-after and the current block's page-break-before,
@@ -1051,12 +1068,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   }
 
   if (!currentPage) {
-    currentPage.reset(new (std::nothrow) Page());
-    if (!currentPage) {
-      LOG_ERR("EHP", "Failed to create page for horizontal rule");
-      return;
-    }
-    currentPageNextY = 0;
+    if (!startPage()) return;
   }
 
   const int16_t lineHeight = static_cast<int16_t>(renderer.getLineHeight(fontId, lineCompression));
@@ -1080,13 +1092,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
     emitCurrentPage();
     completedPageCount++;
     if (stopRequested) return;
-    currentPage.reset(new (std::nothrow) Page());
-    if (!currentPage) {
-      LOG_ERR("EHP", "Failed to create page after horizontal-rule page break");
-      return;
-    }
-    currentPageNextY = 0;
-    currentPageVisibleOffsetSet = false;
+    if (!startPage()) return;
   }
 
   // The rule starts below the previous line's glyphs; its top spacing can cover them.
@@ -1094,10 +1100,11 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
 
   auto pageRule = makeUniqueNoThrow<PageHorizontalRule>(width, ruleThickness, xPos, currentPageNextY);
   if (!pageRule) {
-    LOG_ERR("EHP", "Failed to create PageHorizontalRule");
+    LOG_ERR("EHP", "OOM: PageHorizontalRule");
+    stopForLayoutOom();
     return;
   }
-  currentPage->elements.push_back(std::move(pageRule));
+  if (!appendPageElement(std::move(pageRule))) return;
   setCurrentPageVisibleOffset(visibleTextOffset);
   noteContent(currentPageNextY, currentPageNextY + ruleThickness);
   keepWithNextLines = 0;
@@ -1177,12 +1184,10 @@ void ChapterHtmlSlimParser::addTableRowSeparator() {
   auto separator = makeUniqueNoThrow<PageHorizontalRule>(viewportWidth, TABLE_ROW_SEPARATOR_THICKNESS, 0, top + 1);
   if (!separator) {
     LOG_ERR("EHP", "OOM: table row separator");
+    stopForLayoutOom();
     return;
   }
-  if (currentPage->elements.capacity() == currentPage->elements.size()) {
-    currentPage->elements.reserve(currentPage->elements.size() + 1);
-  }
-  currentPage->elements.push_back(std::move(separator));
+  if (!appendPageElement(std::move(separator))) return;
   currentPageNextY = static_cast<int16_t>(top + TABLE_ROW_SEPARATOR_GAP);
 }
 
@@ -1457,9 +1462,10 @@ void ChapterHtmlSlimParser::finishTableRow() {
                                                   false, static_cast<int16_t>(x), static_cast<int16_t>(top));
       if (!box) {
         LOG_ERR("EHP", "OOM: table cell border");
+        stopForLayoutOom();
         return;
       }
-      currentPage->elements.push_back(std::move(box));
+      if (!appendPageElement(std::move(box))) return;
     }
   };
 
@@ -1502,14 +1508,10 @@ void ChapterHtmlSlimParser::finishTableRow() {
           return;
         }
       }
-      currentPage = makeUniqueNoThrow<Page>();
-      if (!currentPage) {
-        LOG_ERR("EHP", "OOM: page for table row");
+      if (!startPage()) {
         clearLayoutLines();
         return;
       }
-      currentPageNextY = 0;
-      currentPageVisibleOffsetSet = false;
     }
 
     if (sliceTop < 0) {
@@ -1522,7 +1524,11 @@ void ChapterHtmlSlimParser::finishTableRow() {
       const size_t linesThatFit =
           std::max<size_t>(1, static_cast<size_t>((viewportHeight - currentPageNextY) / rowLineHeight));
       const size_t linesToReserve = std::min(maxLineCount - lineIndex, linesThatFit);
-      currentPage->elements.reserve(currentPage->elements.size() + linesToReserve * columnCount + 1);
+      if (!currentPage->elements.tryReserve(currentPage->elements.size() + linesToReserve * columnCount + 1)) {
+        stopForLayoutOom();
+        clearLayoutLines();
+        return;
+      }
     }
     for (size_t column = 0; column < columnCount; ++column) {
       if (lineIndex >= tableCellLines[column].size()) {
@@ -1536,6 +1542,10 @@ void ChapterHtmlSlimParser::finishTableRow() {
 
       currentPageNextY = static_cast<int16_t>(rowY - maxTopPadding + topPadding[column]);
       addLineToPage(std::move(line), lineVisibleOffset);
+      if (stopRequested) {
+        clearLayoutLines();
+        return;
+      }
     }
     currentPageNextY = static_cast<int16_t>(rowY + rowLineHeight);
     lastRowOverhang = rowContentHeight - rowLineHeight;
@@ -2090,6 +2100,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 }
 
                 self->applyPendingPageBreak();
+                if (self->stopRequested) return;
                 const int clearMarginTop =
                     std::max<int>(imageMarginTop, self->lastLineGlyphBottom() - self->currentPageNextY);
                 // Create page for image - only break if image won't fit remaining space
@@ -2105,14 +2116,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   }
                   self->breakPageCarryingLines(carry, 0, self->visibleTextOffset);
                   if (self->stopRequested) return;
-                } else if (!self->currentPage) {
-                  self->currentPage.reset(new Page());
-                  if (!self->currentPage) {
-                    LOG_ERR("EHP", "Failed to create initial page");
-                    return;
-                  }
-                  self->currentPageNextY = 0;
-                  self->currentPageVisibleOffsetSet = false;
+                } else if (!self->currentPage && !self->startPage()) {
+                  return;
                 }
 
                 // Apply top margin from container block. Clamp it so the image never
@@ -2135,20 +2140,18 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 auto imageBlock =
                     makeUniqueNoThrow<ImageBlock>(cachedImagePath, resolvedPath, displayWidth, displayHeight);
                 if (!imageBlock) {
-                  LOG_ERR("EHP", "Failed to create ImageBlock");
-                  self->layoutOom = true;
-                  self->depth += 1;
+                  LOG_ERR("EHP", "OOM: ImageBlock");
+                  self->stopForLayoutOom();
                   return;
                 }
                 int xPos = (self->viewportWidth - displayWidth) / 2;
                 auto pageImage = makeUniqueNoThrow<PageImage>(std::move(imageBlock), xPos, self->currentPageNextY);
                 if (!pageImage) {
-                  LOG_ERR("EHP", "Failed to create PageImage");
-                  self->layoutOom = true;
-                  self->depth += 1;
+                  LOG_ERR("EHP", "OOM: PageImage");
+                  self->stopForLayoutOom();
                   return;
                 }
-                self->currentPage->elements.push_back(std::move(pageImage));
+                if (!self->appendPageElement(std::move(pageImage))) return;
                 self->setCurrentPageVisibleOffset(self->visibleTextOffset);
                 self->noteContent(self->currentPageNextY, self->currentPageNextY + displayHeight);
                 self->keepWithNextLines = 0;
@@ -3210,6 +3213,7 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
   // Layout OOM latched during the previous buffer's callbacks: fail the build
   // instead of emitting pages with silently missing text.
   if (layoutOom || (currentTextBlock && currentTextBlock->hadDroppedWords())) {
+    layoutOom = true;
     LOG_ERR("EHP", "Text layout dropped content (OOM); failing section build");
     return ParseStatus::Error;
   }
@@ -3265,6 +3269,7 @@ bool ChapterHtmlSlimParser::finishParse() {
   // Same check as parseStep(): drops in the final buffer would otherwise slip
   // through because Done is returned before the next step's check runs.
   if (layoutOom || (currentTextBlock && currentTextBlock->hadDroppedWords())) {
+    layoutOom = true;
     LOG_ERR("EHP", "Text layout dropped content (OOM); failing section build");
     return false;
   }
@@ -3399,7 +3404,11 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   auto nextPage = makeUniqueNoThrow<Page>();
   if (!nextPage) {
     LOG_ERR("EHP", "OOM: Page (%zu bytes)", sizeof(Page));
-    layoutOom = true;
+    stopForLayoutOom();
+    return;
+  }
+  if (!nextPage->elements.tryReserve(carry)) {
+    stopForLayoutOom();
     return;
   }
   std::unique_ptr<PageElement> carried[MAX_CARRIED_LINES];
@@ -3408,7 +3417,7 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   const int16_t carriedBottom = currentPageNextY;
   for (size_t i = 0; i < carry; ++i) {
     carried[carry - 1 - i] = std::move(currentPage->elements.back());
-    currentPage->elements.pop_back();
+    currentPage->elements.popBack();
     carriedOffsets[carry - 1 - i] = recentLineOffsets[recentLineCount - 1 - i];
   }
   if (carry > 0) {
@@ -3416,10 +3425,19 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
     auto& links = currentPage->links;
     const auto carriedLinkCount = std::count_if(
         links.begin(), links.end(), [carriedTop](const PageLink& link) { return link.y + link.height > carriedTop; });
-    if (carriedLinkCount) nextPage->links.reserve(carriedLinkCount);
+    if (!nextPage->links.tryReserve(carriedLinkCount)) {
+      stopForLayoutOom();
+      return;
+    }
     for (auto it = links.begin(); it != links.end();) {
       if (it->y + it->height > carriedTop) {
-        nextPage->addLink(it->href, it->x, static_cast<int16_t>(it->y - carriedTop), it->width, it->height);
+        auto* link = nextPage->links.tryAppend();
+        if (!link) {
+          stopForLayoutOom();
+          return;
+        }
+        *link = *it;
+        link->y = static_cast<int16_t>(link->y - carriedTop);
         it = links.erase(it);
       } else {
         ++it;
@@ -3429,8 +3447,11 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
     for (auto it = footnotes.begin(); it != footnotes.end();) {
       const auto refersToNote = [&it](const PageLink& link) { return strcmp(link.href, it->href) == 0; };
       if (std::any_of(nextPage->links.begin(), nextPage->links.end(), refersToNote)) {
-        if (nextPage->footnotes.empty()) nextPage->footnotes.reserve(footnotes.size());
-        nextPage->addFootnote(it->number, it->href);
+        if ((nextPage->footnotes.empty() && !nextPage->footnotes.tryReserve(footnotes.size())) ||
+            !nextPage->addFootnote(it->number, it->href)) {
+          stopForLayoutOom();
+          return;
+        }
         if (std::none_of(links.begin(), links.end(), refersToNote)) {
           it = footnotes.erase(it);
           continue;
@@ -3451,7 +3472,7 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   for (size_t i = 0; i < carry; ++i) {
     carried[i]->yPos = static_cast<int16_t>(carried[i]->yPos - carriedTop);
     setCurrentPageVisibleOffset(carriedOffsets[i]);
-    currentPage->elements.push_back(std::move(carried[i]));
+    if (!appendPageElement(std::move(carried[i]))) return;
     recentLineOffsets[recentLineCount++] = carriedOffsets[i];
   }
   if (carry > 0) {
@@ -3472,11 +3493,7 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   // Spacing can be shorter than the font's own line height; fit and frame the full glyphs.
   const int contentHeight = lineHeight + std::max(0, renderer.getLineHeight(lineFontId) - spacedHeight);
 
-  if (!currentPage) {
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
-    currentPageVisibleOffsetSet = false;
-  }
+  if (!currentPage && !startPage()) return;
 
   if (currentPageNextY + contentHeight > viewportHeight) {
     size_t paragraphLines = 0;
@@ -3490,7 +3507,10 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   wordsExtractedInBlock += line->wordCount();
   auto footnoteIt = pendingFootnotes.begin();
   while (footnoteIt != pendingFootnotes.end() && footnoteIt->first <= wordsExtractedInBlock) {
-    currentPage->addFootnote(footnoteIt->second.number, footnoteIt->second.href);
+    if (!currentPage->addFootnote(footnoteIt->second.number, footnoteIt->second.href)) {
+      stopForLayoutOom();
+      return;
+    }
     ++footnoteIt;
   }
   pendingFootnotes.erase(pendingFootnotes.begin(), footnoteIt);
@@ -3498,18 +3518,26 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
   for (const auto& link : line->takeLinkSpans()) {
-    if (!currentPage->addLink(link.href, static_cast<int16_t>(xOffset + link.x),
-                              static_cast<int16_t>(currentPageNextY + rubyShift - link.topLift), link.width,
-                              static_cast<int16_t>(baseLineHeight + link.topLift))) {
-      LOG_DBG("EHP", "Dropped page link: %.48s", link.href);
+    switch (currentPage->addLink(link.href, static_cast<int16_t>(xOffset + link.x),
+                                 static_cast<int16_t>(currentPageNextY + rubyShift - link.topLift), link.width,
+                                 static_cast<int16_t>(baseLineHeight + link.topLift))) {
+      case Page::LinkResult::Added:
+        break;
+      case Page::LinkResult::Ignored:
+        LOG_DBG("EHP", "Dropped page link: %.48s", link.href);
+        break;
+      case Page::LinkResult::OutOfMemory:
+        stopForLayoutOom();
+        return;
     }
   }
   auto pageLine = makeUniqueNoThrow<PageLine>(std::move(line), xOffset, currentPageNextY);
   if (!pageLine) {
     LOG_ERR("EHP", "OOM: PageLine");
+    stopForLayoutOom();
     return;
   }
-  currentPage->elements.push_back(std::move(pageLine));
+  if (!appendPageElement(std::move(pageLine))) return;
   noteContent(currentPageNextY, currentPageNextY + contentHeight);
   currentPageNextY += lineHeight;
   if (layoutParagraph && paragraphLinesOnPage < UINT8_MAX) paragraphLinesOnPage++;
@@ -3534,11 +3562,7 @@ void ChapterHtmlSlimParser::makePages(const bool includeLastLine, const bool par
     layoutOom = true;
   }
 
-  if (!currentPage) {
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
-    currentPageVisibleOffsetSet = false;
-  }
+  if (!currentPage && !startPage()) return;
   if (!currentTextBlock->isEmpty()) applyPendingPageBreak();
   if (stopRequested) return;
 
@@ -3572,7 +3596,10 @@ void ChapterHtmlSlimParser::makePages(const bool includeLastLine, const bool par
     // edge cases where a footnote's word index equals the exact block size.
     if (!pendingFootnotes.empty() && currentPage) {
       for (const auto& [idx, fn] : pendingFootnotes) {
-        currentPage->addFootnote(fn.number, fn.href);
+        if (!currentPage->addFootnote(fn.number, fn.href)) {
+          stopForLayoutOom();
+          return;
+        }
       }
       pendingFootnotes.clear();
     }

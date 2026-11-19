@@ -12,7 +12,7 @@ struct FootnoteEntry {
   char number[FOOTNOTE_NUMBER_LEN];
   char href[FOOTNOTE_HREF_LEN];
 
-  FootnoteEntry() {
+  FootnoteEntry() noexcept {
     number[0] = '\0';
     href[0] = '\0';
   }
