@@ -12,7 +12,7 @@ TEST(OpdsFeedError, NoResponseIsUnreachable) {
 TEST(OpdsFeedError, OnlyUnauthorizedAsksForCredentials) {
   EXPECT_EQ(classifyFeedFailure(401), OpdsFeedError::Unauthorized);
   // A 403 is often a WAF or Cloudflare block, not a wrong password.
-  EXPECT_EQ(classifyFeedFailure(403), OpdsFeedError::Other);
+  EXPECT_EQ(classifyFeedFailure(403), OpdsFeedError::Forbidden);
 }
 
 TEST(OpdsFeedError, UnauthorizedAfterRedirectIsNotAWrongPassword) {
