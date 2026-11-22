@@ -826,13 +826,15 @@ bool TtfEpdFont::build(const char* utf8, const uint8_t style) {
   }
   return !f.miniMetadataOnly && !f.faultFailed;
 }
-bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style) {
+bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style, bool (*shouldYield)(const void*),
+                             const void* context) {
   if (!loaded_ || utf8 == nullptr || style >= 4) return false;
   Face& f = faces_[style];
   f.flushed = false;
   f.faultFailed = false;
   const auto* p = reinterpret_cast<const unsigned char*>(utf8);
   while (*p != '\0') {
+    if (shouldYield && shouldYield(context)) return false;
     const uint32_t cp = utf8NextCodepoint(&p);
     if (!shaping::isPositionToken(cp)) faultGlyph(f, cp, /*allowFlush=*/false);
     if (f.flushed || f.miniMetadataOnly || f.faultFailed) return false;

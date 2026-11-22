@@ -562,11 +562,16 @@ void EpubReaderActivity::idlePrewarmTick() {
   }
 
   HalPowerManager::Lock powerLock;
+  const ReaderIdleSlice slice;
   if (const auto p = section->loadPage(targetPage)) {
+    if (ReaderIdleSlice::shouldYield(&slice)) {
+      idlePrewarmOffset = maxLookahead;
+      return;
+    }
     const auto t0 = millis();
     auto scope = fcm->createPrewarmScope(true);
     p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
-    if (!scope.endScanAndPrewarm()) {
+    if (!scope.endScanAndPrewarm(&ReaderIdleSlice::shouldYield, &slice)) {
       idlePrewarmOffset = maxLookahead;
       return;
     }

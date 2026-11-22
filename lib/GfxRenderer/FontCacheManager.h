@@ -30,7 +30,9 @@ class FontCacheManager {
     releaseCtx_ = ctx;
   }
   void releaseSdFontCaches();
-  bool prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F, bool accumulate = true);
+  using YieldCheck = bool (*)(const void*);
+  bool prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F, bool accumulate = true,
+                    YieldCheck shouldYield = nullptr, const void* context = nullptr);
   // Recommended lookahead depth for idle prewarming. TTF fonts on PSRAM
   // accumulate glyphs across multiple pages; single-page SD fonts use 1.
   int getIdleLookaheadPages(int fontId) const;
@@ -48,7 +50,9 @@ class FontCacheManager {
    public:
     explicit PrewarmScope(FontCacheManager& manager, bool accumulate = false);
     ~PrewarmScope();
-    bool endScanAndPrewarm();
+    // An idle caller can stop before the next group or TrueType glyph. Completed
+    // work remains cached and the scan is consumed even when this returns false.
+    bool endScanAndPrewarm(YieldCheck shouldYield = nullptr, const void* context = nullptr);
     PrewarmScope(PrewarmScope&& other) noexcept;
     PrewarmScope& operator=(PrewarmScope&&) = delete;
     PrewarmScope(const PrewarmScope&) = delete;

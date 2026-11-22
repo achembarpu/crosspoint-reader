@@ -102,7 +102,8 @@ class TtfEpdFont {
   // reached, topping up any earlier codepoints of the page if a flush occurs mid-pass.
   bool build(const char* utf8, uint8_t style = 0);
   void setGlyphLoadFailureFlag(std::atomic<bool>* failure) { glyphLoadFailed_ = failure; }
-  bool addCoverage(const char* utf8, uint8_t style = 0);
+  bool addCoverage(const char* utf8, uint8_t style = 0, bool (*shouldYield)(const void*) = nullptr,
+                   const void* context = nullptr);
 
  private:
   std::atomic<bool>* glyphLoadFailed_ = nullptr;

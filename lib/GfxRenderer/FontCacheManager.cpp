@@ -42,7 +42,9 @@ void FontCacheManager::releaseSdFontCaches() {
 #endif
 }
 
-bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate) {
+bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate,
+                                    YieldCheck shouldYield, const void* context) {
+  if (shouldYield && shouldYield(context)) return false;
   // TTF (vector) font prewarm path. This is the single dispatch every draw path
   // funnels through (reader endScanAndPrewarm, the settings preview, UI text),
   // so building here covers them all. For TTF, build() maintains an accumulating
@@ -54,7 +56,8 @@ bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
     bool ok = true;
     for (uint8_t i = 0; i < 4; ++i) {
       if (styleMask & (1 << i)) {
-        const bool stepOk = accumulate ? tit->second->addCoverage(utf8Text, i) : tit->second->build(utf8Text, i);
+        const bool stepOk =
+            accumulate ? tit->second->addCoverage(utf8Text, i, shouldYield, context) : tit->second->build(utf8Text, i);
         ok = ok && stepOk;
       }
     }
@@ -90,11 +93,14 @@ bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
 
 int FontCacheManager::getIdleLookaheadPages(const int fontId) const {
 #if CROSSPOINT_VECTOR_FONTS
-  return ttfFonts_.count(fontId) > 0 ? 5 : 1;
+  if (ttfFonts_.count(fontId) > 0) return 5;
+  if (!ttfFonts_.empty()) return 1;
 #else
   (void)fontId;
-  return 1;
 #endif
+  // The foreground scope clears built-in decompression caches. A registered
+  // SD or vector fallback can retain useful glyphs even with a built-in reader font.
+  return sdCardFonts_.empty() ? 0 : 1;
 }
 
 void FontCacheManager::resetStats() {
@@ -187,7 +193,7 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager, const bo
   memset(manager_->scanGroupCounts_, 0, sizeof(manager_->scanGroupCounts_));
 }
 
-bool FontCacheManager::PrewarmScope::endScanAndPrewarm() {
+bool FontCacheManager::PrewarmScope::endScanAndPrewarm(YieldCheck shouldYield, const void* context) {
   manager_->scanMode_ = ScanMode::None;
   if (manager_->scanCodepointCount_ == 0) return true;
 
@@ -218,8 +224,10 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm() {
     const uint8_t fontSlot = static_cast<uint8_t>(group) / 4;
     const uint8_t style = static_cast<uint8_t>(group) & 0x03;
     // This group is the complete glyph set for one font/style in this render.
-    const bool stepOk = manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style, accumulate_);
+    const bool stepOk = manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style, accumulate_,
+                                               shouldYield, context);
     ok = ok && stepOk;
+    if (!stepOk && shouldYield) break;
   }
 
   manager_->scanCodepointCount_ = 0;

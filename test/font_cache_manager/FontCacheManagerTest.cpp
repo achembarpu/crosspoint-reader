@@ -136,6 +136,41 @@ TEST(FontCacheManagerTest, PrewarmScanDoesNotAllocateHeapMemory) {
   EXPECT_EQ(0U, heapAllocationCount);
 }
 
+TEST(FontCacheManagerTest, InterruptedIdlePrewarmDiscardsTheScanWithoutReplayingIt) {
+  SdCardFont font;
+  const std::map<int, EpdFontFamily> noBuiltinFonts;
+  const std::map<int, SdCardFont*> sdFonts{{7, &font}};
+  FontCacheManager manager(noBuiltinFonts, sdFonts, kNoTtfFonts);
+
+  {
+    auto scope = manager.createPrewarmScope(true);
+    manager.recordText("regular", 7, EpdFontFamily::REGULAR);
+    manager.recordText("bold", 7, EpdFontFamily::BOLD);
+    EXPECT_FALSE(scope.endScanAndPrewarm(
+        [](const void* context) { return static_cast<const SdCardFont*>(context)->prewarmCallCount != 0; }, &font));
+    EXPECT_FALSE(manager.isScanning());
+  }
+  ASSERT_EQ(1, font.prewarmCallCount);
+  EXPECT_EQ(0x02, font.prewarmCalls[0].styleMask);
+  EXPECT_TRUE(font.prewarmCalls[0].accumulate);
+
+  auto nextScope = manager.createPrewarmScope();
+  manager.recordText("XYZ", 7, EpdFontFamily::REGULAR);
+  ASSERT_TRUE(nextScope.endScanAndPrewarm());
+  ASSERT_EQ(2, font.prewarmCallCount);
+  EXPECT_STREQ("XYZ", font.prewarmCalls[1].text);
+}
+
+TEST(FontCacheManagerTest, IdleLookaheadRequiresAFontThatCanRetainGlyphs) {
+  SdCardFont fallback;
+  const std::map<int, EpdFontFamily> noBuiltinFonts;
+  std::map<int, SdCardFont*> sdFonts;
+  FontCacheManager manager(noBuiltinFonts, sdFonts, kNoTtfFonts);
+  EXPECT_EQ(0, manager.getIdleLookaheadPages(5));
+  sdFonts.emplace(7, &fallback);
+  EXPECT_EQ(1, manager.getIdleLookaheadPages(5));
+}
+
 TEST(FontCacheManagerTest, IncrementalPrewarmRequestsAccumulation) {
   SdCardFont font;
   const std::map<int, EpdFontFamily> noBuiltinFonts;
@@ -156,12 +191,4 @@ TEST(FontCacheManagerTest, ReleaseCallbackFiresOnReleaseSdFontCaches) {
 
   manager.releaseSdFontCaches();
   EXPECT_EQ(1, callbackCallCount);
-}
-
-TEST(FontCacheManagerTest, IdleLookaheadDefaultsToOneForNonTtfFonts) {
-  const std::map<int, EpdFontFamily> noBuiltinFonts;
-  const std::map<int, SdCardFont*> noSdFonts;
-  FontCacheManager manager(noBuiltinFonts, noSdFonts, kNoTtfFonts);
-
-  EXPECT_EQ(1, manager.getIdleLookaheadPages(7));
 }
