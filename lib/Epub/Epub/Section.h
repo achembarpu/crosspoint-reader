@@ -46,6 +46,7 @@ class Section {
     std::string htmlPath;
     std::string tmpHtmlPath;
     bool reusedHtml = false;
+    bool parseComplete = false;
     CssParser* cssParser = nullptr;
     // HTML byte progress, for estimating the section's total page count while it's still building.
     uint32_t bytesConsumed = 0;
@@ -105,7 +106,7 @@ class Section {
   // false on error (the build is abandoned). Sets isBuildComplete() when finished.
   // yieldNow, when given, is asked after every parse step (1 KB of HTML, whose callbacks may
   // lay out and write several pages); true ends the call early so the caller can serve input.
-  // The next call resumes where this one left off.
+  // The next call resumes parsing or finalizes a parse that already reached EOF.
   bool buildSomeMore(int maxPages, bool (*yieldNow)(const void*) = nullptr, const void* context = nullptr);
   bool isBuilding() const { return static_cast<bool>(build_); }
   bool isBuildComplete() const { return buildComplete_; }

@@ -522,6 +522,8 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)(const void*), c
     LOG_ERR("SCT", "buildSomeMore with no active build");
     return false;
   }
+  if (build_->parseComplete) return finalizeBuild();
+
   // Pace on pages laid out by THIS build, not pageCount: during a rebuild over a partial,
   // pageCount stays pinned at the partial's watermark until the build passes it, which
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
@@ -534,7 +536,11 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)(const void*), c
       return false;
     }
     if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
-      return finalizeBuild();
+      if (!yieldNow || !yieldNow(context)) return finalizeBuild();
+      // Let input run before flushing the final page and publishing the cache.
+      build_->parseComplete = true;
+      build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      return true;
     }
     // ParseStatus::More: yield once we've laid out the requested number of pages, or as soon
     // as the caller has something more urgent to do.
