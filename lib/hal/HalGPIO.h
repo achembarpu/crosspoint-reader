@@ -103,6 +103,12 @@ class HalGPIO {
   // without going through the debounced state.
   // Cheap enough to call every few ms.
   bool rawInputActive();
+  // Picco's touch controller signals a pending report without consuming it.
+#if FREEINK_DEVICE_PICCO && CROSSPOINT_EMULATED == 0
+  bool rawTouchPending() const;
+#else
+  bool rawTouchPending() const { return false; }
+#endif
   bool hasTouch() const;
   // Capacitive Home key reported by the touch controller (X4 Pro). The tap
   // event fires on release and excludes a long hold.

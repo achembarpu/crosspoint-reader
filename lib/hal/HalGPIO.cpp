@@ -174,6 +174,13 @@ bool HalGPIO::rawInputActive() {
   return inputMgr.isAdcLadderPhysicallyPressed();
 }
 
+#if FREEINK_DEVICE_PICCO && CROSSPOINT_EMULATED == 0
+bool HalGPIO::rawTouchPending() const {
+  const int8_t irq = BoardConfig::ACTIVE.touch.irq;
+  return inputMgr.hasTouch() && irq >= 0 && digitalRead(irq) == LOW;
+}
+#endif
+
 unsigned long HalGPIO::getHeldTime() const { return inputMgr.getHeldTime(); }
 
 unsigned long HalGPIO::getPowerButtonHeldTime() const { return inputMgr.getPowerButtonHeldTime(); }

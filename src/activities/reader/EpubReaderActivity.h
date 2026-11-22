@@ -137,7 +137,7 @@ class EpubReaderActivity final : public ReaderActivity {
 
   uint16_t buildViewportWidth = 0;
   uint16_t buildViewportHeight = 0;
-  bool partialRebuildStartFailed = false;
+  bool partialExtensionOnDemand = false;
 
   int lastSavedSpineIndex = -1;
   int lastSavedPage = -1;
@@ -155,12 +155,12 @@ class EpubReaderActivity final : public ReaderActivity {
   bool buildTickHeapGate();
   bool buildHeapPaused = false;
   // One bounded build step on the loop task, in a frame whose input did nothing. Lays out about
-  // BACKGROUND_BUILD_PAGES_PER_TICK pages (one 1 KB parse step may add more) and hands the loop
-  // back as soon as a button is down, so a short press is seen before more pages are built.
-  // Returns true if a repaint was requested (caller should skip idle prewarm for this frame).
+  // BACKGROUND_BUILD_PAGES_PER_TICK pages (one 1 KB parse step may add more) and yields between
+  // parse steps for input polling. Returns true if it ran, so prewarm waits for another frame.
   bool backgroundBuildTick();
   void idlePrewarmTick();
   bool anyButtonPressed() const;
+  bool hasPendingReaderInput() const;
   // A background build failed in this spine. The error would likely recur, so from then on the
   // spine is built only as far as the reader goes; pages from earlier build steps stay readable.
   int backgroundBuildFailedSpine = -1;
