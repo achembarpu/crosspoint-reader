@@ -4,6 +4,40 @@ These formats describe the SD-card cache files under `/.crosspoint/epub_<hash>/`
 All POD fields are written in the ESP32 little-endian representation used by
 `Serialization.h`; strings are length-prefixed UTF-8.
 
+## Saved reading position
+
+EPUB, TXT and Markdown keep their position in the EPUB cache directory. XTC
+uses its own `/.crosspoint/xtc_<hash>/` directory. Each reader alternates saves
+between `progress.0` and `progress.1`. A save writes one record into the older
+slot and checks that the file closes. The other slot remains readable during
+the save. Both slots can be reused at their fixed size.
+
+The 24-byte record contains the following fields in order. Integers are
+little-endian.
+
+| Bytes | Field |
+| --- | --- |
+| 0–3 | Record version tag `PRG1` |
+| 4–7 | Save sequence, incremented modulo 2³² |
+| 8 | Payload length |
+| 9 | Format, 0 for reflowable books and 1 for XTC |
+| 10–19 | Position payload with zero padding |
+| 20–23 | CRC-32 of bytes 0–19 |
+
+The payload retains the legacy encoding. EPUB and TXT store a 16-bit spine
+index and page, optionally followed by the 16-bit chapter page count and a
+32-bit visible-text offset. XTC stores a 32-bit page. The reader selects the
+newer of two valid consecutive records. An interrupted write can leave only
+the previous one valid. Failed reads are reported so they cannot silently
+turn an existing book into a first open.
+
+A supported `progress.bin` remains readable until the first successful save
+to a slot and is preserved on disk. Earlier firmware reads only that legacy
+position. If an older interrupted save left only `progress.bin.tmp`, retain
+it for inspection. Its raw size can also match a shorter encoding after a
+partial write, so it cannot identify a committed position. Unknown legacy
+formats are retained with the same read error.
+
 ## `book.bin`
 
 ### Version 10

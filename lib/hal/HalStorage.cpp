@@ -9,6 +9,12 @@
 #endif
 
 #include <cassert>
+#include <cstring>
+
+#include "CheckedDirectory.h"
+#include "Memory.h"
+#include "common/FsName.h"
+#include "common/upcase.h"
 
 #define SDCard SDCardManager::getInstance()
 
@@ -36,11 +42,11 @@ bool HalStorage::begin() { return SDCard.begin(); }
 
 // For the rest of the methods, we acquire the mutex to ensure thread safety
 
-class HalStorage::StorageLock {
- public:
-  StorageLock() { xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY); }
-  ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
-};
+HalStorage::StorageLock::StorageLock() {
+  xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY);
+}
+
+HalStorage::StorageLock::~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
 
 void HalStorage::prepareForDeepSleep() {
   StorageLock lock;
@@ -184,6 +190,61 @@ HalFile HalStorage::open(const char* path, const oflag_t oflag) {
 bool HalStorage::mkdir(const char* path, const bool pFlag) { HAL_STORAGE_WRAPPED_CALL(mkdir, path, pFlag); }
 
 bool HalStorage::exists(const char* path) { HAL_STORAGE_WRAPPED_CALL(exists, path); }
+
+namespace {
+bool matchesShortName(const char* name, const uint8_t* entry) {
+  const char* dot = std::strchr(name, '.');
+  if (!dot || dot - name > 8 || std::strlen(dot + 1) > 3) return false;
+  uint8_t expected[11];
+  std::memset(expected, ' ', sizeof(expected));
+  for (size_t i = 0; name + i != dot; ++i) expected[i] = toUpcase(name[i]);
+  for (size_t i = 0; dot[1 + i] != '\0'; ++i) expected[8 + i] = toUpcase(dot[1 + i]);
+  return std::memcmp(entry, expected, sizeof(expected)) == 0;
+}
+
+bool matchesLongName(const char* name, const char* entry) {
+  FsName decoded{};
+  decoded.begin = entry;
+  decoded.end = entry + std::strlen(entry);
+  decoded.reset();
+  while (*name != '\0' && !decoded.atEnd()) {
+    if (toUpcase(decoded.get16()) != toUpcase(*name++)) return false;
+  }
+  return *name == '\0' && decoded.atEnd();
+}
+}  // namespace
+
+bool HalStorage::bookCacheFilesAbsent(const char* parent, std::span<const char* const> names) {
+  StorageLock lock;
+  auto directory = SDCard.open(parent);
+  if (!directory || !directory.isSubDir()) return false;
+
+  size_t count = 0;
+  if (!checked_directory::countEntries(directory, count,
+                                       [&](const uint8_t* entry) {
+                                         for (const char* name : names) {
+                                           if (matchesShortName(name, entry)) return true;
+                                         }
+                                         return false;
+                                       }) ||
+      !directory.seekSet(0))
+    return false;
+
+  if (count > 0) {
+    constexpr size_t maxNameSize = 768;
+    const auto filename = makeUniqueNoThrow<char[]>(maxNameSize);
+    if (!filename) return false;
+    for (size_t i = 0; i < count; ++i) {
+      auto entry = directory.openNextFile();
+      if (!entry || !entry.getName(filename.get(), maxNameSize) || !entry.close()) return false;
+      for (const char* name : names) {
+        if (matchesLongName(name, filename.get())) return false;
+      }
+    }
+    if (directory.openNextFile()) return false;
+  }
+  return directory.getError() == 0 && directory.close();
+}
 
 bool HalStorage::remove(const char* path) { HAL_STORAGE_WRAPPED_CALL(remove, path); }
 bool HalStorage::rename(const char* oldPath, const char* newPath) {

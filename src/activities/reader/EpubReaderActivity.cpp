@@ -292,6 +292,14 @@ bool EpubReaderActivity::loadBook() {
     LOG_ERR("ERS", "Failed to load EPUB%s%s", loadProtectionError.empty() ? "" : ": ", loadProtectionError.c_str());
     return false;
   }
+  loadedEpub->setupCacheDir();
+  ProgressFile::Position position;
+  const auto progress = ProgressFile::read(loadedEpub->getCachePath(), ProgressFile::Format::Reflowable, position);
+  if (progress == ProgressFile::ReadResult::Unavailable) {
+    loadProgressUnavailable = true;
+    return false;
+  }
+
   epub = std::move(loadedEpub);
   vocabularyMetadata.reset();
 #if CROSSPOINT_VECTOR_FONTS
@@ -303,28 +311,18 @@ bool EpubReaderActivity::loadBook() {
     return static_cast<Epub*>(ctx)->extractItemToFile(src, dest);
   });
 
-  epub->setupCacheDir();
-
-  bool progressLoaded = false;
-  HalFile f;
-  if (Storage.openFileForRead("ERS", epub->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[10];
-    int dataSize = f.read(data, sizeof(data));
-    if (dataSize == 4 || dataSize == 6 || dataSize == 10) {
-      progressLoaded = true;
-      currentSpineIndex = data[0] + (data[1] << 8);
-      nextPageNumber = data[2] + (data[3] << 8);
-      if (nextPageNumber == UINT16_MAX) {
-        LOG_DBG("ERS", "Ignoring stale last-page sentinel from progress cache");
-        nextPageNumber = 0;
-      }
-      cachedSpineIndex = currentSpineIndex;
-      LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
+  if (progress == ProgressFile::ReadResult::Loaded) {
+    const auto& data = position.bytes;
+    currentSpineIndex = data[0] + (data[1] << 8);
+    nextPageNumber = data[2] + (data[3] << 8);
+    if (nextPageNumber == UINT16_MAX) {
+      LOG_DBG("ERS", "Ignoring stale last-page sentinel from progress cache");
+      nextPageNumber = 0;
     }
-    if (dataSize == 6) {
-      cachedChapterTotalPageCount = data[4] + (data[5] << 8);
-    } else if (dataSize == 10) {
-      cachedChapterTotalPageCount = data[4] + (data[5] << 8);
+    cachedSpineIndex = currentSpineIndex;
+    LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
+    if (position.size >= 6) cachedChapterTotalPageCount = data[4] + (data[5] << 8);
+    if (position.size == 10) {
       cachedVisibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
                                 (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
     }
@@ -332,7 +330,7 @@ bool EpubReaderActivity::loadBook() {
 
   // Only a book with no saved position starts at the text reference; a reader
   // who paged back into spine 0 stays there.
-  if (!progressLoaded && currentSpineIndex == 0) {
+  if (progress == ProgressFile::ReadResult::Missing && currentSpineIndex == 0) {
     int textSpineIndex = epub->getSpineIndexForTextReference();
     if (textSpineIndex != 0) {
       currentSpineIndex = textSpineIndex;
@@ -1640,15 +1638,17 @@ bool EpubReaderActivity::skipPages(int amount) {
   return false;
 }
 
-// Failed protected open: show the standard option dialog (wrapped message)
+// Failed reader open: show the standard option dialog (wrapped message)
 // instead of silently falling back to the previous screen. Exact error
 // strings are set by openProtectedBook (ContentProtection.cpp).
 bool EpubReaderActivity::handleLoadFailure() {
-  if (loadProtectionError.empty()) return false;
+  if (!loadProgressUnavailable && loadProtectionError.empty()) return false;
   const std::string& perr = loadProtectionError;
   StrId msg = StrId::STR_DRM_PROTECTED_FILE;
   bool offerSync = false;
-  if (perr == "access expired") {
+  if (loadProgressUnavailable) {
+    msg = StrId::STR_READING_PROGRESS_UNAVAILABLE;
+  } else if (perr == "access expired") {
     msg = StrId::STR_LOAN_EXPIRED;
   } else if (perr == "loan date unverified") {
     msg = StrId::STR_LOAN_TIME_UNVERIFIED;
@@ -2088,6 +2088,7 @@ void EpubReaderActivity::renderBook() {
     markPageRendered();
   }
 
+  bool progressSaveFailed = false;
   const int estimatedTotalPages = section->estimatedTotalPages();
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage ||
       estimatedTotalPages != lastSavedPageCount) {
@@ -2095,6 +2096,8 @@ void EpubReaderActivity::renderBook() {
       lastSavedSpineIndex = currentSpineIndex;
       lastSavedPage = section->currentPage;
       lastSavedPageCount = estimatedTotalPages;
+    } else {
+      progressSaveFailed = true;
     }
   }
 
@@ -2104,6 +2107,8 @@ void EpubReaderActivity::renderBook() {
     pendingScreenshot = false;
     ScreenshotUtil::takeScreenshot(renderer);
   }
+
+  if (progressSaveFailed) GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
 
   if (showBookmarkMessage) {
     GUI.drawPopup(renderer, bookmarkRemoved ? tr(STR_BOOKMARK_REMOVED) : tr(STR_BOOKMARK_ADDED));
