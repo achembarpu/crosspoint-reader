@@ -10,6 +10,7 @@
 #include <Serialization.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "Epub/css/CssParser.h"
 #include "Page.h"
@@ -116,6 +117,25 @@ constexpr uint32_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) +
                                  sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) + sizeof(uint32_t) +
                                  sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(int8_t) +
                                  sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint8_t);
+
+struct VisibleOffsetTable {
+  uint16_t count;
+  uint32_t offset;
+  bool partial;
+};
+
+bool readVisibleOffsetTable(HalFile& file, VisibleOffsetTable& table) {
+  const size_t size = file.size();
+  uint8_t header[HEADER_SIZE];
+  if (size < sizeof(header) || file.read(header, sizeof(header)) != static_cast<int>(sizeof(header))) return false;
+  const uint8_t version = header[0];
+  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) return false;
+
+  std::memcpy(&table.count, header + HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(table.count), sizeof(table.count));
+  std::memcpy(&table.offset, header + HEADER_SIZE - sizeof(table.offset), sizeof(table.offset));
+  table.partial = version == SECTION_FILE_PARTIAL_VERSION;
+  return table.offset >= HEADER_SIZE && table.offset <= size && table.count * sizeof(uint32_t) <= size - table.offset;
+}
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -1153,34 +1173,15 @@ std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
+  VisibleOffsetTable table;
+  if (!Storage.openFileForRead("SCT", filePath, f) || !readVisibleOffsetTable(f, table) || page >= table.count)
     return std::nullopt;
-  }
 
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (page >= count) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  const uint32_t entryOffset = visibleLutOffset + static_cast<uint32_t>(page) * sizeof(uint32_t);
-  if (visibleLutOffset < HEADER_SIZE || entryOffset + sizeof(uint32_t) > f.size()) {
-    return std::nullopt;
-  }
-
-  f.seek(entryOffset);
   uint32_t result;
-  serialization::readPod(f, result);
+  if (!f.seek(table.offset + static_cast<size_t>(page) * sizeof(result)) || !serialization::tryReadPod(f, result)) {
+    LOG_ERR("SCT", "Failed to read visible-text offset for page %u", page);
+    return std::nullopt;
+  }
   return result;
 }
 
@@ -1209,32 +1210,11 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
   }
 
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f) || f.size() < HEADER_SIZE) {
+  VisibleOffsetTable table;
+  if (!Storage.openFileForRead("SCT", filePath, f) || !readVisibleOffsetTable(f, table) || table.count == 0)
     return std::nullopt;
-  }
 
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
-    return std::nullopt;
-  }
-  const bool partial = version == SECTION_FILE_PARTIAL_VERSION;
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
-  if (visibleLutOffset < HEADER_SIZE || visibleLutOffset + static_cast<uint32_t>(count) * sizeof(uint32_t) > f.size()) {
-    return std::nullopt;
-  }
-
-  if (!f.seek(visibleLutOffset)) {
+  if (!f.seek(table.offset)) {
     LOG_ERR("SCT", "Failed to seek visible-text LUT");
     return std::nullopt;
   }
@@ -1242,8 +1222,8 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
   uint32_t lastPageStart = 0;
   constexpr uint32_t BATCH_PAGE_COUNT = 32;
   uint32_t starts[BATCH_PAGE_COUNT];  // 128-byte stack buffer; offsets stay in file order for ties.
-  for (uint32_t base = 0; base < count; base += BATCH_PAGE_COUNT) {
-    const uint32_t batch = std::min<uint32_t>(BATCH_PAGE_COUNT, count - base);
+  for (uint32_t base = 0; base < table.count; base += BATCH_PAGE_COUNT) {
+    const uint32_t batch = std::min<uint32_t>(BATCH_PAGE_COUNT, table.count - base);
     const size_t bytes = batch * sizeof(uint32_t);
     if (f.read(starts, bytes) != static_cast<int>(bytes)) {
       LOG_ERR("SCT", "Failed to read visible-text LUT batch");
@@ -1256,7 +1236,7 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
       if (preferFirstAtOffset && lastPageStart == offset) return result;
     }
   }
-  if (partial && offset > lastPageStart) {
+  if (table.partial && offset > lastPageStart) {
     return std::nullopt;
   }
   return result;
