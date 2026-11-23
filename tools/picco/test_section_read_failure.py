@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from progress_fixture import read_saved_progress, seed_legacy_progress
+
 import smoke
 from test_spine_resume import make_book
 
@@ -28,9 +30,9 @@ def main() -> None:
     cache = caches[0]
     section = cache / "sections" / "1.bin"
     progress = cache / "progress.bin"
-    progress.write_bytes(bytes([1]) + bytes(9))
+    seed_legacy_progress(progress, bytes([1]) + bytes(9))
     original_section = section.read_bytes()
-    original_progress = progress.read_bytes()
+    original_progress = read_saved_progress(progress)
     mode = section.stat().st_mode & 0o777
     try:
         section.chmod(0)
@@ -46,7 +48,7 @@ def main() -> None:
     finally:
         if section.exists():
             section.chmod(mode)
-    if not section.exists() or section.read_bytes() != original_section or progress.read_bytes() != original_progress:
+    if not section.exists() or section.read_bytes() != original_section or read_saved_progress(progress) != original_progress:
         raise RuntimeError("unreadable section or saved position changed")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*BODY.*TOKEN", "400:QUIT"],
                        [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"], [], fixture)

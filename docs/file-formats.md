@@ -105,6 +105,22 @@ progress and book metadata remain separate; image-only positions from older
 progress formats may not always survive repagination exactly. Older firmware
 will also rebuild this CSS cache when downgraded.
 
+## Reading progress
+
+EPUB, TXT and XTC readers alternate between two fixed-size files under the
+book's cache directory, `progress.0` and `progress.1`. Each contains `PRG2`,
+a little-endian 32-bit sequence, a one-byte payload length, 27 bytes of
+zero-padded storage, and a little-endian CRC-32 over the preceding 36 bytes.
+The newest intact adjacent sequence wins, including after wraparound. A partial
+write leaves the previous slot available. An unreadable slot or ambiguous file
+layout prevents saving until it can be checked.
+
+The payload preserves the existing text, page and EPUB image position records.
+A legacy `progress.bin` stays in place and is used until a slot has been
+committed. A legacy `progress.bin.tmp` blocks the initial migration because
+it may contain a later position. Keep these files when restoring or moving a
+book's state. Older firmware reads only the older `progress.bin` snapshot.
+
 ## `section.bin`
 
 A rebuild writes `sections/<spine>.bin.part`. During replacement, the previous

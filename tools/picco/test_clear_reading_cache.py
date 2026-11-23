@@ -5,6 +5,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from progress_fixture import read_saved_progress
+
 from smoke import run_scenario
 
 
@@ -70,7 +72,7 @@ def main() -> None:
                                               "0:WAIT:SCREEN:.*2/5", "500:QUIT"], [], [])
         config = root / name / "sd/.crosspoint"
         cache, = config.glob("epub_*")
-        before = (cache / "progress.bin").read_bytes()
+        before = read_saved_progress(cache / "progress.bin")
         run_scenario(root, name, [
             "0:WAIT:Entering activity: Home", "200:TAP:180,560",
             "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:180,295",
@@ -78,7 +80,7 @@ def main() -> None:
             "0:WAIT:SCREEN:.*Clear Reading Cache.*progress is.*kept", "500:TAP:240,495",
             "0:WAIT:SCREEN:.*Cache Cleared", "500:QUIT",
         ], [], [])
-        assert (cache / "progress.bin").read_bytes() == before
+        assert read_saved_progress(cache / "progress.bin") == before
         run_scenario(root, name, open_book + ["0:WAIT:SCREEN:.*2/5", "500:QUIT"], [], [])
         print("PASS safe cache clearing, partial-failure preservation and reading resume")
     finally:

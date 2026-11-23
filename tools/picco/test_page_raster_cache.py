@@ -4,6 +4,8 @@
 import json
 import os
 from pathlib import Path
+
+from progress_fixture import read_saved_progress, seed_legacy_progress
 import re
 import shutil
 import subprocess
@@ -160,7 +162,7 @@ def main() -> None:
     cache, = (sd / ".crosspoint").glob("epub_*")
     section = cache / "sections/0.bin"
     progress = cache / "progress.bin"
-    progress.write_bytes(bytes(10))
+    seed_legacy_progress(progress, bytes(10))
     mode = section.stat().st_mode & 0o777
     steps = enter + ["0:WAIT:Page raster: ready page=1", "3000:DOWN", "0:WAIT:SCREEN:.*2/5", "400:QUIT"]
     env = {key: value for key, value in os.environ.items() if not key.startswith("CROSSPOINT_SIM_")}
@@ -178,7 +180,7 @@ def main() -> None:
             while time.monotonic() < deadline:
                 text = logfile.read_text()
                 if "Page raster: ready page=1" in text and "Progress saved:" in text:
-                    previous_progress = progress.read_bytes()
+                    previous_progress = read_saved_progress(progress)
                     original_section = section.read_bytes()
                     section.chmod(0)
                     if os.access(section, os.R_OK):
@@ -199,7 +201,7 @@ def main() -> None:
     log = logfile.read_text()
     if "Page raster: reused prepared page=1" not in log or "Progress saved:" not in log:
         raise RuntimeError("turn did not use and save the prepared page")
-    if previous_progress is None or progress.read_bytes() == previous_progress or section.read_bytes() != original_section:
+    if previous_progress is None or read_saved_progress(progress) == previous_progress or section.read_bytes() != original_section:
         raise RuntimeError("prepared turn did not preserve section and advance progress")
     smoke.run_scenario(root, "cached-failure", enter[:-1] + [enter[-1].replace("1/5", "2/5"), "400:QUIT"],
                        [r"SCREEN:.*2/5"], [])

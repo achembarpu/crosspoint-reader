@@ -406,6 +406,7 @@ bool XtcReaderActivity::renderPage() {
 }
 
 bool XtcReaderActivity::pageTurn(bool isForward) {
+  RenderLock lock;
   if (!xtc) return false;
   if (isForward) {
     if (currentPage < xtc->getPageCount()) {
@@ -422,6 +423,7 @@ bool XtcReaderActivity::pageTurn(bool isForward) {
 }
 
 bool XtcReaderActivity::skipPages(int amount) {
+  RenderLock lock;
   if (!xtc) return false;
   int newPage = static_cast<int>(currentPage) + amount;
   if (newPage < 0) newPage = 0;
@@ -436,6 +438,7 @@ bool XtcReaderActivity::skipPages(int amount) {
 bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc->getPageCount(); }
 
 void XtcReaderActivity::onReturnFromEndOfBook() {
+  RenderLock lock;
   if (xtc && xtc->getPageCount() > 0) {
     currentPage = xtc->getPageCount() - 1;
   } else {
@@ -450,7 +453,7 @@ void XtcReaderActivity::saveProgress() {
   data[1] = (currentPage >> 8) & 0xFF;
   data[2] = (currentPage >> 16) & 0xFF;
   data[3] = (currentPage >> 24) & 0xFF;
-  if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
+  if (!ProgressFile::save(xtc->getCachePath(), data, sizeof(data))) {
     lastSavedPage.reset();
     LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
     GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
