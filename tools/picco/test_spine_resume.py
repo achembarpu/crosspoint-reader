@@ -7,6 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import seed_legacy_progress
 
 from smoke import ARTIFACTS, run_scenario
@@ -88,7 +90,7 @@ def main() -> None:
         legacy.extend(struct.pack("<H", length) + compact[pos:pos + length] + styles[style_index])
         pos += length
     css_cache.write_bytes(legacy)
-    section = cache_dirs[0] / "sections/1.bin"
+    section = published_section(cache_dirs[0], 1)
     section_before = section.read_bytes()
     seed_legacy_progress(progress, b"\1\0\0\0")
     check("css-cache-upgrade", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])

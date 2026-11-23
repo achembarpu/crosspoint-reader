@@ -24,10 +24,11 @@ struct FakeStorage {
   bool exists(const char* path) const {
     return std::strcmp(path, "live") == 0 ? live : std::strcmp(path, "temp") == 0 ? temp : html;
   }
-  void remove(const char* path) {
+  bool remove(const char* path) {
     if (std::strcmp(path, "live") == 0) live = false;
     else if (std::strcmp(path, "temp") == 0) temp = false;
     else html = false;
+    return true;
   }
 } Storage;
 struct File { bool open = true; explicit operator bool() const { return open; } void close() { open = false; } };
@@ -35,14 +36,14 @@ struct Parser { void abortParse() {} };
 struct Css { void clear() {} };
 struct Build { std::unique_ptr<Parser> parser = std::make_unique<Parser>();
   std::unique_ptr<Css> cssParser = std::make_unique<Css>();
-  bool reusedHtml = false; std::string tmpHtmlPath = "html"; };
+  bool reusedHtml = false; std::string tmpHtmlPath = "html", outputPath = "temp"; };
 struct Section {
   std::unique_ptr<Build> build_ = std::make_unique<Build>();
   File file;
   std::string filePath = "live";
-  bool buildComplete_ = true, partial_ = true;
+  bool buildComplete_ = true, partial_ = true, hasPublishedCache_ = true;
   int partialPageCount_ = 20, pageCount = 20, builtPageCount_ = 3;
-  std::string binTmpPath() const { return "temp"; }
+  void discardBuildSlot(const std::string& path) { file.close(); Storage.remove(path.c_str()); }
   void abandonBuild(bool discardPartial = true);
 };
 """ + cleanup + r"""

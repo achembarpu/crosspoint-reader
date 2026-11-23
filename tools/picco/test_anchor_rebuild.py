@@ -5,6 +5,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import read_saved_progress, seed_legacy_progress
 
 from smoke import ARTIFACTS, run_scenario
@@ -58,7 +60,7 @@ def main() -> None:
     run_scenario(root, 'case', jump, [r'SCREEN:.*FAR.*ANCHOR.*TARGET'], [], fixture)
     expected_progress = read_saved_progress(progress)
 
-    section = cache / 'sections/1.bin'
+    section = published_section(cache, 1)
     data = bytearray(section.read_bytes())
     # Section header offset for the anchor map (see docs/file-formats.md).
     anchor_offset = struct.unpack_from('<I', data, 28)[0]

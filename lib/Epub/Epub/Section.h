@@ -49,7 +49,10 @@ class Section {
     std::string imageBasePath;
     std::string htmlPath;
     std::string tmpHtmlPath;
+    std::string outputPath;
     bool reusedHtml = false;
+    bool parseComplete = false;
+    bool outputFailed = false;
     CssParser* cssParser = nullptr;
     // HTML byte progress, for estimating the section's total page count while it's still building.
     uint32_t bytesConsumed = 0;
@@ -62,8 +65,8 @@ class Section {
   };
   std::unique_ptr<BuildContext> build_;
   bool buildComplete_ = false;
-  // True only for a backup left after this instance completed publication.
-  bool backupDiscardable_ = false;
+  bool alternateSelected_ = false;
+  bool hasPublishedCache_ = false;
   // Pages laid out by the active build (== build_->lut.size()). Distinct from pageCount,
   // which is the pages *available to read* and also counts a loaded partial file's pages.
   uint16_t builtPageCount_ = 0;
@@ -78,14 +81,16 @@ class Section {
   uint32_t partialTotalBytes_ = 0;
   bool finalizeBuild();
   // Write the LUTs/anchor map (and, for a partial, the watermark trailer), patch the
-  // header, stamp the version byte, and swap the tmp .bin over filePath.
+  // header, sync the contents, then publish by stamping the version byte.
   bool commitBuildFile(uint8_t version, uint32_t bytesConsumed, uint32_t totalBytes);
-  // Builds write here and are swapped over filePath only on commit, so a prior
-  // partial/finalized file stays readable while a rebuild is in progress.
-  std::string binTmpPath() const { return filePath + ".part"; }
-  std::unique_ptr<Page> loadPageAt(int page) const;
+  std::string primarySlotPath() const;
+  std::string otherSlotPath() const;
+  sectionCache::LoadResult selectPublishedSlot(const ReaderRenderSpec& spec, bool ignoreLayout);
+  bool openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec);
+  void discardBuildSlot(const std::string& path);
+  std::unique_ptr<Page> loadPageAt(const std::string& path, int page) const;
   // Read a page already laid out by the in-progress build (page < build LUT size), from
-  // the partially-written tmp .bin without disturbing the build's write cursor.
+  // the partially written slot without disturbing the build's write cursor.
   std::unique_ptr<Page> loadPageDuringBuild(int page);
   bool openAnchorMap(HalFile& anchorFile, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const;
 
@@ -98,6 +103,7 @@ class Section {
   explicit Section(const std::shared_ptr<Epub>& epub, int spineIndex, GfxRenderer& renderer);
   ~Section();
   sectionCache::LoadResult loadSectionFile(const ReaderRenderSpec& spec);
+  bool loadSectionFileForLookup();
   bool clearCache() const;
   bool createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
 
@@ -111,8 +117,8 @@ class Section {
   // false on error (the build is abandoned). Sets isBuildComplete() when finished.
   // yieldNow, when given, is asked after every parse step (1 KB of HTML, whose callbacks may
   // lay out and write several pages); true ends the call early so the caller can serve input.
-  // The next call resumes where this one left off.
-  bool buildSomeMore(int maxPages, bool (*yieldNow)() = nullptr);
+  // The next call resumes parsing or publishes a completed parse.
+  bool buildSomeMore(int maxPages, bool (*yieldNow)(const void*) = nullptr, const void* context = nullptr);
   bool isBuilding() const { return static_cast<bool>(build_); }
   bool isBuildComplete() const { return buildComplete_; }
   // Best-known total page count: the exact pageCount once finalized, or a smoothed byte-based
@@ -122,7 +128,7 @@ class Section {
   // Setup failures can retain the last readable partial for a later retry.
   void abandonBuild(bool discardPartial = true);
   // A read failure makes the in-progress file unsafe to publish. Stop the
-  // build without replacing the last committed section or removing its temp.
+  // build without replacing the last committed section or removing the uncommitted slot.
   void stopBuildAfterReadFailure();
   // Persist an in-progress build as a partial section file (version sentinel + LUTs +
   // watermark trailer) instead of discarding it, so the next open of this spine can show
