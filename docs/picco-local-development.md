@@ -42,6 +42,7 @@ mise run build-sim      # native Picco simulator
 mise run sim            # interactive SDL window; T toggles the slide switch
 mise run test-sim       # rebuild, then isolated headless scenarios
 mise run test-picco-drivers # simulator profile and SDK driver models
+mise run test-picco-upload  # capture upload arguments without a device
 mise run test-host      # upstream CMake/CTest suite
 ```
 
@@ -54,6 +55,12 @@ the slide switch. Each run prints its artifact directory under
 files may include simulated book and settings data; remove a run when no longer
 needed. The interactive simulator instead uses `fs_` by default; preserve that
 directory if it contains work you care about.
+
+Use the integration checkout for Picco firmware builds and the device recovery
+procedure. Do not run `pio run -e picco -t upload`. Upstream issue #4248 reports
+that PlatformIO upload can overwrite vendor bootloader and NVS data. The local
+guard restricts the app-only upload command and blocks `erase` and
+`erase_upload`. The fake upload check verifies arguments without a device.
 
 The host simulator checks firmware behavior, not actual panel refresh, touch
 calibration, physical memory limits, SDMMC, USB, charging or power behavior.

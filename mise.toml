@@ -37,6 +37,10 @@ run = [
   "python3 freeink-sdk/libs/display/FreeInkDisplay/test/host/run_picco.py",
 ]
 
+[tasks.test-picco-upload]
+description = "Check the Picco upload action using a fake uploader and port"
+run = "python3 tools/picco/check_upload_command.py"
+
 [tasks.test-host]
 description = "Build and run the upstream host tests"
 run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
