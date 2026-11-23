@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+from progress_fixture import seed_legacy_progress
+
 from smoke import ARTIFACTS, FIXTURE, run_scenario
 from test_spine_resume import make_book
 
@@ -35,7 +37,7 @@ def main() -> None:
         raise RuntimeError(f"expected one book cache, got {cache_dirs}")
     cache = cache_dirs[0]
     progress = cache / "progress.bin"
-    progress.write_bytes(bytes(10))  # Spine zero is the preface, not the guide start.
+    legacy_position = bytes(10)  # Spine zero is the preface, not the guide start.
     temporary = cache / "progress.bin.tmp"
 
     def snapshot() -> dict[str, bytes]:
@@ -44,6 +46,7 @@ def main() -> None:
 
     for target, failure, message in ((cache / "book.bin", "Failed to load EPUB", "Cannot open file"),
                                      (progress, "Could not safely read progress", "Saved progress")):
+        seed_legacy_progress(progress, legacy_position)
         before = snapshot()
         mode = target.stat().st_mode & 0o777
         try:
@@ -67,6 +70,7 @@ def main() -> None:
 
     # An interrupted FAT replacement may leave only the temporary copy. It is
     # not known complete, but a fresh-book save must not silently overwrite it.
+    seed_legacy_progress(progress, legacy_position)
     progress.rename(temporary)
     before = snapshot()
     failure = "Could not safely read progress"
@@ -79,6 +83,7 @@ def main() -> None:
     open_book()
 
     # The temp may be newer even when the last committed position still exists.
+    seed_legacy_progress(progress, legacy_position)
     temporary.write_bytes(b"possibly newer position")
     before = snapshot()
     run_scenario(root, name, enter + [f"0:WAIT:{failure}", f"0:WAIT:SCREEN:.*{message}", "400:QUIT"],
