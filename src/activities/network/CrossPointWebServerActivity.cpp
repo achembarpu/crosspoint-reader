@@ -6,14 +6,13 @@
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <I18n.h>
+#include <Memory.h>
 #include <WiFi.h>
 
 #include <cstddef>
 
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
-#include "SilentRestart.h"
-#include "WifiSelectionActivity.h"
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -81,23 +80,17 @@ void CrossPointWebServerActivity::onEnter() {
 
   // Reset state
   state = WebServerActivityState::MODE_SELECTION;
-  networkMode = NetworkMode::JOIN_NETWORK;
   isApMode = false;
   connectedIP.clear();
   connectedSSID.clear();
   lastHandleClientTime = 0;
   requestUpdate();
 
-  if (startInJoinNetwork) {
-    // Came back from the heap-defrag reboot on a pristine heap: skip the mode
-    // picker and go straight into Join Network (onNetworkModeSelected won't
-    // reboot again while this flag is set).
-    onNetworkModeSelected(NetworkMode::JOIN_NETWORK);
-    return;
-  }
+  showModePicker();
+}
 
-  // Launch network mode selection subactivity
-  LOG_DBG("WEBACT", "Launching NetworkModeSelectionActivity...");
+void CrossPointWebServerActivity::showModePicker() {
+  state = WebServerActivityState::MODE_SELECTION;
   startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
                          [this](const ActivityResult& result) {
                            if (result.isCancelled) {
@@ -111,42 +104,18 @@ void CrossPointWebServerActivity::onEnter() {
 void CrossPointWebServerActivity::onExit() {
   Activity::onExit();
 
-  LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
-
   state = WebServerActivityState::SHUTTING_DOWN;
   webServer.reset();
   stopDnsServer();
+  webServer.reset();
   MDNS.end();
+  if (isApMode) wifi::stop();
 
-  // Web uploads may have installed or removed plugins. Non-touch devices
-  // reboot below (setup() re-reads everything), but touch devices end the
-  // session in place, so re-read event subscriptions here.
+  // Web uploads may have installed or removed plugins.
   pluginevents::refreshSubscriptions();
-
-  // Skip reboot if WiFi was never activated (e.g. user backed out of mode selection).
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    if (isApMode) {
-      WiFi.softAPdisconnect(true);
-    } else {
-      WiFi.disconnect(false);
-    }
-    delay(30);
-    silentRestart();
-  }
-
-  LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
 }
 
 void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) {
-  // Join Network brings up WiFi + the web server + TLS relays, whose working set
-  // needs a large *contiguous* block. After reading/browsing the heap is
-  // fragmented enough that tight boards (X3) abort mid-activation. Reboot once
-  // into a pristine heap and land straight back here; the flag prevents a second
-  // reboot on that return. No-op on touch boards, which fall through.
-  if (mode == NetworkMode::JOIN_NETWORK && !startInJoinNetwork) {
-    silentRestartToJoinNetwork();  // does not return on non-touch boards
-  }
-
   const char* modeName = "Join Network";
   if (mode == NetworkMode::CONNECT_CALIBRE) {
     modeName = "Connect to Calibre";
@@ -179,74 +148,29 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   }
 #endif
 
-  networkMode = mode;
   isApMode = (mode == NetworkMode::CREATE_HOTSPOT);
 
   if (mode == NetworkMode::CONNECT_CALIBRE) {
-    startActivityForResult(
-        std::make_unique<CalibreConnectActivity>(renderer, mappedInput), [this](const ActivityResult& result) {
-          state = WebServerActivityState::MODE_SELECTION;
-
-          startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
-                                 [this](const ActivityResult& result) {
-                                   if (result.isCancelled) {
-                                     onGoHome();
-                                   } else {
-                                     onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
-                                   }
-                                 });
-        });
+    startActivityForResult(std::make_unique<CalibreConnectActivity>(renderer, mappedInput),
+                           [this](const ActivityResult&) { showModePicker(); });
     return;
   }
 
   if (mode == NetworkMode::JOIN_NETWORK) {
-    // STA mode - launch WiFi selection
-    LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
-    WiFi.mode(WIFI_STA);
-
     state = WebServerActivityState::WIFI_SELECTION;
-    LOG_DBG("WEBACT", "Launching WifiSelectionActivity...");
-    startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                           [this](const ActivityResult& result) {
-                             if (!result.isCancelled) {
-                               const auto& wifi = std::get<WifiResult>(result.data);
-                               connectedIP = wifi.ip;
-                               connectedSSID = wifi.ssid;
-                             }
-                             onWifiSelectionComplete(!result.isCancelled);
-                           });
+    connectToWifi([this](const WifiResult& result) {
+      if (!result.connected()) {
+        showModePicker();
+        return;
+      }
+      connectedIP = result.ip;
+      connectedSSID = result.ssid;
+      restartMdns(AP_HOSTNAME, "WEBACT");
+      startWebServer();
+    });
   } else {
-    // AP mode - start access point
     state = WebServerActivityState::AP_STARTING;
-    requestUpdate();
     startAccessPoint();
-  }
-}
-
-void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
-  LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
-
-  if (connected) {
-    // Get connection info before exiting subactivity
-    isApMode = false;
-
-    // Start mDNS for hostname resolution
-    restartMdns(AP_HOSTNAME, "WEBACT");
-
-    // Start the web server
-    startWebServer();
-  } else {
-    // User cancelled - go back to mode selection
-    state = WebServerActivityState::MODE_SELECTION;
-
-    startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
-                           [this](const ActivityResult& result) {
-                             if (result.isCancelled) {
-                               onGoHome();
-                             } else {
-                               onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
-                             }
-                           });
   }
 }
 
@@ -255,6 +179,8 @@ void CrossPointWebServerActivity::startAccessPoint() {
   LOG_DBG("WEBACT", "Free heap before AP start: %d bytes", ESP.getFreeHeap());
 
   // Configure and start the AP
+  wifi::stop();
+  WiFi.persistent(false);
   WiFi.mode(WIFI_AP);
   delay(100);
 
@@ -307,7 +233,12 @@ void CrossPointWebServerActivity::startWebServer() {
   LOG_DBG("WEBACT", "Starting web server...");
 
   // Create the web server instance
-  webServer.reset(new CrossPointWebServer());
+  webServer = makeUniqueNoThrow<CrossPointWebServer>();
+  if (!webServer) {
+    LOG_ERR("WEBACT", "Unable to allocate web server");
+    onGoHome();
+    return;
+  }
   // An upload holds loop() inside handleClient(), so input is sampled on each received chunk instead. On a slow
   // link chunks come ~0.5 s apart, so a button found down gets a second sample past the SDK's 5 ms debounce.
   webServer->setUploadCancelCheck([this] {
@@ -362,7 +293,7 @@ void CrossPointWebServerActivity::loop() {
         // Driver auto-reconnect handles retries; abandon (via onGoHome) only
         // after WIFI_ABANDON_MS, otherwise the activity freezes on a blip.
         bool repaint = false;
-        if (wifiStatus != WL_CONNECTED) {
+        if (!wifi::isReady()) {
           if (consecutiveDisconnects == 0) {
             firstDisconnectAt = millis();
             repaint = true;
@@ -372,14 +303,22 @@ void CrossPointWebServerActivity::loop() {
                   consecutiveDisconnects, millis() - firstDisconnectAt);
           if (millis() - firstDisconnectAt > WIFI_ABANDON_MS) {
             LOG_DBG("WEBACT", "WiFi unavailable for >%lu s; returning to network selection", WIFI_ABANDON_MS / 1000UL);
-            state = WebServerActivityState::SHUTTING_DOWN;
-            onGoHome();
+            webServer.reset();
+            MDNS.end();
+            releaseWifi();
+            consecutiveDisconnects = 0;
+            firstDisconnectAt = 0;
+            showModePicker();
             return;
           }
         } else {
           if (consecutiveDisconnects > 0) {
             LOG_DBG("WEBACT", "WiFi recovered after %d failed checks (%lu ms)", consecutiveDisconnects,
                     millis() - firstDisconnectAt);
+            {
+              RenderLock lock(*this);
+              connectedIP = WiFi.localIP().toString().c_str();
+            }
             repaint = true;
           }
           consecutiveDisconnects = 0;
@@ -557,7 +496,7 @@ void CrossPointWebServerActivity::renderWifiIndicator(int subHeaderTop) const {
   const int iconLeft = iconRight - iconWidth;
   const int iconBottom = subHeaderTop + metrics.tabBarHeight - metrics.verticalSpacing;
 
-  const bool wifiUp = (WiFi.status() == WL_CONNECTED) && (consecutiveDisconnects == 0);
+  const bool wifiUp = wifi::isReady() && consecutiveDisconnects == 0;
   if (wifiUp) {
     for (int i = 0; i < BAR_COUNT; i++) {
       const int barHeight = (i + 1) * ICON_HEIGHT / BAR_COUNT;

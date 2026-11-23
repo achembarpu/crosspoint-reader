@@ -3,13 +3,10 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <WiFi.h>
 
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncClient.h"
 #include "MappedInputManager.h"
-#include "SilentRestart.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/WifiPowerSaveGuard.h"
@@ -55,26 +52,7 @@ void KOReaderAuthActivity::performAuthentication() {
 
 void KOReaderAuthActivity::onEnter() {
   Activity::onEnter();
-
-  // Check if already connected
-  if (WiFi.status() == WL_CONNECTED) {
-    onWifiSelectionComplete(true);
-    return;
-  }
-
-  // Launch WiFi selection
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                         [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
-}
-
-void KOReaderAuthActivity::onExit() {
-  Activity::onExit();
-
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestart();
-  }
+  connectToWifi([this](const WifiResult& result) { onWifiSelectionComplete(result.connected()); });
 }
 
 void KOReaderAuthActivity::render(RenderLock&&) {

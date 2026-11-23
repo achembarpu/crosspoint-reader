@@ -31,7 +31,6 @@ enum class WifiSelectionState {
   HIDDEN_SSID_ENTRY,  // Entering SSID for a hidden network
   PASSWORD_ENTRY,     // Entering password for selected network
   CONNECTING,         // Attempting to connect
-  CONNECTED,          // Successfully connected
   SAVE_PROMPT,        // Asking user if they want to save the password
   CONNECTION_FAILED,  // Connection failed
   FORGET_PROMPT       // Asking user if they want to forget the network
@@ -40,13 +39,11 @@ enum class WifiSelectionState {
 /**
  * WifiSelectionActivity is responsible for scanning WiFi APs and connecting to them.
  * It will:
- * - Enter scanning mode on entry
+ * - Try the last saved network or start a scan
  * - List available WiFi networks
  * - Allow selection and launch KeyboardEntryActivity for password if needed
  * - Save the password if requested
- * - Call onComplete callback when connected or cancelled
- *
- * The onComplete callback receives true if connected successfully, false if cancelled.
+ * - Return the connection to the requesting activity
  */
 class WifiSelectionActivity final : public Activity, private UiAppHost {
   ButtonNavigator buttonNavigator;
@@ -98,7 +95,7 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   int savePromptSelection = 0;
   int forgetPromptSelection = 0;
 
-  unsigned long connectionStartTime = 0;
+  wifi::Join join;
 
   // The UiAppHost app hosts the network list and the save/forget prompts
   // (themed rows and dialogs, touch routing); every other state keeps its
@@ -115,9 +112,7 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   void buildPromptDialog(UiScreen& screen);
 
   void renderNetworkList(const Rect* screen, const ThemeMetrics* metrics);
-  void renderPasswordEntry(const Rect* screen, const ThemeMetrics* metrics) const;
   void renderConnecting(const Rect* screen, const ThemeMetrics* metrics) const;
-  void renderConnected(const Rect* screen, const ThemeMetrics* metrics) const;
   void renderConnectionFailed(const Rect* screen, const ThemeMetrics* metrics) const;
 
   void startWifiScan(bool autoScan = false);
@@ -126,6 +121,7 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   void selectNetwork(int index);
   void promptHiddenSsid();
   void promptPasswordEntry();
+  void finishForgetPrompt(bool forget);
   void attemptConnection();
   void checkConnectionStatus();
   bool tryAutoConnectCredential(const WifiCredential& cred);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Manage Fonts using the built Picco simulator and isolated storage.
+"""Exercise shared Wi-Fi and network catalogs using the Picco simulator.
 
 Run after `mise run build-sim`: python3 /path/to/test_picco_font_flow.py \
   --firmware-root /path/to/crosspoint-dev [--require-hint]
@@ -59,7 +59,7 @@ def port_number():
     return port if port < 65535 else 49152
 
 
-def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=None, setup_sd=None):
+def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=None, setup_sd=None, entry_steps=STEPS):
     output = artifacts / name
     sd = output / 'sd'
     (sd / '.crosspoint').mkdir(parents=True)
@@ -86,7 +86,7 @@ def run(root, artifacts, name, initial_routes, steps, trigger=None, extra_env=No
         CROSSPOINT_SIM_HTTP_ROUTES=str(routes),
         CROSSPOINT_SIM_HTTP_PORT=str(port_number()),
         CROSSPOINT_SIM_WAIT_TIMEOUT_MS='15000',
-        CROSSPOINT_SIM_INPUT_SCRIPT=';'.join(STEPS + steps),
+        CROSSPOINT_SIM_INPUT_SCRIPT=';'.join(entry_steps + steps),
     )
     if extra_env:
         environment.update(extra_env)
@@ -147,19 +147,18 @@ def main():
         print('PASS: saved network retries after a failed connection and opens fonts')
 
         transient = run(root, artifacts, 'transient', {'unmatched': 'fail', 'routes': []},
-                        ['0:WAIT:SCREEN:.*Test Font', '400:QUIT'], b'No HTTP route for GET')
-        if transient.count('No HTTP route for GET') != 1 or 'Retrying font list after connection failure' not in transient:
-            raise RuntimeError('transient: expected one refused request and one automatic retry')
-        if not re.search(r'SCREEN:.*Font Browser.*Test Font', transient):
-            raise RuntimeError('transient: recovered catalog was not displayed')
-        print('PASS: first transport failure automatically retries and shows font')
+                        ['0:WAIT:SCREEN:.*Failed to fetch font list', '1200:TAP:240,450',
+                         '0:WAIT:SCREEN:.*Test Font', '400:QUIT'], b'No HTTP route for GET')
+        if transient.count('No HTTP route for GET') != 1 or transient.count('[HTTP] Downloading:') != 2:
+            raise RuntimeError('transient: expected one failed request and one user-initiated retry')
+        if transient.count('Attempting saved network:') != 1:
+            raise RuntimeError('transient: transport retry unnecessarily repeated Wi-Fi setup')
+        print('PASS: retry after a transport failure reloads the catalog over the active connection')
 
         manual = run(root, artifacts, 'manual', FAIL_ROUTES,
                      ['0:WAIT:SCREEN:.*Failed to fetch font list', '1200:TAP:240,450',
                       '0:WAIT:SCREEN:.*Test Font', '400:QUIT'],
                      b'Error: | Failed to fetch font list')
-        if 'Retrying font list after connection failure' in manual:
-            raise RuntimeError('manual: 503 should not automatically retry')
         if manual.count('[HTTP] Downloading:') != 2 or not re.search(r'SCREEN:.*Font Browser.*Test Font', manual):
             raise RuntimeError('manual: tapping error did not reload the catalog')
         if args.require_hint and not re.search(r'SCREEN:.*Error:.*Tap to retry', manual):
@@ -175,6 +174,46 @@ def main():
         if args.require_hint and not re.search(r'SCREEN:.*Error:.*Tap to retry', back):
             raise RuntimeError('back: touch retry hint was not displayed')
         print('PASS: Back after font-list failure returns to Reader settings')
+
+        reused = run(root, artifacts, 'reuse', OK_ROUTES,
+                     ['0:WAIT:SCREEN:.*Test Font', '200:TAP:28,60',
+                      '0:WAIT:SCREEN:.*Reader.*Manage Fonts', '200:TAP:180,201',
+                      '0:WAIT:SCREEN:.*Test Font', '400:QUIT'])
+        if reused.count('Entering activity: WifiSelection') != 1 or 'Silent restart' in reused:
+            raise RuntimeError('reuse: returning to Manage Fonts reopened Wi-Fi or restarted the reader')
+        if reused.count('[HTTP] Downloading:') != 2:
+            raise RuntimeError('reuse: expected exactly one catalog fetch per visit')
+        print('PASS: Back returns in place and reopening fonts reuses the Wi-Fi connection')
+
+        catalog_url = 'http://opds.invalid/root'
+        catalog_routes = {'unmatched': 'fail', 'routes': [{
+            'method': 'GET', 'url': catalog_url, 'headers': {'Content-Type': 'application/opds+json'},
+            'body': {'metadata': {'title': 'Fixture Catalog'}, 'publications': [{
+                'metadata': {'title': 'Fixture Book', 'author': 'Fixture Author'},
+                'links': [{'rel': 'http://opds-spec.org/acquisition/open-access',
+                           'href': 'http://opds.invalid/book.epub', 'type': 'application/epub+zip'}],
+            }]},
+        }]}
+
+        def seed_catalog(sd):
+            (sd / '.crosspoint' / 'opds.json').write_text(json.dumps({
+                'servers': [{'name': 'Test Catalog', 'url': catalog_url}],
+            }))
+
+        cross_tool = run(root, artifacts, 'opds-and-transfer', catalog_routes, [
+            '0:WAIT:SCREEN:.*Fixture Catalog.*Fixture Book', '200:CONFIRM',
+            '0:WAIT:SCREEN:.*About this book', '200:TAP:28,60',
+            '0:WAIT:Exiting activity: Details',
+            '0:WAIT:SCREEN:.*Fixture Catalog.*Fixture Book', '200:TAP:28,60',
+            '0:WAIT:SCREEN:.*OPDS Browser.*File Transfer', '200:TAP:180,560',
+            '0:WAIT:SCREEN:.*Join a Network.*Create Hotspot', '200:CONFIRM',
+            '0:WAIT:Web server started successfully', '400:QUIT',
+        ], setup_sd=seed_catalog, entry_steps=['0:WAIT:SCREEN:.*OPDS Browser', '200:TAP:180,500'])
+        if cross_tool.count(f'[OPDS] Fetching: {catalog_url}') != 1:
+            raise RuntimeError('opds-and-transfer: opening details and backing out reloaded the feed')
+        if cross_tool.count('Entering activity: WifiSelection') != 1 or 'Silent restart' in cross_tool:
+            raise RuntimeError('opds-and-transfer: File Transfer reopened Wi-Fi or restarted the reader')
+        print('PASS: OPDS restores its feed in place and File Transfer reuses its connection')
 
         # A family may be partly updated while every file retains its size.
         # The row remains Installed until selected; its menu must offer both
@@ -198,6 +237,13 @@ def main():
 
         def family_file(name):
             return artifacts / name / 'sd' / '.fonts' / 'TestFont' / asset.name
+        batch = run(root, artifacts, 'download-all', routes,
+                    ['0:WAIT:SCREEN:.*Download All.*TestFont', '200:CONFIRM',
+                     '0:WAIT:SCREEN:.*Font installed!', '400:QUIT'])
+        if family_file('download-all').read_bytes() != new_font or batch.count('Entering activity: WifiSelection') != 1:
+            raise RuntimeError('download-all: failed to finish the batch over the existing connection')
+        print('PASS: Download All uses the existing connection')
+
         installed = run(root, artifacts, 'installed-cancel', routes,
                         ['0:WAIT:SCREEN:.*TestFont.*Installed', '200:CONFIRM',
                          '0:WAIT:SCREEN:.*Manage Fonts.*TestFont.*Reinstall.*Delete.*Cancel',

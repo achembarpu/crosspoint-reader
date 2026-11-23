@@ -4,14 +4,11 @@
 #include <HalClock.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <WiFi.h>
 
 #include <cstdio>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
-#include "SilentRestart.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -20,29 +17,7 @@ void ClockSyncActivity::onEnter() {
   state = SYNCING;
   syncedTime[0] = '\0';
 
-  if (WiFi.status() == WL_CONNECTED) {
-    requestUpdate();
-    return;
-  }
-
-  shouldTearDownWifiOnExit = true;
-  launchWifiSelection();
-}
-
-void ClockSyncActivity::onExit() {
-  Activity::onExit();
-
-  if (shouldTearDownWifiOnExit && WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestart();
-  }
-}
-
-void ClockSyncActivity::launchWifiSelection() {
-  LOG_INF("CLK", "Manual sync requested without WiFi, launching WiFi selection");
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                         [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
+  connectToWifi([this](const WifiResult& result) { onWifiSelectionComplete(result.connected()); });
 }
 
 void ClockSyncActivity::onWifiSelectionComplete(const bool connected) {
@@ -57,7 +32,7 @@ void ClockSyncActivity::onWifiSelectionComplete(const bool connected) {
 }
 
 void ClockSyncActivity::runSync() {
-  if (WiFi.status() != WL_CONNECTED) {
+  if (!wifi::isReady()) {
     LOG_INF("CLK", "Manual sync requested but WiFi is not connected after selection");
     state = NO_WIFI;
     requestUpdate();

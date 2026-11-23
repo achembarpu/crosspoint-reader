@@ -11,10 +11,13 @@
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
 #include "RenderLock.h"
+#include "network/WifiConnection.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity {
   friend class ActivityManager;
+
+  wifi::Session wifiSession;
 
  protected:
   std::string name;
@@ -23,6 +26,10 @@ class Activity {
 
   ActivityResultHandler resultHandler;
   ActivityResult result;
+
+  enum class WifiRequest { Connect, ChooseNetwork };
+  void connectToWifi(std::function<void(const WifiResult&)> handler, WifiRequest request = WifiRequest::Connect);
+  void releaseWifi() { wifiSession.release(); }
 
  public:
   explicit Activity(std::string name, GfxRenderer& renderer, MappedInputManager& mappedInput)

@@ -32,7 +32,8 @@ networks or in hotspot mode when you control who is connected.
 ## Join Network Mode
 
 1. Select **Join Network**.
-2. If you have saved Wi-Fi credentials, CrossPoint first tries the last
+2. CrossPoint reuses an active Wi-Fi connection. When it needs to join and you
+   have saved credentials, it first tries the last
    connected network, then scans and tries visible saved networks in
    signal-strength order, including the last network if it appears. Press
    **Back** to cancel or **Confirm** to stop auto-connect and show the network
@@ -50,6 +51,12 @@ After connection, the reader shows:
 - The mDNS fallback URL, usually `http://crosspoint.local/`
 
 Use either URL from a phone, tablet, or computer on the same network.
+
+Wi-Fi connections used by File Transfer, OPDS and other online tools use the
+same network picker. To choose or forget a network directly, open
+**Settings > Network > Wi-Fi Networks**. On Picco, an established connection
+stays available for up to 30 seconds after the last tool closes, so the next
+tool can reuse it. Opening a book or entering sleep turns idle Wi-Fi off.
 
 ## Create Hotspot Mode
 

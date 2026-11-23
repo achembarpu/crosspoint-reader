@@ -26,17 +26,12 @@ enum class WebServerActivityState {
  * - For AP mode: Creates an Access Point that clients can connect to
  * - Starts the CrossPointWebServer when connected
  * - Handles client requests in its loop() function
- * - Cleans up the server and shuts down WiFi on exit
+ * - Cleans up the server and releases its network session on exit
  */
 class CrossPointWebServerActivity final : public Activity {
   WebServerActivityState state = WebServerActivityState::MODE_SELECTION;
 
-  // Network mode
-  NetworkMode networkMode = NetworkMode::JOIN_NETWORK;
   bool isApMode = false;
-  // Set when re-entered after the heap-defrag reboot: skip mode selection, go
-  // straight to Join Network, and don't reboot again.
-  bool startInJoinNetwork = false;
 
   // Web server - owned by this activity
   std::unique_ptr<CrossPointWebServer> webServer;
@@ -63,14 +58,13 @@ class CrossPointWebServerActivity final : public Activity {
   void renderWifiIndicator(int subHeaderTop) const;
 
   void onNetworkModeSelected(NetworkMode mode);
-  void onWifiSelectionComplete(bool connected);
+  void showModePicker();
   void startAccessPoint();
   void startWebServer();
 
  public:
-  explicit CrossPointWebServerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                       bool startInJoinNetwork = false)
-      : Activity("CrossPointWebServer", renderer, mappedInput), startInJoinNetwork(startInJoinNetwork) {}
+  explicit CrossPointWebServerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+      : Activity("CrossPointWebServer", renderer, mappedInput) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;
