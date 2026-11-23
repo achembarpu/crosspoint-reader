@@ -178,8 +178,10 @@ def run(binary, repo, root):
     ]}
     (root / "routes.json").write_text(json.dumps(routes))
 
-    def check_state(expected):
-        check(book.read_bytes() == expected, "uploaded book bytes differ")
+    original_book = initial.read_bytes()
+
+    def check_state():
+        check(book.read_bytes() == original_book, "uploaded book bytes differ")
         check(read_saved_progress(progress) == saved, "upload changed saved progress")
         check(links.read_bytes() == saved_links, "upload changed saved link history")
 
@@ -231,14 +233,14 @@ def run(binary, repo, root):
             else:
                 raise RuntimeError(f"simulator HTTP did not start; see {log_path}")
 
-            data = initial.read_bytes()
+            data = dav.read_bytes()
             put_headers = {"Content-Type": "application/epub+zip"}
             status, body = request("/books/sample.epub", "PUT", dav.read_bytes(), put_headers)
             check(status == 409, f"WebDAV accepted a changed reading-state target: {status} {body[:200]!r}")
-            check_state(data)
-            status, body = request("/books/sample.epub", "PUT", data, put_headers)
+            check_state()
+            status, body = request("/books/sample.epub", "PUT", original_book, put_headers)
             check(status == 204, f"WebDAV rejected identical book bytes: {status} {body[:200]!r}")
-            check_state(data)
+            check_state()
 
             # The web file manager must refuse moves before touching any
             # book, progress or protection sidecar.
@@ -252,7 +254,7 @@ def run(binary, repo, root):
                                         {"Content-Type": "application/x-www-form-urlencoded"})
                 check(status == 409 and b"temporarily unavailable" in reply,
                       f"{endpoint} did not explain its refusal: {status} {reply!r}")
-                check_state(data)
+                check_state()
                 check(key.read_bytes() == b"saved key", f"{endpoint} changed the key")
             check(not (sd / "books/renamed.epub").exists() and not (sd / "sample.epub").exists(),
                   "web move created a destination")
@@ -263,14 +265,14 @@ def run(binary, repo, root):
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 409, f"existing book fetch returned {status}: {reply!r}")
-            check_state(data)
+            check_state()
             for forbidden in (f"/.crosspoint/{cache.name}/progress.bin", "/books/sample.epub.key",
                               "/.crosspoint/bookmarks/saved.json", "/CROSSP~1/book.bin"):
                 fetch["dest"] = forbidden
                 status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                         {"Content-Type": "application/json"})
                 check(status == 400, f"protected fetch {forbidden} returned {status}: {reply!r}")
-                check_state(data)
+                check_state()
 
             # A new book is accepted only if neither durable references nor
             # sidecars are ambiguous. Inspect the actual saved JSON, not just
@@ -338,7 +340,7 @@ def run(binary, repo, root):
             first = json.loads(reply)
             check(status == 200 and not first["complete"] and first["bytes"] == 32,
                   f"first fetch segment failed: {status} {reply!r}")
-            check_state(data)
+            check_state()
             status, reply = request("/books/sample.epub", "DELETE")
             check(status == 503, f"DELETE during segmented fetch returned {status}: {reply!r}")
             fetch["offset"] = 31
@@ -350,19 +352,19 @@ def run(binary, repo, root):
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 409, f"changed fetch source returned {status}: {reply!r}")
-            check_state(data)
+            check_state()
             fetch["url"] = "https://example.invalid/book"
             fetch["headers"]["Authorization"] = "Bearer second"
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 409, f"changed fetch credentials returned {status}: {reply!r}")
-            check_state(data)
+            check_state()
             fetch["headers"]["Authorization"] = "Bearer first"
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 200 and json.loads(reply)["complete"], f"fetch completion failed: {status} {reply!r}")
             check(asset.read_bytes() == incoming, "segmented asset fetch changed its contents")
-            check_state(data)
+            check_state()
             check(sentinel_part.read_bytes() == b"user part file", "fetch changed the user's .part file")
             sentinel_part.unlink()
 
@@ -377,12 +379,12 @@ def run(binary, repo, root):
                                     {"Content-Type": "application/json"})
             check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
             check(asset.read_bytes() == incoming, "changed ETag replaced asset")
-            check_state(data)
+            check_state()
             fetch = {"url": "https://example.invalid/no-validator", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 200 and json.loads(reply)["complete"], f"unvalidated full fetch failed: {status} {reply!r}")
-            check_state(data)
+            check_state()
 
             fetch = {"url": "https://example.invalid/redirect", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
@@ -394,7 +396,7 @@ def run(binary, repo, root):
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
             check(status == 502 and not json.loads(reply)["complete"], f"changed redirect accepted: {status} {reply!r}")
-            check_state(data)
+            check_state()
 
             sentinel_tmp = plugin_dir / "network.bin.tmp"
             sentinel_tmp.write_bytes(b"user temporary file")
@@ -405,7 +407,7 @@ def run(binary, repo, root):
             status, reply = request("/api/plugin-fs?plugin=test&path=" + urllib.parse.quote(plugin_asset), "POST", body,
                                     {"Content-Type": f"multipart/form-data; boundary={boundary}"})
             check(status == 200 and json.loads(reply)["ok"], f"plugin write failed: {status} {reply!r}")
-            check_state(data)
+            check_state()
             check(sentinel_tmp.read_bytes() == b"user temporary file", "plugin write changed user's .tmp file")
             for external in ("/books/external.bin", "/books/sample.epub.meta.json"):
                 path = sd / external.lstrip("/")
@@ -425,7 +427,7 @@ def run(binary, repo, root):
                 status, reply = request("/api/plugin-fs?plugin=test&path=" + urllib.parse.quote(forbidden), "POST", body,
                                         {"Content-Type": f"multipart/form-data; boundary={boundary}"})
                 check(status == 400, f"protected plugin write {forbidden} returned {status}: {reply!r}")
-                check_state(data)
+                check_state()
             sentinel_tmp.unlink()
             asset.unlink()
 
@@ -438,10 +440,10 @@ def run(binary, repo, root):
             status, reply = request("/upload?path=/books&overwrite=1", "POST",
                                     prefix + multipart.read_bytes() + suffix, headers)
             check(status == 409, f"multipart accepted a changed reading-state target: {status} {reply[:200]!r}")
-            check_state(data)
-            status, reply = request("/upload?path=/books&overwrite=1", "POST", prefix + data + suffix, headers)
+            check_state()
+            status, reply = request("/upload?path=/books&overwrite=1", "POST", prefix + original_book + suffix, headers)
             check(status == 200, f"multipart rejected an identical book: {status} {reply[:200]!r}")
-            check_state(data)
+            check_state()
 
             # COPY and MOVE preserve data and saved state.
             copy_source = sd / "books/copy-source.epub"
@@ -449,15 +451,15 @@ def run(binary, repo, root):
             destination_header = {"Destination": "/books/sample.epub"}
             status, reply = request("/books/copy-source.epub", "COPY", headers=destination_header)
             check(status == 409, f"WebDAV COPY accepted a changed reading-state target: {status} {reply[:200]!r}")
-            check_state(data)
+            check_state()
             check(copy_source.read_bytes() == dav.read_bytes(), "COPY changed source")
-            copy_source.write_bytes(data)
+            copy_source.write_bytes(original_book)
             status, reply = request("/books/copy-source.epub", "COPY", headers=destination_header)
             check(status == 204, f"WebDAV COPY rejected identical bytes: {status} {reply[:200]!r}")
-            check_state(data)
+            check_state()
             status, reply = request("/books/sample.epub", "MOVE", headers={"Destination": "/books/moved.epub"})
             check(status == 409, f"stateful book MOVE returned {status}: {reply[:200]!r}")
-            check_state(initial.read_bytes())
+            check_state()
             # A bookmark or an interrupted bookmark save is source reading state.
             marked = sd / "books/marked.epub"
             marked.write_bytes(dav.read_bytes())
@@ -490,19 +492,19 @@ def run(binary, repo, root):
             os.link(book, alias)
             status, reply = request("/books/alias.epub", "COPY", headers={"Destination": "/books/sample.epub"})
             check(status == 409, f"alias COPY returned {status}: {reply[:200]!r}")
-            check_state(initial.read_bytes())
+            check_state()
             alias.unlink()
             temporary = sd / "books/upload.tmp"
             temporary.write_bytes(multipart.read_bytes())
             status, reply = request("/books/upload.tmp", "MOVE", headers={"Destination": "/books/sample.epub"})
             check(status == 409, f"temporary MOVE accepted a changed reading-state target: {status} {reply[:200]!r}")
             check(temporary.read_bytes() == multipart.read_bytes(), "rejected MOVE changed source")
-            check_state(data)
-            temporary.write_bytes(data)
+            check_state()
+            temporary.write_bytes(original_book)
             status, reply = request("/books/upload.tmp", "MOVE", headers=destination_header)
             check(status == 204, f"identical temporary MOVE returned {status}: {reply[:200]!r}")
             check(not temporary.exists(), "MOVE left identical source behind")
-            check_state(data)
+            check_state()
             copy_source.unlink()
 
             # Re-upload a deleted book with its original cache still on the SD card.
@@ -549,7 +551,7 @@ def run(binary, repo, root):
             check(incoming_book.read_bytes() == data, "fresh WebSocket upload changed bytes")
             incoming_book.unlink()
             book.write_bytes(initial.read_bytes())
-            check_state(initial.read_bytes())
+            check_state()
             sentinel.unlink()
         finally:
             process.terminate()
