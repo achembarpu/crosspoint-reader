@@ -151,9 +151,11 @@ Notes:
   restart when its saved copies can be verified.
   If recovery cannot be verified, the reader shows a recovery screen and keeps
   the saved copies in `/.crosspoint/.transfer/` for retrieval.
-- A successful book upload rebuilds its derived cache while keeping saved
-  reading position and EPUB link history for that path. A different edition
-  may not have the same pages or chapters as the previous file.
+- Uploading a byte-identical book keeps the original file and its cached
+  layout. A different book returns `409` if the path has saved reading
+  state or the device cannot safely check it. This also covers saved
+  state at a path where the old book is missing. Choose another filename
+  for a different edition.
 - Use the exact spelling of every existing path component on the card.
   Differently cased names and short FAT aliases are rejected because reading
   state is associated with the original path spelling.
@@ -521,7 +523,8 @@ Error messages include:
 | `ERROR:No upload in progress` | Binary data arrived without a matching START |
 | `ERROR:Upload overflow` | Client sent more bytes than declared |
 | `ERROR:Write failed - disk full?` | SD write failed |
-| `ERROR:File already exists: <name>` | A file with that name exists; WebSocket uploads never replace files |
+| `ERROR:Cannot verify destination is available` | The target exists or its absence could not be confirmed |
+| `ERROR:Destination has saved reading state or could not be checked` | The target book is absent but its reading state still exists or cannot be checked |
 
 Incomplete WebSocket uploads are deleted on disconnect or error.
 
@@ -541,10 +544,11 @@ OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK
 
 Notes:
 
-- `PUT` uses the same staged upload, independent backup and recovery process
-  as an HTTP upload. It preserves reading position and EPUB link history while
-  invalidating rebuildable book data.
-- `COPY` uses the same replacement and recovery process. `MOVE` permits files
+- `PUT` uses the same staged upload, independent backup and reading-state
+  checks as an HTTP upload. A byte-identical book keeps its existing file
+  and layout. A different book returns `409` when the destination is tied
+  to reading state or cannot be safely checked.
+- `COPY` and `MOVE` apply the same destination safeguards as `PUT`. `MOVE` permits files
   without associated reading state; it rejects moves of books with cached
   state, bookmarks, clippings, protection sidecars, or a recent/continue-reading
   reference until their state can be moved safely. Standalone `.key`, `.rights`,

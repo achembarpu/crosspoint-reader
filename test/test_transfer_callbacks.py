@@ -63,8 +63,13 @@ String operator+(const char* a, const String& b) { return std::string(a) + stati
 bool invalidateOk = true;
 bool invalidateBookDerivedCache(const std::string&) { return invalidateOk; }
 bool isPathDefinitelyAbsent(const std::string& path) { return !fake::files.count(path); }
-bool bookStateDefinitelyAbsent(const std::string& path) { return !fake::files.count(path); }
-bool bookStateDefinitelyAbsentExceptBook(const std::string& path) { return fake::files.count(path); }
+bool destinationHasReadingState = false;
+bool bookStateDefinitelyAbsent(const std::string& path) {
+  return !fake::files.count(path) && !destinationHasReadingState;
+}
+bool bookStateDefinitelyAbsentExceptBook(const std::string& path) {
+  return fake::files.count(path) && !destinationHasReadingState;
+}
 unsigned long millis() { static unsigned long t = 0; return ++t; }
 namespace FsHelpers {
 bool isSafePathComponent(const String& s) { return !s.empty() && s.find('/') == s.npos; }
@@ -129,7 +134,8 @@ struct WebServer {
 };
 struct WebDAVHandler {
   String _putPath;
-  bool _putOk = false, _putExisted = false, _putAdmission = false, _putTransaction = false, _putUnavailable = false;
+  bool _putOk = false, _putExisted = false, _putAdmission = false, _putTransaction = false, _putUnchanged = false;
+  int _putErrorStatus = 500;
   ProtectedFileReplacement _replacement;
   String getRequestPath(WebServer& s) const { return s.path; }
   bool isProtectedPath(const String&) const { return false; }
@@ -163,7 +169,7 @@ struct CrossPointWebServer {
   struct UploadState {
     String fileName, path = "/";
     size_t size = 0;
-    bool success = false;
+    bool success = false, stateConflict = false;
     String error = "";
     bool destinationExisted = false, admission = false, transaction = false;
     ProtectedFileReplacement replacement;
@@ -186,7 +192,7 @@ constexpr const char* PROGRESS = "/.crosspoint/epub_42/progress.bin";
 void reset() {
   fake::reset(); fake_nvs::reset(); transferadmission::clearAfterRecovery(); invalidateOk = true;
   pluginhttp::fakeStatus = 200; pluginhttp::truncated = pluginhttp::failWrite = false; pluginhttp::payload = "new asset";
-  wsUploadInProgress = false; wsUploadClientNum = 255; mutationCalls = 0;
+  wsUploadInProgress = false; wsUploadClientNum = 255; mutationCalls = 0; destinationHasReadingState = false;
   fake::add("/books", "", true); fake::add(DEST, "old book"); fake::add(PROGRESS, "saved progress");
 }
 void checkOld() { assert(fake::files.at(DEST)->bytes == "old book"); assert(fake::files.at(PROGRESS)->bytes == "saved progress"); }
@@ -291,6 +297,49 @@ void websocket(size_t size, bool fail, bool abort) {
   else if (fail) assert(transferadmission::needsRecovery() && fake::files.count(DEST) == 0);
   else { assert(socket.sent == "DONE" && !transferadmission::isBusy()); assert(fake::files.at(DEST)->bytes == (size ? "new" : "")); }
 }
+void guardedUpload(bool identical) {
+  const std::string data = identical ? "old book" : "new book";
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data.data());
+  reset();
+  destinationHasReadingState = true;
+  WebServer server;
+  WebDAVHandler handler;
+  HTTPRaw start{RAW_START}, chunk{RAW_WRITE, bytes, data.size(), data.size()}, end{RAW_END};
+  handler.raw(server, "", start); handler.raw(server, "", chunk);
+  handler.raw(server, "", end); handler.handlePut(server);
+  assert(server.response == (identical ? 204 : 409));
+  assert(!transferadmission::isBusy() && !transferadmission::needsRecovery());
+  checkOld();
+
+  CrossPointWebServer web{true, &server};
+  CrossPointWebServer::UploadState state;
+  server.current.status = UPLOAD_FILE_START; web.handleUpload(state);
+  server.current.status = UPLOAD_FILE_WRITE; server.current.buf = bytes;
+  server.current.currentSize = data.size(); web.handleUpload(state);
+  server.current.status = UPLOAD_FILE_END; server.current.totalSize = data.size();
+  web.handleUpload(state); web.handleUploadPost(state);
+  assert(server.response == (identical ? 200 : 409));
+  assert(!transferadmission::isBusy() && !transferadmission::needsRecovery());
+  checkOld();
+}
+
+void websocketRejectsOrphanedReadingState() {
+  reset();
+  fake::files.erase(DEST);
+  destinationHasReadingState = true;
+  WebServer server;
+  WebSocketsServer socket;
+  CrossPointWebServer web{true, &server, &socket};
+  std::string start = "START:book.epub:3:/books";
+  web.onWebSocketEvent(0, WStype_TEXT, reinterpret_cast<uint8_t*>(start.data()), start.size());
+  assert(socket.sent == "READY");
+  uint8_t bytes[] = {'n', 'e', 'w'};
+  web.onWebSocketEvent(0, WStype_BIN, bytes, sizeof(bytes));
+  assert(socket.sent.find("ERROR:Destination has saved reading state") == 0);
+  assert(!transferadmission::isBusy() && !transferadmission::needsRecovery());
+  assert(!fake::files.count(DEST) && fake::files.at(PROGRESS)->bytes == "saved progress");
+}
+
 void failedNewPublicationDoesNotBlockFurtherTransfers() {
   const uint8_t bytes[] = {'n','e','w'};
   reset(); fake::files.erase(DEST);
@@ -353,6 +402,7 @@ int main() {
   reset(); fake::add("/sleep.bmp", "user image");
   assert(downloadEventAsset("/sleep.bmp", "url", "GET", "", {}, true, {}) == -1);
   assert(fake::files.at("/sleep.bmp")->bytes == "user image");
+  guardedUpload(true); guardedUpload(false); websocketRejectsOrphanedReadingState();
   failedNewPublicationDoesNotBlockFurtherTransfers();
   davFailedClose(); multipartWrongLength(); abortCloseFailure(); abortEraseFailure();
   websocket(3,false,false); websocket(0,false,false); websocket(3,true,false); websocket(3,false,true);

@@ -20,7 +20,8 @@ class WebDAVHandler : public RequestHandler {
   bool _putExisted = false;
   bool _putAdmission = false;
   bool _putTransaction = false;
-  bool _putUnavailable = false;
+  bool _putUnchanged = false;
+  int _putErrorStatus = 500;
   ProtectedFileReplacement _replacement;
 
   // WebDAV method handlers

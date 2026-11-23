@@ -218,6 +218,73 @@ TEST_F(ProtectedFileReplacementTest, NormalReplacementPreservesState) {
   stateIntact();
 }
 
+TEST_F(ProtectedFileReplacementTest, IdenticalWebUploadKeepsOriginalAndSkipsInvalidation) {
+  Tx tx;
+  ASSERT_EQ(tx.begin(DEST, true), Tx::BeginResult::Ready);
+  const auto original = fake::files.at(DEST);
+  const auto bytes = original->bytes;
+  ASSERT_EQ(tx.stagedFile().write(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), bytes.size());
+  EXPECT_EQ(tx.finishWebTransfer(invalidate, checkAbsent), Tx::Result::Unchanged);
+  EXPECT_EQ(fake::files.at(DEST), original);
+  EXPECT_EQ(invalidations, 0);
+  EXPECT_FALSE(Tx::hasPending());
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, ChangedWebUploadConflictsWithSavedStateEvenAtAnAbsentPath) {
+  Tx tx;
+  stage(tx);
+  EXPECT_EQ(tx.finishWebTransfer(invalidate, checkAbsent), Tx::Result::StateConflict);
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  EXPECT_FALSE(Tx::hasPending());
+  stateIntact();
+
+  fake::files.erase(DEST);
+  ASSERT_EQ(tx.begin(DEST, false, checkAbsent), Tx::BeginResult::Ready);
+  const uint8_t bytes[] = {'n', 'e', 'w'};
+  ASSERT_EQ(tx.stagedFile().write(bytes, sizeof(bytes)), sizeof(bytes));
+  EXPECT_EQ(tx.finishWebTransfer(invalidate, checkAbsent), Tx::Result::StateConflict);
+  EXPECT_FALSE(fake::files.count(DEST));
+  EXPECT_FALSE(Tx::hasPending());
+  EXPECT_EQ(invalidations, 0);
+  stateIntact();
+}
+
+TEST_F(ProtectedFileReplacementTest, GuardedReplacementNeverRollsBackOverOfflineReadingState) {
+  fake::files.erase(PROGRESS);
+  Tx tx;
+  stage(tx);
+  fake_nvs::commitsUntilFailure = 1;  // Publishing succeeds, writing Committed fails.
+  ASSERT_EQ(tx.finishWebTransfer(invalidate, checkAbsent), Tx::Result::RecoveryRequired);
+  fake_nvs::commitsUntilFailure = -1;
+  ASSERT_EQ(fake::files.at(DEST)->bytes, "new");
+  const int before = invalidations;
+  fake::add(PROGRESS, "position in the new book");
+  EXPECT_EQ(Tx::recover(invalidate, checkAbsent), Tx::RecoveryResult::RecoveryRequired);
+  EXPECT_EQ(invalidations, before);
+  EXPECT_EQ(fake::files.at(DEST)->bytes, "new");
+  EXPECT_EQ(fake::files.at(PROGRESS)->bytes, "position in the new book");
+  EXPECT_EQ(fake::files.at(backupPath())->bytes, std::string(9000, 'o'));
+  fake::files.erase(PROGRESS);
+  EXPECT_EQ(Tx::recover(invalidate, checkAbsent), Tx::RecoveryResult::Recovered);
+  EXPECT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+}
+
+TEST_F(ProtectedFileReplacementTest, GuardedRecoveryDoesNotInvalidateAnUntouchedOriginal) {
+  fake::files.erase(PROGRESS);
+  Tx tx;
+  stage(tx);
+  invalidateOk = false;
+  ASSERT_EQ(tx.finishWebTransfer(invalidate, checkAbsent), Tx::Result::RecoveryRequired);
+  ASSERT_EQ(fake::files.at(DEST)->bytes, std::string(9000, 'o'));
+  fake::add(PROGRESS, "position in the original book");
+  const int before = invalidations;
+  // The firmware can clear the journal without requiring another invalidation.
+  EXPECT_EQ(Tx::recover(invalidate, checkAbsent), Tx::RecoveryResult::Recovered);
+  EXPECT_EQ(invalidations, before);
+  EXPECT_EQ(fake::files.at(PROGRESS)->bytes, "position in the original book");
+}
+
 TEST_F(ProtectedFileReplacementTest, NewBookRechecksReadingStateBeforePublication) {
   fake::files.erase(DEST);
   fake::files.erase(PROGRESS);

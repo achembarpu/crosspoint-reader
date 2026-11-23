@@ -15,7 +15,7 @@ class ProtectedFileReplacement {
   using Progress = void (*)(void*);
   using PrePublish = bool (*)(const std::string&);
   enum class BeginResult { Ready, NotStarted, RecoveryRequired };
-  enum class Result { Installed, NotInstalled, InstalledCleanupPending, RecoveryRequired };
+  enum class Result { Installed, Unchanged, StateConflict, NotInstalled, InstalledCleanupPending, RecoveryRequired };
   enum class RecoveryResult { NoPending, Recovered, RecoveryRequired };
 
   BeginResult begin(const std::string& destination, bool destinationExisted, CheckAbsent checkAbsent = nullptr);
@@ -23,6 +23,9 @@ class ProtectedFileReplacement {
   bool validateStaged(ValidateStage validate, void* context);
   Result finish(Invalidate invalidate, CheckAbsent checkAbsent = nullptr, Progress progress = nullptr,
                 void* progressContext = nullptr, PrePublish prePublish = nullptr);
+  // Web transfers can replace a book only when its reading state is absent.
+  // An exact copy keeps the current file, layout and reading state untouched.
+  Result finishWebTransfer(Invalidate invalidate, CheckAbsent checkAbsent);
   void abort();
   static RecoveryResult recover(Invalidate invalidate, CheckAbsent checkAbsent = nullptr);
   // Includes unreadable state: callers must preserve files while unsure.
@@ -33,6 +36,8 @@ class ProtectedFileReplacement {
   static bool discardPendingRecord();
 
  private:
+  Result finishImpl(Invalidate invalidate, CheckAbsent checkAbsent, Progress progress, void* progressContext,
+                    PrePublish prePublish, bool guardWebBooks);
   HalFile staged;
   bool active = false;
 };

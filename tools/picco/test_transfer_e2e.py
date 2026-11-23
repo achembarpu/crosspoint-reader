@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+
+from progress_fixture import read_saved_progress
 import re
 import shutil
 import socket
@@ -126,7 +128,7 @@ def run(binary, repo, root):
     (sd / "books").mkdir(parents=True)
     book = sd / "books/sample.epub"
     initial, dav, multipart, websocket = (root / f"{name}.epub" for name in ("initial", "dav", "http", "ws"))
-    for path, marker in ((initial, "quiet"), (dav, "ALIVE"), (multipart, "BRAVE"), (websocket, "SWIFT")):
+    for path, marker in ((initial, "QUIET"), (dav, "ALIVE"), (multipart, "BRAVE"), (websocket, "SWIFT")):
         make_epub(path, marker)
     shutil.copyfile(initial, book)
     port = choose_ports()
@@ -142,7 +144,7 @@ def run(binary, repo, root):
     check(len(roots) == 1, f"expected one book cache, found {len(roots)}")
     cache = roots[0]
     progress = cache / "progress.bin"
-    saved = progress.read_bytes()
+    saved = read_saved_progress(progress)
     check(saved[:4] == b"\0\0\1\0", f"unexpected saved position: {saved.hex()}")
     links = cache / "links.bin"
     saved_links = b"\1\1\0\0\0"
@@ -178,7 +180,7 @@ def run(binary, repo, root):
 
     def check_state(expected):
         check(book.read_bytes() == expected, "uploaded book bytes differ")
-        check(progress.read_bytes() == saved, "upload changed saved progress")
+        check(read_saved_progress(progress) == saved, "upload changed saved progress")
         check(links.read_bytes() == saved_links, "upload changed saved link history")
 
     # References can exist even when a book has no cache or bookmarks.
@@ -229,9 +231,13 @@ def run(binary, repo, root):
             else:
                 raise RuntimeError(f"simulator HTTP did not start; see {log_path}")
 
-            data = dav.read_bytes()
-            status, body = request("/books/sample.epub", "PUT", data, {"Content-Type": "application/epub+zip"})
-            check(status == 204, f"WebDAV replacement returned {status}: {body[:200]!r}")
+            data = initial.read_bytes()
+            put_headers = {"Content-Type": "application/epub+zip"}
+            status, body = request("/books/sample.epub", "PUT", dav.read_bytes(), put_headers)
+            check(status == 409, f"WebDAV accepted a changed reading-state target: {status} {body[:200]!r}")
+            check_state(data)
+            status, body = request("/books/sample.epub", "PUT", data, put_headers)
+            check(status == 204, f"WebDAV rejected identical book bytes: {status} {body[:200]!r}")
             check_state(data)
 
             # The web file manager must refuse moves before touching any
@@ -424,26 +430,34 @@ def run(binary, repo, root):
             asset.unlink()
 
 
-            data = multipart.read_bytes()
             boundary = "CrossPointTransferTest"
             prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
                       'filename="sample.epub"\r\nContent-Type: application/epub+zip\r\n\r\n').encode()
-            body = prefix + data + f"\r\n--{boundary}--\r\n".encode()
-            status, reply = request("/upload?path=/books&overwrite=1", "POST", body,
-                                    {"Content-Type": f"multipart/form-data; boundary={boundary}"})
-            check(status == 200, f"multipart replacement returned {status}: {reply[:200]!r}")
+            suffix = f"\r\n--{boundary}--\r\n".encode()
+            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+            status, reply = request("/upload?path=/books&overwrite=1", "POST",
+                                    prefix + multipart.read_bytes() + suffix, headers)
+            check(status == 409, f"multipart accepted a changed reading-state target: {status} {reply[:200]!r}")
+            check_state(data)
+            status, reply = request("/upload?path=/books&overwrite=1", "POST", prefix + data + suffix, headers)
+            check(status == 200, f"multipart rejected an identical book: {status} {reply[:200]!r}")
             check_state(data)
 
             # COPY and MOVE preserve data and saved state.
             copy_source = sd / "books/copy-source.epub"
             copy_source.write_bytes(dav.read_bytes())
-            status, reply = request("/books/copy-source.epub", "COPY", headers={"Destination": "/books/sample.epub"})
-            check(status == 204, f"WebDAV COPY returned {status}: {reply[:200]!r}")
-            check_state(dav.read_bytes())
+            destination_header = {"Destination": "/books/sample.epub"}
+            status, reply = request("/books/copy-source.epub", "COPY", headers=destination_header)
+            check(status == 409, f"WebDAV COPY accepted a changed reading-state target: {status} {reply[:200]!r}")
+            check_state(data)
             check(copy_source.read_bytes() == dav.read_bytes(), "COPY changed source")
+            copy_source.write_bytes(data)
+            status, reply = request("/books/copy-source.epub", "COPY", headers=destination_header)
+            check(status == 204, f"WebDAV COPY rejected identical bytes: {status} {reply[:200]!r}")
+            check_state(data)
             status, reply = request("/books/sample.epub", "MOVE", headers={"Destination": "/books/moved.epub"})
             check(status == 409, f"stateful book MOVE returned {status}: {reply[:200]!r}")
-            check_state(dav.read_bytes())
+            check_state(initial.read_bytes())
             # A bookmark or an interrupted bookmark save is source reading state.
             marked = sd / "books/marked.epub"
             marked.write_bytes(dav.read_bytes())
@@ -476,14 +490,19 @@ def run(binary, repo, root):
             os.link(book, alias)
             status, reply = request("/books/alias.epub", "COPY", headers={"Destination": "/books/sample.epub"})
             check(status == 409, f"alias COPY returned {status}: {reply[:200]!r}")
-            check_state(dav.read_bytes())
+            check_state(initial.read_bytes())
             alias.unlink()
             temporary = sd / "books/upload.tmp"
             temporary.write_bytes(multipart.read_bytes())
             status, reply = request("/books/upload.tmp", "MOVE", headers={"Destination": "/books/sample.epub"})
-            check(status == 204, f"temporary MOVE returned {status}: {reply[:200]!r}")
-            check(not temporary.exists(), "MOVE left source behind")
-            check_state(multipart.read_bytes())
+            check(status == 409, f"temporary MOVE accepted a changed reading-state target: {status} {reply[:200]!r}")
+            check(temporary.read_bytes() == multipart.read_bytes(), "rejected MOVE changed source")
+            check_state(data)
+            temporary.write_bytes(data)
+            status, reply = request("/books/upload.tmp", "MOVE", headers=destination_header)
+            check(status == 204, f"identical temporary MOVE returned {status}: {reply[:200]!r}")
+            check(not temporary.exists(), "MOVE left identical source behind")
+            check_state(data)
             copy_source.unlink()
 
             # Re-upload a deleted book with its original cache still on the SD card.
@@ -511,10 +530,26 @@ def run(binary, repo, root):
                 check(sentinel.read_bytes() == b"keep original", "concurrent DELETE changed its target")
                 ws_send(ws, 2, data)
                 messages = []
+                while len(messages) < 5 and (not messages or not messages[-1].startswith("ERROR:")):
+                    messages.append(ws_receive(ws))
+                check(messages and messages[-1].startswith("ERROR:Destination has saved reading state"),
+                      f"WebSocket accepted an orphaned reading-state target: {messages}")
+                check(not book.exists() and read_saved_progress(progress) == saved,
+                      "WebSocket changed an orphaned reading-state target")
+
+                ws_send(ws, 1, f"START:incoming.epub:{len(data)}:/books".encode())
+                ready = ws_receive(ws)
+                check(ready == "READY", f"fresh WebSocket upload was not ready: {ready}")
+                ws_send(ws, 2, data)
+                messages = []
                 while len(messages) < 5 and (not messages or messages[-1] != "DONE"):
                     messages.append(ws_receive(ws))
-                check(messages and messages[-1] == "DONE", f"WebSocket upload did not finish: {messages}")
-            check_state(data)
+                check(messages and messages[-1] == "DONE", f"fresh WebSocket upload did not finish: {messages}")
+            incoming_book = sd / "books/incoming.epub"
+            check(incoming_book.read_bytes() == data, "fresh WebSocket upload changed bytes")
+            incoming_book.unlink()
+            book.write_bytes(initial.read_bytes())
+            check_state(initial.read_bytes())
             sentinel.unlink()
         finally:
             process.terminate()
@@ -534,8 +569,8 @@ def run(binary, repo, root):
         "0:WAIT:SCREEN:.*2/;400:QUIT"
     )
     run_simulator(binary, repo, root, sd, port, "reopen", reopen_script,
-                  [r"Loaded cache: 0, 1", r"SCREEN:.*SWIFT.*2/"])
-    check(book.read_bytes() == websocket.read_bytes(), "book changed before reopening")
+                  [r"Loaded cache: 0, 1", r"SCREEN:.*QUIET.*2/"])
+    check(book.read_bytes() == initial.read_bytes(), "book changed before reopening")
 
     # Wi-Fi connection drains plugin event outboxes. An ordinary asset update
     # must keep user-named staging files; book/state targets and failed HTTP
@@ -576,7 +611,7 @@ def run(binary, repo, root):
     check((sd / "sleep.bmp.part").read_bytes() == b"user part" and
           (sd / "sleep.bmp.bak").read_bytes() == b"user backup", "event update changed user staging files")
     check((sd / "failed.bmp").read_bytes() == b"old failed image", "failed event changed its destination")
-    check(book.read_bytes() == websocket.read_bytes() and progress.read_bytes() == saved,
+    check(book.read_bytes() == initial.read_bytes() and read_saved_progress(progress) == saved,
           "event download changed book or progress")
     for name in ("asset", "book", "state", "error"):
         check((sd / ".crosspoint/plugins" / name / "events.jsonl").exists(), f"{name} event was dropped")
@@ -584,7 +619,7 @@ def run(binary, repo, root):
     print("PASS queued plugin events preserve books, progress and user staging files")
     print("PASS WebDAV PUT/COPY/MOVE, and multipart replacements preserve progress and links")
     print("PASS WebSocket upload preserves orphaned state and blocks concurrent DELETE")
-    print("PASS reopened the uploaded book at the saved page with new content")
+    print("PASS reopened the original book on the same page after guarded transfers")
 
 
 def run_plugin_catalog_staging(binary, repo, root):
