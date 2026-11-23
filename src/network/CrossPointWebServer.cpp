@@ -38,6 +38,7 @@
 #include <limits>
 #include <string_view>
 
+#include "BookMoveJournal.h"
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
@@ -1231,9 +1232,49 @@ void CrossPointWebServer::handleCreateFolder() const {
   }
 }
 
-void CrossPointWebServer::handleRename() const { server->send(409, "text/plain", tr(STR_WEB_MOVE_UNAVAILABLE)); }
+void CrossPointWebServer::moveBook(const String& source, const String& destination) const {
+  if (!transferadmission::tryBegin(wsUploadInProgress)) {
+    server->send(503, "text/plain", "Transfer busy or recovery required");
+    return;
+  }
+  const auto result = bookmove::move(source.c_str(), destination.c_str());
+  if (result == bookmove::Result::RecoveryRequired) {
+    transferadmission::setRecoveryRequired();
+    server->send(503, "text/plain", "Transfer recovery required");
+    return;
+  }
+  transferadmission::end();
+  if (result == bookmove::Result::Moved) {
+    server->send(200, "text/plain", "Book moved");
+  } else {
+    server->send(result == bookmove::Result::Conflict ? 409 : 500, "text/plain", tr(STR_BOOK_MOVE_FAILED));
+  }
+}
 
-void CrossPointWebServer::handleMove() const { server->send(409, "text/plain", tr(STR_WEB_MOVE_UNAVAILABLE)); }
+void CrossPointWebServer::handleRename() const {
+  if (!server->hasArg("path") || !server->hasArg("name")) {
+    server->send(400, "text/plain", "Missing path or name");
+    return;
+  }
+  const auto source = normalizeWebPath(server->arg("path"));
+  const auto name = server->arg("name");
+  if (!FsHelpers::isSafePathComponent(std::string_view(name.c_str(), name.length())) || isProtectedItemName(name)) {
+    server->send(400, "text/plain", "Invalid name");
+    return;
+  }
+  moveBook(source, source.substring(0, source.lastIndexOf('/') + 1) + name);
+}
+
+void CrossPointWebServer::handleMove() const {
+  if (!server->hasArg("path") || !server->hasArg("dest")) {
+    server->send(400, "text/plain", "Missing path or destination");
+    return;
+  }
+  const auto source = normalizeWebPath(server->arg("path"));
+  auto directory = normalizeWebPath(server->arg("dest"));
+  if (!directory.endsWith("/")) directory += '/';
+  moveBook(source, directory + source.substring(source.lastIndexOf('/') + 1));
+}
 
 void CrossPointWebServer::handleDelete() const {
   // To ensure backwards compatibility, plain `path` is mapped

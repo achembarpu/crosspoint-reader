@@ -1067,7 +1067,7 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
   // the write cursor so the next onPageComplete keeps appending where it left off.
   const uint32_t writePos = file.position();
   if (!file.seek(pos)) return nullptr;
-  auto p = Page::deserialize(file);
+  auto p = Page::deserialize(file, epub->getCachePath());
   if (!file.seek(writePos)) return nullptr;
   if (p) {
     p->visibleTextOffset = build_->lut[page].visibleTextOffset;
@@ -1086,7 +1086,7 @@ std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int pag
 
   uint32_t visibleTextOffset = 0;
   if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset)) return nullptr;
-  auto p = Page::deserialize(f);
+  auto p = Page::deserialize(f, epub->getCachePath());
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
   }

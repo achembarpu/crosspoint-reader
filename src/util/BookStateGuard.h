@@ -13,3 +13,10 @@ bool bookStateDefinitelyAbsentExceptBook(const std::string& path);
 // The caller must independently verify the existing book and key identities.
 // Their other reader state and sidecars must still be absent.
 bool bookStateDefinitelyAbsentExceptBookAndKey(const std::string& path);
+
+// Prepare a durable replacement of a global reference file without modifying
+// the original. The caller owns the storage lock and the private staging path.
+enum class ReferenceRewrite { Unchanged, Staged, Error };
+ReferenceRewrite stageBookReferences(const char* path, bool recent, const std::string& source,
+                                     const std::string& destination, const std::string& oldCache,
+                                     const std::string& newCache, const char* stage);

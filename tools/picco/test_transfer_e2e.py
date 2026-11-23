@@ -242,9 +242,8 @@ def run(binary, repo, root):
             check(status == 204, f"WebDAV rejected identical book bytes: {status} {body[:200]!r}")
             check_state()
 
-            # The web file manager must refuse moves before touching any
-            # book, progress or protection sidecar.
-            key = sd / "books/sample.epub.key"
+            # A move must refuse an unfinished key update.
+            key = sd / "books/sample.epub.key.tmp"
             key.write_bytes(b"saved key")
             for endpoint, fields in (
                 ("/rename", {"path": "/books/sample.epub", "name": "renamed.epub"}),
@@ -252,7 +251,7 @@ def run(binary, repo, root):
             ):
                 status, reply = request(endpoint, "POST", urllib.parse.urlencode(fields).encode(),
                                         {"Content-Type": "application/x-www-form-urlencoded"})
-                check(status == 409 and b"temporarily unavailable" in reply,
+                check(status == 409 and b"Could not move" in reply,
                       f"{endpoint} did not explain its refusal: {status} {reply!r}")
                 check_state()
                 check(key.read_bytes() == b"saved key", f"{endpoint} changed the key")
@@ -457,30 +456,10 @@ def run(binary, repo, root):
             status, reply = request("/books/copy-source.epub", "COPY", headers=destination_header)
             check(status == 204, f"WebDAV COPY rejected identical bytes: {status} {reply[:200]!r}")
             check_state()
-            status, reply = request("/books/sample.epub", "MOVE", headers={"Destination": "/books/moved.epub"})
-            check(status == 409, f"stateful book MOVE returned {status}: {reply[:200]!r}")
+            # A stateful source must never overwrite another book.
+            status, reply = request("/books/sample.epub", "MOVE", headers={"Destination": "/books/copy-source.epub"})
+            check(status == 409, f"stateful book MOVE overwrote an existing destination: {status}: {reply[:200]!r}")
             check_state()
-            # A bookmark or an interrupted bookmark save is source reading state.
-            marked = sd / "books/marked.epub"
-            marked.write_bytes(dav.read_bytes())
-            bookmarks_dir = sd / ".crosspoint/bookmarks"
-            bookmarks_dir.mkdir(exist_ok=True)
-            for suffix in ("", ".tmp"):
-                bookmark = bookmarks_dir / ("books_marked.json" + suffix)
-                bookmark.write_bytes(b"saved bookmark")
-                status, reply = request("/books/marked.epub", "MOVE", headers={"Destination": "/books/moved.epub"})
-                check(status == 409, f"bookmarked MOVE returned {status}: {reply[:200]!r}")
-                check(marked.read_bytes() == dav.read_bytes() and bookmark.read_bytes() == b"saved bookmark",
-                      "rejected MOVE changed source or bookmark")
-                check(not (sd / "books/moved.epub").exists(), "rejected MOVE created destination")
-                bookmark.unlink()
-            marked.unlink()
-            for name in ("recent-ref.txt", "open-ref.txt"):
-                status, reply = request(f"/books/{name}", "MOVE", headers={"Destination": "/books/moved.txt"})
-                check(status == 409, f"referenced MOVE returned {status}: {reply[:200]!r}")
-                check((sd / "books" / name).read_bytes() == b"referenced file",
-                      "rejected MOVE changed a referenced file")
-                check(not (sd / "books/moved.txt").exists(), "rejected MOVE created destination")
             notes = sd / "books/notes.txt"
             notes.write_bytes(b"ordinary file")
             status, reply = request("/books/notes.txt", "MOVE", headers={"Destination": "/books/moved.txt"})

@@ -195,8 +195,8 @@ Form parameters:
 
 ### `POST /rename`
 
-Temporarily unavailable. Returns `409` without changing files or reading state;
-an active transfer or pending recovery can instead return `503`.
+Renames one EPUB, TXT, Markdown, or XTC book while retaining its reading
+state. The new name must keep the extension and use a vacant destination.
 
 Form parameters:
 
@@ -205,12 +205,10 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `name` | Yes | New file name, not a path |
 
-This guard applies to all files until moves can preserve reading state safely.
-
 ### `POST /move`
 
-Temporarily unavailable. Returns `409` without changing files or reading state;
-an active transfer or pending recovery can instead return `503`.
+Moves one supported book to an existing folder. Progress, bookmarks, clippings
+and highlights, sidecars, and recent/continue-reading references move with it.
 
 Form parameters:
 
@@ -219,7 +217,11 @@ Form parameters:
 | `path` | Yes | Existing file path |
 | `dest` | Yes | Existing destination folder |
 
-This guard applies to all files until moves can preserve reading state safely.
+Both endpoints return `200` on success, `409` for a conflicting destination
+or ambiguous legacy state, and `503` when a transfer is active or recovery is
+required. Power loss before commit keeps the source. After commit, startup
+verifies the destination before completing the move. If the card has ambiguous
+files or a damaged plan, use the transfer recovery screen and keep both copies.
 
 ### `POST /delete`
 
@@ -541,15 +543,12 @@ Notes:
   checks as an HTTP upload. A byte-identical book keeps its existing file
   and layout. A different book returns `409` when the destination is tied
   to reading state or cannot be safely checked.
-- `COPY` and `MOVE` apply the same destination safeguards as `PUT`. `MOVE` permits files
-  without associated reading state; it rejects moves of books with cached
-  state, bookmarks, clippings, protection sidecars, or a recent/continue-reading
-  reference until their state can be moved safely. Standalone `.key`, `.rights`,
-  `.key.tmp`, and `.rights.tmp` files cannot be moved through WebDAV. An unreadable recent file,
-  or two empty files whose identities cannot be checked, can also prevent a
-  move. Directory moves are not supported by this handler. If the new file
-  is saved but removing the source fails, the server returns an error and keeps
-  both copies.
+- `COPY` applies the same destination safeguards as `PUT`. `MOVE` uses the
+  same recoverable book move as the browser endpoints for supported books.
+  It refuses to overwrite a destination book or to move a directory.
+  Standalone protection sidecars remain with their book. Other files follow the
+  single-file transfer rules. If source removal fails after one of those
+  transfers, the server returns an error and keeps the destination copy.
 - Protected paths are rejected.
 - `LOCK` and `UNLOCK` are accepted for client compatibility only. The server
   does not implement full WebDAV Class 2 locking semantics such as persistent

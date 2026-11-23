@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <functional>
 
+#include "BookMoveJournal.h"
 #include "ClippingStore.h"
 #include "CrossPointState.h"
 #include "ProtectedPaths.h"
@@ -444,9 +445,9 @@ void WebDAVHandler::handlePut(WebServer& s) {
   }
 
   if (!_putOk) {
-    s.send(_putErrorStatus, "text/plain", _putErrorStatus == 409
-                                           ? "Destination has saved reading state or could not be checked"
-                                           : "Write failed or recovery required");
+    s.send(_putErrorStatus, "text/plain",
+           _putErrorStatus == 409 ? "Destination has saved reading state or could not be checked"
+                                  : "Write failed or recovery required");
     return;
   }
 
@@ -637,6 +638,28 @@ void WebDAVHandler::copyOrMove(WebServer& s, bool move) {
   if (move && (protectedpaths::isBookProtectionSidecar(srcPath.c_str()) ||
                protectedpaths::isBookProtectionSidecar(dstPath.c_str()))) {
     s.send(403, "text/plain", "Protection sidecars must stay with their book");
+    return;
+  }
+  if (move && bookmove::isBook(srcPath.c_str())) {
+    if (srcPath != dstPath && !getOverwrite(s) && Storage.exists(dstPath.c_str())) {
+      s.send(412, "text/plain", "Destination exists and Overwrite is F");
+      return;
+    }
+    if (!transferadmission::tryBegin(false)) {
+      s.send(503, "text/plain", "Transfer busy or recovery required");
+      return;
+    }
+    const auto result = bookmove::move(srcPath.c_str(), dstPath.c_str());
+    if (result == bookmove::Result::RecoveryRequired) {
+      transferadmission::setRecoveryRequired();
+      s.send(503, "text/plain", "Transfer recovery required");
+      return;
+    }
+    transferadmission::end();
+    if (result == bookmove::Result::Moved)
+      s.send(srcPath == dstPath ? 204 : 201);
+    else
+      s.send(result == bookmove::Result::Conflict ? 409 : 500, "text/plain", "Could not move book and reading state");
     return;
   }
   HalStorage::ExclusiveStorage storage;

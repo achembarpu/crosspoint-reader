@@ -123,6 +123,7 @@ class CrossPointWebServer {
   void handleUploadPost(UploadState& state) const;
   void handleCreateFolder() const;
   void handleRename() const;
+  void moveBook(const String& source, const String& destination) const;
   void handleMove() const;
   void handleDelete() const;
 

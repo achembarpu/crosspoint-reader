@@ -7,13 +7,16 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BookMoveJournal.h"
 #include "network/LcpInstallJournal.h"
 #include "network/ProtectedFileReplacement.h"
 #include "util/BookCacheUtils.h"
 
 void TransferRecoveryActivity::onEnter() {
   Activity::onEnter();
-  if (lcpRecovery)
+  if (kind == Kind::BookMove)
+    bookmove::pendingInfo(destination, recoveryDirectory);
+  else if (kind == Kind::Lcp)
     LcpInstallJournal::pendingInfo(destination, recoveryDirectory);
   else
     ProtectedFileReplacement::pendingInfo(destination, recoveryDirectory);
@@ -33,7 +36,8 @@ void TransferRecoveryActivity::showMenu() {
 #else
   const char* help = tr(STR_TRANSFER_RECOVERY_NO_USB);
 #endif
-  if (lcpRecovery) help = tr(STR_LCP_RECOVERY_HELP);
+  if (kind == Kind::Lcp) help = tr(STR_LCP_RECOVERY_HELP);
+  if (kind == Kind::BookMove) help = tr(STR_BOOK_MOVE_RECOVERY);
   int detailsIndex = -1;
   if (!destination.empty() && !recoveryDirectory.empty()) {
     detailsIndex = count;
@@ -87,8 +91,10 @@ void TransferRecoveryActivity::showDetails() {
 void TransferRecoveryActivity::showResetConfirmation() {
   const char* options[] = {tr(STR_CANCEL), tr(STR_TRANSFER_RECOVERY_RESET)};
   popup.showMessage(tr(STR_TRANSFER_RECOVERY_RESET),
-                    lcpRecovery ? tr(STR_LCP_RECOVERY_CONFIRM) : tr(STR_TRANSFER_RECOVERY_CONFIRM), options, 2, 0,
-                    [this](int index) { action = index == 1 ? Action::Reset : Action::Menu; });
+                    kind == Kind::BookMove ? tr(STR_BOOK_MOVE_RECOVERY_CONFIRM)
+                    : kind == Kind::Lcp    ? tr(STR_LCP_RECOVERY_CONFIRM)
+                                           : tr(STR_TRANSFER_RECOVERY_CONFIRM),
+                    options, 2, 0, [this](int index) { action = index == 1 ? Action::Reset : Action::Menu; });
 }
 
 void TransferRecoveryActivity::resetRecovery() {
@@ -102,8 +108,11 @@ void TransferRecoveryActivity::resetRecovery() {
     HalStorage::ExclusiveStorage lock;
     // A damaged record may no longer identify its book. Invalidate only
     // rebuildable files in every cache before allowing readers to start.
-    ok = invalidateAllBookDerivedCaches() &&
-         (lcpRecovery ? LcpInstallJournal::discardPendingRecord() : ProtectedFileReplacement::discardPendingRecord());
+    if (kind == Kind::BookMove)
+      ok = bookmove::discardPendingRecord();  // Manual repair owns all file and saved-state decisions.
+    else
+      ok = invalidateAllBookDerivedCaches() && (kind == Kind::Lcp ? LcpInstallJournal::discardPendingRecord()
+                                                                  : ProtectedFileReplacement::discardPendingRecord());
   }
   if (ok) {
     ESP.restart();
