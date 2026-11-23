@@ -39,7 +39,7 @@ def main() -> None:
     temporary = cache / "progress.bin.tmp"
 
     def snapshot() -> dict[str, bytes]:
-        files = [cache / "book.bin", progress, temporary, *(cache / "sections").rglob("*")]
+        files = [cache / "book.bin", progress, temporary, *cache.glob("progress.[01]"), *(cache / "sections").rglob("*")]
         return {str(path.relative_to(cache)): path.read_bytes() for path in files if path.is_file()}
 
     for target, failure, message in ((cache / "book.bin", "Failed to load EPUB", "Cannot open file"),
@@ -88,17 +88,17 @@ def main() -> None:
     temporary.unlink()
     open_book()
 
-    # Inject a stranded temp after the first page is saved, while the reader
-    # remains open. A later page turn must warn and leave that temp untouched.
+    # Obstruct the peer slot after the first page is saved. The next page
+    # turn must warn and preserve both the obstruction and the good slot.
     save_sd = root / "save-warning" / "sd"
-    stranded = b"recoverable test position"
+    stranded = b"recoverable test position" * 2
     watched: list[Path] = []
 
     def strand_temp() -> None:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            for saved in (save_sd / ".crosspoint").glob("epub_*/progress.bin"):
-                temp = saved.with_name("progress.bin.tmp")
+            for saved in (save_sd / ".crosspoint").glob("epub_*/progress.0"):
+                temp = saved.with_name("progress.1")
                 try:
                     with temp.open("xb") as output:
                         output.write(stranded)

@@ -54,7 +54,7 @@ inline bool saveProgress(const Epub& epub, int spineIndex, int pageNumber, int p
     write32(23, imagePosition->chapterSize);
     dataSize = sizeof(data);
   }
-  if (!ProgressFile::writeAtomic(epub.getCachePath(), data, dataSize)) {
+  if (!ProgressFile::save(epub.getCachePath(), data, dataSize)) {
     return false;
   }
   LOG_DBG("ERS", "Progress saved: spine=%d offset=%u page=%d", spineIndex, visibleTextOffset.value_or(0), pageNumber);

@@ -5,6 +5,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from progress_fixture import read_saved_progress, seed_legacy_progress
+
 from smoke import ARTIFACTS, run_scenario
 
 
@@ -52,9 +54,9 @@ def main() -> None:
     run_scenario(root, 'case', enter + ['400:QUIT'], [], [], fixture)
     cache, = (root / 'case/sd/.crosspoint').glob('epub_*')
     progress = cache / 'progress.bin'
-    start_progress = progress.read_bytes()
+    start_progress = read_saved_progress(progress)
     run_scenario(root, 'case', jump, [r'SCREEN:.*FAR.*ANCHOR.*TARGET'], [], fixture)
-    expected_progress = progress.read_bytes()
+    expected_progress = read_saved_progress(progress)
 
     section = cache / 'sections/1.bin'
     data = bytearray(section.read_bytes())
@@ -69,10 +71,10 @@ def main() -> None:
     data[1] ^= 1
     struct.pack_into('<H', data, anchor_start + anchor_length, 0)
     section.write_bytes(data)
-    progress.write_bytes(start_progress)
+    seed_legacy_progress(progress, start_progress)
 
     run_scenario(root, 'case', jump, [r'SCREEN:.*FAR.*ANCHOR.*TARGET'], [], fixture)
-    if progress.read_bytes() != expected_progress:
+    if read_saved_progress(progress) != expected_progress:
         raise RuntimeError('Anchor rebuild saved a different position')
     print('PASS stale anchor uses the rebuilt layout')
 

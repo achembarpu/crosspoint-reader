@@ -3,6 +3,8 @@
 
 import os
 from pathlib import Path
+
+from progress_fixture import read_saved_progress, seed_legacy_progress
 import re
 import subprocess
 import tempfile
@@ -28,7 +30,7 @@ def main() -> None:
         raise RuntimeError(f"expected one cache, got {caches}")
     section = caches[0] / "sections/0.bin"
     progress = caches[0] / "progress.bin"
-    progress.write_bytes(bytes(10))
+    seed_legacy_progress(progress, bytes(10))
     mode = section.stat().st_mode & 0o777
     env = {k: v for k, v in os.environ.items() if not k.startswith("CROSSPOINT_SIM_")}
     # Constrained contiguous heap prevents speculative preparation. This test
@@ -49,7 +51,7 @@ def main() -> None:
                 contents = logfile.read_text()
                 if re.search(r"SCREEN:.*1/5", contents) and "Rendered page in" in contents:
                     time.sleep(0.3)  # Let the successful first-page progress save complete.
-                    before_section, before_progress = section.read_bytes(), progress.read_bytes()
+                    before_section, before_progress = section.read_bytes(), read_saved_progress(progress)
                     section.chmod(0)
                     if os.access(section, os.R_OK):
                         raise RuntimeError("host permits reading mode-000 files; fault not injected")
@@ -67,7 +69,7 @@ def main() -> None:
             proc.wait()
         if section.exists():
             section.chmod(mode)
-    if not section.exists() or section.read_bytes() != before_section or progress.read_bytes() != before_progress:
+    if not section.exists() or section.read_bytes() != before_section or read_saved_progress(progress) != before_progress:
         raise RuntimeError("failed page turn changed the section cache or saved progress")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*1/5", "400:DOWN",
                                            "0:WAIT:SCREEN:.*2/5", "400:QUIT"],

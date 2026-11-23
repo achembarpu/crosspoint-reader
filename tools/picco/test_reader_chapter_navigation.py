@@ -7,6 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from progress_fixture import progress_files, read_saved_progress
+
 import smoke
 
 
@@ -52,9 +54,9 @@ def make_anchor_fixture(path: Path, *, omit_first: bool = False, missing: bool =
 
 
 def assert_position(root: Path, name: str, spine: int) -> None:
-    files = list((root / name).rglob("progress.bin"))
+    files = list(progress_files((root / name)))
     assert len(files) == 1, (name, files)
-    data = files[0].read_bytes()
+    data = read_saved_progress(files[0])
     actual_spine = int.from_bytes(data[:2], "little")
     assert actual_spine == spine, (name, actual_spine, spine)
 
@@ -103,8 +105,8 @@ def main() -> None:
         "500:TAP:442,650", "0:WAIT:Progress saved: spine=0 offset=[1-9][0-9]* page=[1-9][0-9]*", "1000:QUIT",
     ], [], [], first_anchor)
     assert_position(root, "first-anchor-next", 0)
-    first_progress, = (root / "first-anchor-next").rglob("progress.bin")
-    assert int.from_bytes(first_progress.read_bytes()[2:4], "little") > 0
+    first_progress, = progress_files((root / "first-anchor-next"))
+    assert int.from_bytes(read_saved_progress(first_progress)[2:4], "little") > 0
     smoke.run_scenario(root, "missing-anchor-next", enter + [
         "500:TAP:442,650", "0:WAIT:Progress saved: spine=1", "1000:QUIT",
     ], [], [], missing_anchor)
