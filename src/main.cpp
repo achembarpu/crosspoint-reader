@@ -30,6 +30,7 @@
 #include <builtinFonts/all.h>
 #endif
 #include <esp_heap_caps.h>
+#include <esp_sntp.h>
 #include <esp_wifi.h>
 #include <time.h>
 
@@ -56,6 +57,7 @@
 #include "OpdsTokenStore.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "SilentRestart.h"
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
@@ -67,6 +69,7 @@
 #include "network/LcpInstallJournal.h"
 #include "network/ProtectedFileReplacement.h"
 #include "network/TransferAdmission.h"
+#include "network/WifiConnection.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/BookCacheUtils.h"
@@ -159,9 +162,7 @@ constexpr uint32_t SLEEP_FRAME_VALID = 0x5346524d;
 constexpr uint32_t SILENT_REBOOT_MAGIC = 0xC1EAB007;
 constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
 constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
-constexpr uint32_t SILENT_REBOOT_TARGET_SETTINGS = 2;
-constexpr uint32_t SILENT_REBOOT_TARGET_JOIN_NETWORK = 3;
-constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_JOIN_NETWORK;
+constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_READER;
 constexpr uint32_t SILENT_REBOOT_LIGHT_ON = 1U << 0;
 constexpr uint32_t SILENT_REBOOT_SUPPRESS_POWER = 1U << 1;
 
@@ -174,12 +175,7 @@ enum class BootResume : uint8_t {
   SplashlessWake,  // wake from deep sleep with the splash suppressed by the SD flag
 };
 
-// Latched true once enterDeepSleep() commits to sleeping, before it tears down
-// the current activity. WiFi activities call silentRestart() in onExit() to
-// clear heap fragmentation on the way out, but deep sleep is a full chip reset
-// on wake and already clears the heap, so rebooting here would just power the
-// device back up against the user's sleep gesture. Never cleared:
-// startDeepSleep() does not return, so a set latch only ends at the wakeup reset.
+// A soft restart must never replace a deep sleep already in progress.
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
@@ -228,31 +224,9 @@ static void silentRestartTo(const uint32_t target, const char* targetName, bool 
   ESP.restart();
 }
 
-void silentRestart() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home"); }
-
 void silentRestartByUser() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home", true); }
 
 void silentRestartToReader() { silentRestartTo(SILENT_REBOOT_TARGET_READER, "reader"); }
-
-void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
-
-void silentRestartToJoinNetwork() {
-  if (deepSleepInProgress) return;
-#if FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
-  if (HalPiccoRecovery::selectionUncertain()) return;
-#endif
-#if FREEINK_CAP_TOUCH
-  // A software reset would cycle touch/frontlight rails; those boards proceed
-  // into Join Network without the fresh-heap reboot (return, don't stop WiFi —
-  // this runs on the way *in*, unlike the exit-time silentRestart()).
-  if (BoardConfig::hasTouch()) return;
-#endif
-  armSilentReboot(SILENT_REBOOT_TARGET_JOIN_NETWORK);
-  LOG_DBG("MAIN", "Silent restart (target=join-network)");
-  GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-  delay(50);
-  ESP.restart();
-}
 
 void restartToHomeAfterStorageHandoff() {
   if (deepSleepInProgress) return;  // sleeping supersedes the storage handoff reboot
@@ -451,7 +425,7 @@ static std::vector<WifiCredential> pickSleepNetworks() {
 // skipped below 20% battery; every reason
 // for not connecting is logged, because sleep itself never reports a failure.
 static bool joinWifiForSleep(const bool showPopup) {
-  if (WiFi.status() == WL_CONNECTED) return true;
+  if (wifi::isReady()) return true;
   // Plugin delivery and book sync both call this; a failed join is not repeated in the same sleep.
   if (sleepJoinFailed) return false;
   sleepJoinFailed = true;
@@ -482,17 +456,19 @@ static bool joinWifiForSleep(const bool showPopup) {
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   for (const WifiCredential& network : networks) {
     LOG_INF("SLP", "Joining %s", network.ssid.c_str());
-    WiFi.disconnect(true, true);
-    delay(100);
-    WiFi.begin(network.ssid.c_str(), network.password.c_str());
-    const uint32_t joinStarted = millis();
-    while (WiFi.status() != WL_CONNECTED && static_cast<uint32_t>(millis() - joinStarted) < 10000u) {
+    wifi::Join join;
+    join.start(network.ssid.c_str(), network.password.c_str());
+    constexpr uint32_t SLEEP_JOIN_TIMEOUT_MS = 10000;
+    auto outcome = join.poll(network.ssid.c_str(), SLEEP_JOIN_TIMEOUT_MS);
+    while (outcome == WifiConnectionOutcome::Pending) {
       delay(100);
+      outcome = join.poll(network.ssid.c_str(), SLEEP_JOIN_TIMEOUT_MS);
     }
-    if (WiFi.status() == WL_CONNECTED) break;
+    if (outcome == WifiConnectionOutcome::Connected) break;
+    wifi::cancelJoin();
     LOG_INF("SLP", "Join of %s timed out (status %d)", network.ssid.c_str(), static_cast<int>(WiFi.status()));
   }
-  if (WiFi.status() != WL_CONNECTED) return false;
+  if (!wifi::isReady()) return false;
   // Modem sleep can stall requests for seconds; the radio is torn down right after this work.
   WiFi.setSleep(false);
   trustedtime::startSync();  // snap the clock floor while the network is up
@@ -538,7 +514,7 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
     LOG_INF("SLP", "Sleep events not delivered: network not allowed");
     return;
   }
-  if (WiFi.status() == WL_CONNECTED) {
+  if (wifi::isReady()) {
     pluginevents::drain(&renderer, 4, SLEEP_DRAIN_LIMITS);
     return;
   }
@@ -673,10 +649,7 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-  }
+  wifi::stop();
 
 #if FREEINK_DEVICE_PICCO
   const bool wakeOnHeldButton = holdSleepWhileUsbPowered();
@@ -1018,13 +991,6 @@ void setup() {
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_READER &&
              !APP_STATE.openEpubPath.empty()) {
     activityManager.goToReader(APP_STATE.openEpubPath);
-  } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_JOIN_NETWORK) {
-    // Rebooted on the way *into* File Transfer > Join Network for a fresh heap;
-    // resume that flow directly instead of landing on home.
-    activityManager.goToJoinNetwork();
-  } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_SETTINGS) {
-    // Back out of the WiFi rows and the user is where they left off, not on Home.
-    activityManager.goToSettings(SettingsSection::Network);
   } else if (resume == BootResume::Silent) {
     // target == home (or reader with no open book): land on home — don't fall
     // through to the sleep-wake "resume reader" logic, which fires on stale
@@ -1092,6 +1058,20 @@ void loop() {
     delay(20);
     return;
   }
+
+#ifndef SIMULATOR
+  // The join starts SNTP in the background. Update the battery-backed RTC
+  // when a reply arrives, without holding up the feature that requested Wi-Fi.
+  if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced && sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+    RenderLock lock;
+    if (halClock.setFromSystemTime()) {
+      SETTINGS.clockHasBeenSynced = 1;
+      SETTINGS.saveToFile();
+    }
+  }
+#endif
+
+  wifi::expireIdle(activityManager.isReaderActivity() || activityManager.requiresExclusiveStorageLoop());
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
   // before anything else.

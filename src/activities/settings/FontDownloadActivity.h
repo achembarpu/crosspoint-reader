@@ -32,7 +32,6 @@ class FontDownloadActivity final : public UiListActivity {
   explicit FontDownloadActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
   void onEnter() override;
-  void onExit() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override {
     return state_ == LOADING_MANIFEST || state_ == DOWNLOADING ||
@@ -142,7 +141,8 @@ class FontDownloadActivity final : public UiListActivity {
 
   void activateSelected();
 
-  void onWifiSelectionComplete(bool success);
+  void loadManifest();
+  void fetchManifest();
   bool fetchAndParseManifest();
   // cppcheck-suppress arithOperationsOnVoidPointer // unique_ptr<char[]>::get() is char*, not void*
   const char* str(StrRef ref) const { return stringArena_ ? stringArena_.get() + ref : ""; }
@@ -152,8 +152,8 @@ class FontDownloadActivity final : public UiListActivity {
   bool fontsSuspended_ = false;
   void suspendFontsForMutation(const char* familyName);
   void downloadFamily(ManifestFamily& family);
-  void downloadAll();
-  void updateAll();
+  void performFamilyDownload(ManifestFamily& family);
+  void downloadBatch(bool updatesOnly);
   static bool computeFileCrc32(const char* path, uint32_t& outCrc);
   bool showDownloadAllRow() const;
   bool showUpdateAllRow() const;
