@@ -351,3 +351,8 @@ bool LcpInstallJournal::discardPendingRecord() {
   const auto status = readRecord(*record);
   return status == RecordStatus::Missing || (clearRecord() && readRecord(*record) == RecordStatus::Missing);
 }
+
+bool LcpInstallJournal::hasPending() {
+  auto record = makeUniqueNoThrow<Record>();
+  return !record || readRecord(*record) != RecordStatus::Missing;
+}

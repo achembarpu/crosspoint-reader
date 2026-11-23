@@ -43,9 +43,9 @@ class RecentBooksStore : public PersistableStore<RecentBooksStore> {
 
   // Repoint an entry's path (and coverBmpPath, if it lived under the old cache dir) after the
   // backing file and cache dir were moved on disk. No-op if no entry matches oldPath.
-  // Persists on success. Keeps the entry's list position (does not reorder).
-  void updatePath(const std::string& oldPath, const std::string& newPath, const std::string& oldCachePath,
-                  const std::string& newCachePath);
+  // The move journal has already updated the on-card store. Keeps the list position.
+  void repointAfterMove(const std::string& oldPath, const std::string& newPath, const std::string& oldCachePath,
+                        const std::string& newCachePath);
 
   // True if the book's backing file is no longer present on the SD card.
   static bool isMissing(const RecentBook& book);

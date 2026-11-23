@@ -63,6 +63,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "sync/SyncEngine.h"
+#include "network/BookMoveJournal.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
@@ -174,56 +175,14 @@ std::string buildReadFolderDestination(const std::string& srcPath) {
   return dstPath;
 }
 
-void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string& dstPath,
-                                  const std::string& oldCachePath) {
-  LOG_INF("ERS", "Moving finished epub: %s -> %s", srcPath.c_str(), dstPath.c_str());
-  if (!ClippingStore::moveBook(srcPath, dstPath)) {
-    LOG_ERR("ERS", "Failed to move finished book and clippings to '/Read' folder");
-    return;
-  }
-
-  // Sidecars travel with the book: a protected book separated from its key no
-  // longer opens, and sync reads the plugin metadata next to the book. A failed
-  // move rolls everything back.
-  static constexpr const char* SIDECARS[] = {".key", ".rights", ".meta.json"};
-  for (size_t i = 0; i < std::size(SIDECARS); i++) {
-    const std::string from = srcPath + SIDECARS[i];
-    if (!Storage.exists(from.c_str())) continue;
-    const std::string to = dstPath + SIDECARS[i];
-    if (Storage.rename(from.c_str(), to.c_str())) continue;
-    LOG_ERR("ERS", "Failed to move sidecar %s -> %s", from.c_str(), to.c_str());
-    for (size_t j = 0; j < i; j++) {
-      Storage.rename((dstPath + SIDECARS[j]).c_str(), (srcPath + SIDECARS[j]).c_str());
-    }
-    if (!Storage.rename(dstPath.c_str(), srcPath.c_str())) {
-      LOG_ERR("ERS", "Failed to restore epub after sidecar move failure: %s -> %s", dstPath.c_str(), srcPath.c_str());
-    }
-    return;
-  }
-
-  const std::string newCachePath = Epub::makeCachePath(dstPath, "/.crosspoint", dstPath);
-  bool cacheMoved = false;
-  if (!oldCachePath.empty() && Storage.exists(oldCachePath.c_str())) {
-    cacheMoved = Storage.rename(oldCachePath.c_str(), newCachePath.c_str());
-    if (!cacheMoved) {
-      LOG_ERR("ERS", "Failed to rename cache dir %s -> %s (non-fatal)", oldCachePath.c_str(), newCachePath.c_str());
-    }
-  }
-
-  // Bookmarks are stored under the book's path. Like the cache, a failed move
-  // is not fatal: the book is already in place.
-  const std::string oldBookmarkPath = BookmarkUtil::getBookmarkPath(srcPath);
-  const std::string newBookmarkPath = BookmarkUtil::getBookmarkPath(dstPath);
-  if (Storage.exists(oldBookmarkPath.c_str()) &&
-      (Storage.exists(newBookmarkPath.c_str()) || !Storage.rename(oldBookmarkPath.c_str(), newBookmarkPath.c_str()))) {
-    LOG_ERR("ERS", "Failed to move bookmarks %s -> %s (non-fatal)", oldBookmarkPath.c_str(), newBookmarkPath.c_str());
-  }
-
-  RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, cacheMoved ? newCachePath : oldCachePath);
-  syncEngine::sleepBookMoved(srcPath, dstPath);
-  if (APP_STATE.openEpubPath == srcPath) {
-    APP_STATE.openEpubPath = dstPath;
-    APP_STATE.saveToFile();
+void moveFinishedBookToReadFolder(const std::string& source, const std::string& destination) {
+  const auto result = bookmove::move(source, destination);
+  if (result == bookmove::Result::RecoveryRequired) {
+    ESP.restart();
+  } else if (result != bookmove::Result::Moved) {
+    LOG_ERR("ERS", "Could not move finished book to /Read: %s", source.c_str());
+  } else {
+    syncEngine::sleepBookMoved(source, destination);
   }
 }
 
@@ -274,10 +233,9 @@ EpubReaderActivity::~EpubReaderActivity() {
 #endif
   if (pendingReadFolderMove && epub) {
     const std::string srcPath = epub->getPath();
-    const std::string oldCachePath = epub->getCachePath();
     const std::string dstPath = buildReadFolderDestination(srcPath);
     epub.reset();
-    moveFinishedBookToReadFolder(srcPath, dstPath, oldCachePath);
+    moveFinishedBookToReadFolder(srcPath, dstPath);
   } else {
     epub.reset();
   }

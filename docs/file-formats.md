@@ -963,3 +963,29 @@ Book moves rename the store and its `.deleted` journal (plus recovery sidecars)
 together. The stored source path is informational and is refreshed on the next
 save; the current file path selects the store. Local book deletion cleans up all
 of these sidecars but preserves the independent `My Clippings.txt` export.
+
+### Recoverable book moves
+
+A move uses a private directory under `/.crosspoint/.transfer` and a
+checksummed NVS record tied to its plan digest. The plan enumerates the book,
+its cache tree, bookmark and clipping files, and any book sidecars. It also
+stores private copies of the old and rewritten global reference files.
+The cache tree travels with the book so an older page-number save still has
+the original pagination. Cached image filenames are resolved under the
+current cache directory when read.
+
+Before committing, the device writes independent copies, verifies their
+bytes, and records copy identities for rollback. A confirmed partial copy
+can be removed when its identity and bytes still match the source. After
+committing, the device validates all destination files, rewrites recent
+and continue-reading references, and removes the verified source files.
+The book is copied once, so free SD space must hold another copy of it
+and its state until the move completes.
+
+The move checks for live path-hash and flattened bookmark-name collisions.
+Legacy records do not identify the historical book bytes. A past external
+replacement at the same path can already have inherited those records.
+If recovery stops, keep all copies, reconnect the original card, and retry.
+If the plan is permanently damaged, restore the book and matching state
+offline. Reset recovery then clears the pending move record and keeps the
+files, including the private directory.

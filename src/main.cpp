@@ -66,6 +66,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/BookMoveJournal.h"
 #include "network/LcpInstallJournal.h"
 #include "network/ProtectedFileReplacement.h"
 #include "network/TransferAdmission.h"
@@ -802,7 +803,16 @@ void setup() {
   if (LcpInstallJournal::recover() == LcpInstallJournal::Recovery::RecoveryRequired) {
     transferRecoveryMode = true;
     setupDisplayAndFonts(isSilentReboot);
-    activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager, true));
+    activityManager.replaceActivity(
+        std::make_unique<TransferRecoveryActivity>(renderer, mappedInputManager, TransferRecoveryActivity::Kind::Lcp));
+    return;
+  }
+
+  if (bookmove::recover() == bookmove::Recovery::Required) {
+    transferRecoveryMode = true;
+    setupDisplayAndFonts(isSilentReboot);
+    activityManager.replaceActivity(std::make_unique<TransferRecoveryActivity>(
+        renderer, mappedInputManager, TransferRecoveryActivity::Kind::BookMove));
     return;
   }
 

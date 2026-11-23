@@ -41,6 +41,11 @@ description = "Exercise uploads and reading progress in the Picco simulator"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_transfer_e2e.py"
 
+[tasks.test-book-move]
+description = "Exercise reading state during interrupted book moves in the Picco simulator"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_book_move.py"
+
 [tasks.test-font-flow]
 description = "Exercise Wi-Fi and font catalog recovery in the Picco simulator"
 depends = ["build-sim"]

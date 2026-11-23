@@ -144,11 +144,11 @@ bool PageImage::serialize(HalFile& file) {
   return file.write(positions, sizeof(positions)) == sizeof(positions) && imageBlock->serialize(file);
 }
 
-std::unique_ptr<PageImage> PageImage::deserialize(HalFile& file) {
+std::unique_ptr<PageImage> PageImage::deserialize(HalFile& file, const std::string& cacheRoot) {
   int16_t positions[2];
   if (file.read(positions, sizeof(positions)) != sizeof(positions)) return nullptr;
 
-  auto ib = ImageBlock::deserialize(file);
+  auto ib = ImageBlock::deserialize(file, cacheRoot);
   if (!ib) {
     LOG_ERR("PGE", "Deserialization failed: null ImageBlock");
     return nullptr;
@@ -373,7 +373,7 @@ bool Page::serialize(HalFile& file) const {
   return true;
 }
 
-std::unique_ptr<Page> Page::deserialize(HalFile& file) {
+std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheRoot) {
   auto page = makeUniqueNoThrow<Page>();
   if (!page) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate Page");
@@ -399,7 +399,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
         element = PageLine::deserialize(file, &pageHasRuby);
         break;
       case TAG_PageImage:
-        element = PageImage::deserialize(file);
+        element = PageImage::deserialize(file, cacheRoot);
         break;
       case TAG_PageHorizontalRule:
         element = PageHorizontalRule::deserialize(file);
