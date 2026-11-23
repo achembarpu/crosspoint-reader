@@ -313,7 +313,7 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
     std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
               [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.pathHash < rhs.pathHash; });
 
-    ZipFile(filepath).enumerateFileEntries([&](std::string_view entryPath, uint32_t crc32, uint32_t compressedSize) {
+    const auto setCssKey = [&](std::string_view entryPath, uint32_t crc32, uint32_t compressedSize) {
       if (!FsHelpers::hasCssExtension(entryPath)) {
         return;
       }
@@ -329,9 +329,13 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
           break;
         }
       }
-    });
-    std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
-              [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
+    };
+    if (ZipFile(filepath).enumerateFileEntries(setCssKey)) {
+      std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
+                [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
+    } else {
+      dedupEntries.reset();
+    }
   } else if (cssFiles.size() > 1) {
     LOG_ERR("EBP", "Insufficient heap for CSS deduplication; parsing every stylesheet");
   }
