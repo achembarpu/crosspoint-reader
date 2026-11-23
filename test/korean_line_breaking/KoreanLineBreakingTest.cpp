@@ -1,3 +1,4 @@
+#include <Epub/CjkBreaks.h>
 #include <Epub/ParsedText.h>
 #include <Epub/blocks/TextBlock.h>
 #include <Epub/hyphenation/Hyphenator.h>
@@ -43,6 +44,32 @@ std::vector<std::vector<std::string>> wordsOf(const std::vector<Line>& lines) {
 }
 
 }  // namespace
+
+TEST(CjkBreakIterator, KeepsExpectedOffsetsAndStopsAfterLastBoundary) {
+  struct Case {
+    std::string text;
+    std::vector<size_t> offsets;
+  };
+  const Case cases[] = {
+      {"", {}},
+      {"abc-def", {}},
+      {"가나다", {}},
+      {"漢字語", {3, 6}},
+      {"A-漢字", {2, 5}},
+      {"（中）文\xCC\x81字", {9, 14}},
+      {std::string("A中\0字", 8), {1}},
+  };
+  for (const auto& test : cases) {
+    CjkBreaks::CharacterBreaks breaks(test.text);
+    EXPECT_EQ(breaks.size(), test.offsets.size()) << test.text;
+    std::vector<size_t> actual;
+    size_t offset;
+    while (breaks.next(offset)) actual.push_back(offset);
+    EXPECT_EQ(actual, test.offsets) << test.text;
+    EXPECT_FALSE(breaks.next(offset));
+    EXPECT_EQ(CjkBreaks::characterBreakByteOffsets(test.text), test.offsets) << test.text;
+  }
+}
 
 TEST(KoreanLineBreaking, HyphenationOffWrapsAtSpacesOnly) {
   Hyphenator::setPreferredLanguage("ko");

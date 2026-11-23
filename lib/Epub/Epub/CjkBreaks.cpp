@@ -95,14 +95,14 @@ bool hasBreakOpportunityBetween(const uint32_t leftCp, const uint32_t rightCp) {
   return boundaryAllowsBreak(leftCp, rightCp);
 }
 
-std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
-  const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
-  const auto* const start = ptr;
+CharacterBreaks::CharacterBreaks(const std::string& text)
+    : start_(reinterpret_cast<const unsigned char*>(text.c_str())), next_(start_), previous_(0), count_(0) {
+  const auto* ptr = start_;
   uint32_t previous = utf8NextCodepoint(&ptr);
-  if (previous == 0) return {};
+  if (previous == 0) return;
+  previous_ = previous;
+  next_ = ptr;
   bool hasCjkBreakable = utf8IsCjkBreakable(previous);
-  // Count first so words without accepted boundaries need no storage.
-  size_t boundaryCount = 0;
 
   while (*ptr) {
     const uint32_t current = utf8NextCodepoint(&ptr);
@@ -111,26 +111,20 @@ std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
       hasCjkBreakable = true;
     }
     if (hasBreakOpportunityBetween(previous, current)) {
-      ++boundaryCount;
+      ++count_;
     }
     previous = current;
   }
 
-  if (!hasCjkBreakable || boundaryCount == 0) return {};
+  if (!hasCjkBreakable) count_ = 0;
+}
 
+std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
+  CharacterBreaks breaks(text);
   std::vector<size_t> allowedOffsets;
-  allowedOffsets.reserve(boundaryCount);
-  ptr = start;
-  previous = utf8NextCodepoint(&ptr);
-  while (*ptr) {
-    const size_t offset = static_cast<size_t>(ptr - start);
-    const uint32_t current = utf8NextCodepoint(&ptr);
-    if (current == 0) break;
-    if (hasBreakOpportunityBetween(previous, current)) {
-      allowedOffsets.push_back(offset);
-    }
-    previous = current;
-  }
+  allowedOffsets.reserve(breaks.size());
+  size_t offset;
+  while (breaks.next(offset)) allowedOffsets.push_back(offset);
   return allowedOffsets;
 }
 
