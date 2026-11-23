@@ -41,17 +41,25 @@ uint32_t readLe32(const uint8_t* bytes) {
 
 // Read directory records sequentially, retaining the bytes between headers.
 // Large names and extra fields can still be skipped without reading them.
+template <size_t BufferSize>
 class CentralDirectoryReader {
  public:
-  static constexpr size_t BUFFER_SIZE = 112;
+  static constexpr size_t BUFFER_SIZE = BufferSize;
 
   CentralDirectoryReader(HalFile& file, size_t start, size_t end)
       : file(file), pos(start), end(end), filePos(file.position()) {}
 
-  const uint8_t* header(bool previousRecordWasLarge) {
-    if (!ensure(CENTRAL_HEADER_BYTES, previousRecordWasLarge)) return nullptr;
+  const uint8_t* header(bool previousRecordWasLarge, bool exactRead = false) {
+    if (!ensure(CENTRAL_HEADER_BYTES, previousRecordWasLarge, exactRead)) return nullptr;
     const uint8_t* result = buffer + offset;
     advance(CENTRAL_HEADER_BYTES);
+    return result;
+  }
+
+  const uint8_t* name(size_t length, bool exactRead) {
+    if (!ensure(length, false, exactRead)) return nullptr;
+    const auto* result = buffer + offset;
+    advance(length);
     return result;
   }
 
@@ -78,14 +86,14 @@ class CentralDirectoryReader {
   }
 
  private:
-  bool ensure(size_t count, bool previousRecordWasLarge = false) {
+  bool ensure(size_t count, bool previousRecordWasLarge = false, bool exactRead = false) {
     const size_t remaining = filled - offset;
     if (remaining >= count) return true;
     if (count > sizeof(buffer) || pos > end || count > end - pos) return false;
     if (remaining) memmove(buffer, buffer + offset, remaining);
     const size_t readPos = pos + remaining;
     // Avoid prefetching unused fields after a large record caused a seek.
-    const bool sparse = previousRecordWasLarge && readPos > filePos;
+    const bool sparse = exactRead || (previousRecordWasLarge && readPos > filePos);
     const size_t capacity = sparse ? count - remaining : sizeof(buffer) - remaining;
     const size_t readSize = std::min(capacity, end - readPos);
     if (filePos != readPos && !file.seek(readPos)) return false;
@@ -607,7 +615,7 @@ bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& 
   if (end > file.size()) return false;
   uint64_t pos = zipDetails.centralDirOffset;
   const size_t wantedLen = strlen(filename);
-  CentralDirectoryReader reader(file, static_cast<size_t>(pos), static_cast<size_t>(end));
+  CentralDirectoryReader<112> reader(file, static_cast<size_t>(pos), static_cast<size_t>(end));
   bool found = false;
   bool previousRecordWasLarge = false;
   for (uint16_t i = 0; i < zipDetails.totalEntries; ++i) {
@@ -634,10 +642,51 @@ bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& 
       reader.advance(nameLen);
     }
     reader.advance(static_cast<size_t>(extraLen) + commentLen);
-    previousRecordWasLarge = next - pos >= CentralDirectoryReader::BUFFER_SIZE;
+    previousRecordWasLarge = next - pos >= decltype(reader)::BUFFER_SIZE;
     pos = next;
   }
   return found;
+}
+
+bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
+  const ScopedOpenClose zip{*this};
+  if (!zip || !loadZipDetails()) return false;
+
+  const uint64_t end = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+  if (end > file.size()) return false;
+  uint64_t offset = zipDetails.centralDirOffset;
+  CentralDirectoryReader<255> reader(file, static_cast<size_t>(offset), static_cast<size_t>(end));
+  bool previousCompact = false;
+  bool readAhead = false;
+  size_t entries = 0;
+  while (end - offset >= CENTRAL_HEADER_BYTES) {
+    const auto* header = reader.header(false, !readAhead);
+    if (!header) return false;
+    if (readLe32(header) != CENTRAL_HEADER_SIGNATURE) break;
+    const size_t nameLen = readLe16(header + 28);
+    const size_t padding = readLe16(header + 30) + readLe16(header + 32);
+    const size_t recordSize = CENTRAL_HEADER_BYTES + nameLen + padding;
+    if (recordSize > end - offset) return false;
+
+    // Read ahead for runs of compact entries, not across large padding.
+    const bool compact = recordSize < decltype(reader)::BUFFER_SIZE;
+    readAhead = previousCompact && compact;
+    previousCompact = compact;
+    if (nameLen <= decltype(reader)::BUFFER_SIZE) {
+      const uint32_t crc = readLe32(header + 16);
+      const uint32_t compressedSize = readLe32(header + 20);
+      const auto* name = reader.name(nameLen, !readAhead);
+      if (!name) return false;
+      visit(context, {reinterpret_cast<const char*>(name), nameLen}, crc, compressedSize);
+    } else {
+      reader.advance(nameLen);
+    }
+    reader.advance(padding);
+    offset += recordSize;
+    ++entries;
+  }
+  // The 16-bit end-record count can saturate on a large directory.
+  return entries >= zipDetails.totalEntries;
 }
 
 long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
