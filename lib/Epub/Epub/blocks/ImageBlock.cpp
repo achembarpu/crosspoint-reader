@@ -515,7 +515,7 @@ bool ImageBlock::serialize(HalFile& file) {
   return true;
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file, const std::string& cacheRoot) {
   std::string path;
   std::string src;
   if (!serialization::tryReadString(file, path, path.max_size()) ||
@@ -523,5 +523,11 @@ std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
     return nullptr;
   int16_t w = 0, h = 0;
   if (!serialization::tryReadPod(file, w) || !serialization::tryReadPod(file, h)) return nullptr;
+  // Sections written before a book move contain the old absolute image path.
+  const auto slash = path.rfind('/');
+  if (!cacheRoot.empty() && slash != std::string::npos && path.compare(slash + 1, 4, "img_") == 0 &&
+      (slash != cacheRoot.size() || path.compare(0, slash, cacheRoot) != 0)) {
+    path.replace(0, slash, cacheRoot);
+  }
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
 }

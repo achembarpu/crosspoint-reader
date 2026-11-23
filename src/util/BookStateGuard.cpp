@@ -222,3 +222,71 @@ bool bookStateDefinitelyAbsent(const std::string& path) { return bookStateAbsent
 bool bookStateDefinitelyAbsentExceptBook(const std::string& path) { return bookStateAbsent(path, true, false); }
 
 bool bookStateDefinitelyAbsentExceptBookAndKey(const std::string& path) { return bookStateAbsent(path, true, true); }
+
+ReferenceRewrite stageBookReferences(const char* path, bool recent, const std::string& source,
+                                     const std::string& destination, const std::string& oldCache,
+                                     const std::string& newCache, const char* stage) {
+  using Result = ReferenceRewrite;
+  for (const char* suffix : {".tmp", ".bak"})
+    if (!isPathDefinitelyAbsent(std::string(path) + suffix)) return Result::Error;
+  if (isPathDefinitelyAbsent(path)) return Result::Unchanged;
+
+  HalFile file = Storage.open(path);
+  if (!file || file.isDirectory() || !file.fileSize64() || file.fileSize64() > MAX_REFERENCE_FILE_SIZE)
+    return Result::Error;
+  JsonFileReader reader(file, file.fileSize64());
+  BoundedJsonAllocator allocator;
+  JsonDocument doc(&allocator);
+  const auto error = deserializeJson(doc, reader);
+  bool trailingOk = true;
+  for (int c = reader.read(); c >= 0; c = reader.read())
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') trailingOk = false;
+  if (!file.close() || reader.failed || !trailingOk || error || !doc.is<JsonObject>()) return Result::Error;
+
+  bool changed = false;
+  const auto rewritePath = [&](JsonVariant pathField) {
+    if (!pathField.is<const char*>()) return false;
+    const JsonString stored = pathField.as<JsonString>();
+    if (!stored.c_str() || strlen(stored.c_str()) != stored.size()) return false;
+    if (!*stored.c_str()) return true;
+    if (!canonicalReference(stored.c_str())) return false;
+    if (source != stored.c_str()) return referenceDefinitelyDiffers(source, stored.c_str());
+    changed = true;
+    return pathField.set(destination);
+  };
+
+  if (recent) {
+    const auto books = doc["books"].as<JsonArray>();
+    if (books.isNull()) return Result::Error;
+    for (JsonObject book : books) {
+      const bool moved = book["path"].is<const char*>() && source == book["path"].as<const char*>();
+      if (!rewritePath(book["path"])) return Result::Error;
+      if (moved) {
+        const std::string cover = book["coverBmpPath"] | "";
+        if (cover.size() > oldCache.size() && cover.compare(0, oldCache.size(), oldCache) == 0 &&
+            cover[oldCache.size()] == '/' && !book["coverBmpPath"].set(newCache + cover.substr(oldCache.size())))
+          return Result::Error;
+      }
+    }
+  } else if (!rewritePath(doc["openEpubPath"])) {
+    return Result::Error;
+  }
+  if (doc.overflowed()) return Result::Error;
+  if (!changed) return Result::Unchanged;
+
+  struct Writer {
+    HalFile& file;
+    bool ok = true;
+    size_t write(uint8_t byte) { return write(&byte, 1); }
+    size_t write(const uint8_t* bytes, size_t size) {
+      if (ok && file.write(bytes, size) != size) ok = false;
+      return ok ? size : 0;
+    }
+  };
+  file = Storage.open(stage, O_WRONLY | O_CREAT | O_EXCL);
+  if (!file) return Result::Error;
+  Writer writer{file};
+  const auto written = serializeJson(doc, writer);
+  const bool synced = writer.ok && written && file.sync();
+  return file.close() && synced ? Result::Staged : Result::Error;
+}

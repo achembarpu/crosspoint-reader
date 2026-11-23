@@ -22,6 +22,7 @@ class LcpInstallJournal {
   void abort();
 
   static Recovery recover();
+  static bool hasPending();
   static bool pendingInfo(std::string& destination, std::string& directory);
   // Only after the user has retained/recovered the identified files.
   static bool discardPendingRecord();

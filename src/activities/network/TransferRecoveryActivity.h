@@ -5,11 +5,15 @@
 
 // Keeps normal reading and transfer screens closed until recovery succeeds.
 class TransferRecoveryActivity final : public Activity {
+ public:
+  enum class Kind { File, Lcp, BookMove };
+
+ private:
   enum class Action { None, Retry, Usb, Details, NextDetails, ConfirmReset, Reset, Menu };
   Action action = Action::None;
   bool resetFailed = false;
   bool resetting = false;
-  const bool lcpRecovery;
+  const Kind kind;
   OptionPopup popup;
   std::string destination;
   std::string recoveryDirectory;
@@ -23,8 +27,8 @@ class TransferRecoveryActivity final : public Activity {
   void resetRecovery();
 
  public:
-  TransferRecoveryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool lcpRecovery = false)
-      : Activity("TransferRecovery", renderer, mappedInput), lcpRecovery(lcpRecovery) {}
+  TransferRecoveryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Kind kind = Kind::File)
+      : Activity("TransferRecovery", renderer, mappedInput), kind(kind) {}
 
   void onEnter() override;
   void loop() override;
