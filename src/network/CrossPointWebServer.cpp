@@ -46,6 +46,7 @@
 #include "SettingsList.h"
 #include "TransferAdmission.h"
 #include "WebDAVHandler.h"
+#include "WifiConnection.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
 #include "html/FilesPageHtml.generated.h"
@@ -387,7 +388,7 @@ void CrossPointWebServer::begin() {
 
   // Check if we have a valid network connection (either STA connected or AP mode)
   const wifi_mode_t wifiMode = WiFi.getMode();
-  const bool isStaConnected = (wifiMode & WIFI_MODE_STA) && (WiFi.status() == WL_CONNECTED);
+  const bool isStaConnected = wifi::isReady();
   const bool isInApMode = (wifiMode & WIFI_MODE_AP) && (WiFi.softAPgetStationNum() >= 0);  // AP is running
 
   if (!isStaConnected && !isInApMode) {
@@ -402,24 +403,16 @@ void CrossPointWebServer::begin() {
   LOG_DBG("WEB", "Network mode: %s", apMode ? "AP" : "STA");
 
   LOG_DBG("WEB", "Creating web server on port %d...", port);
-  server.reset(new CrossPointHttpServer(port));
-
-  // Disable WiFi sleep to improve responsiveness and prevent 'unreachable' errors.
-  // This is critical for reliable web server operation on ESP32.
-  WiFi.setSleep(false);
-  // Default varies by ESP32 core version. The activity's loss-recovery loop
-  // relies on driver retries during transient disconnects.
-  WiFi.setAutoReconnect(true);
-
-  // Note: WebServer class doesn't have setNoDelay() in the standard ESP32 library.
-  // We rely on disabling WiFi sleep for responsiveness.
-
-  LOG_DBG("WEB", "[MEM] Free heap after WebServer allocation: %d bytes", ESP.getFreeHeap());
+  server = std::unique_ptr<CrossPointHttpServer>(new (std::nothrow) CrossPointHttpServer(port));
 
   if (!server) {
     LOG_ERR("WEB", "Failed to create WebServer!");
     return;
   }
+
+  // Keep the modem awake for prompt responses to incoming requests.
+  WiFi.setSleep(false);
+  LOG_DBG("WEB", "[MEM] Free heap after WebServer allocation: %d bytes", ESP.getFreeHeap());
 
   // Add Access-Control-Allow-* headers to every response so web-based clients
   // and PWAs on other origins can use the HTTP API. Preflight OPTIONS requests

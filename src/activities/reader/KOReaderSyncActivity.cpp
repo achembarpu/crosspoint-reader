@@ -5,8 +5,6 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <TrustedTime.h>
-#include <WiFi.h>
-#include <esp_wifi.h>
 
 #include <algorithm>
 #include <cassert>
@@ -18,9 +16,7 @@
 #include "MappedInputManager.h"
 #include "ProgressComparison.h"
 #include "ReaderUtils.h"
-#include "SilentRestart.h"
 #include "activities/ActivityManager.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "clippings/ClippingSync.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"  // list icons for the compare rows
@@ -141,12 +137,6 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
   }
 
   LOG_DBG("KOSync", "WiFi connected, starting sync");
-
-  // Keep the station fully awake for the short sync transaction. The web server
-  // does the same because ESP32 modem sleep can introduce multi-second network
-  // stalls that surface as HTTP timeouts. WiFi is torn down when this activity exits.
-  WiFi.setSleep(false);
-  LOG_DBG("KOSync", "WiFi sleep disabled for sync");
 
   if (pluginEventsOnly) {
     {
@@ -433,15 +423,10 @@ void KOReaderSyncActivity::performUpload() {
   // (consistent with the release-before-sync pattern in performSync); nothing below needs it.
   epub.reset();
 
-  KOReaderSyncClient::Error result;
-  {
-    // Restore power-save before esp_wifi_stop below; set_ps on a stopped radio fails.
+  const auto result = [&] {
     WifiPowerSaveGuard psGuard;
-    result = KOReaderSyncClient::updateProgress(progress);
-  }
-
-  // Drop the radio while user reads the result; full teardown happens at silent reboot.
-  esp_wifi_stop();
+    return KOReaderSyncClient::updateProgress(progress);
+  }();
 
   if (result != KOReaderSyncClient::OK) {
     {
@@ -476,30 +461,7 @@ void KOReaderSyncActivity::onEnter() {
     return;
   }
 
-  // Past this point every path uses WiFi.
-  wifiActivated = true;
-
-  // Check if already connected (e.g. from settings page auth)
-  if (WiFi.status() == WL_CONNECTED) {
-    LOG_DBG("KOSync", "Already connected to WiFi");
-    onWifiSelectionComplete(true);
-    return;
-  }
-
-  // Launch WiFi selection subactivity
-  LOG_DBG("KOSync", "Launching WifiSelectionActivity...");
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                         [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
-}
-
-void KOReaderSyncActivity::onExit() {
-  Activity::onExit();
-
-  if (wifiActivated) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestartToReader();
-  }
+  connectToWifi([this](const WifiResult& result) { onWifiSelectionComplete(result.connected()); });
 }
 
 void KOReaderSyncActivity::chooseResultOption() {

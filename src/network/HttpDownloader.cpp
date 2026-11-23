@@ -49,7 +49,6 @@ void applyCommonClientSetup(freeink::SecureHttpClient& http) {
 int g_lastStatus = 0;
 // Whether the last answer came from another origin than the request started at.
 bool g_lastRedirected = false;
-uint32_t g_lastTransportMillis = 0;
 
 // All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
 // speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
@@ -64,7 +63,6 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
   bool answeredBySameOrigin = true;
-  const uint32_t started = millis();
   const freeink::FetchResult result = freeink::fetchResumable(
       url, options,
       [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
@@ -80,7 +78,6 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
                 (unsigned)ESP.getMaxAllocHeap());
       },
       sink, [cancelFlag] { return cancelFlag && *cancelFlag; });
-  g_lastTransportMillis = static_cast<uint32_t>(millis() - started);
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   g_lastStatus = result.status < 0 ? 0 : result.status;
@@ -106,7 +103,6 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 }  // namespace
 
 int HttpDownloader::lastStatus() { return g_lastStatus; }
-uint32_t HttpDownloader::lastTransportMillis() { return g_lastTransportMillis; }
 
 bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 

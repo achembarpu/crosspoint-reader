@@ -8,7 +8,9 @@
 #include <variant>
 
 struct WifiResult {
-  bool connected = false;
+  enum class Status { Connected, Cancelled, OutOfMemory };
+  Status status = Status::Cancelled;
+  bool connected() const { return status == Status::Connected; }
   std::string ssid;
   std::string ip;
 };

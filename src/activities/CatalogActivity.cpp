@@ -6,11 +6,8 @@
 #include <FsHelpers.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <WiFi.h>
 
 #include "MappedInputManager.h"
-#include "SilentRestart.h"
-#include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/CatalogScreens.h"
 #include "components/icons/search32.h"
@@ -20,19 +17,6 @@ void CatalogActivity::onEnter() {
   UiListActivity::onEnter();
   app.on(ACTION_SEARCH, &CatalogActivity::onSearchEvent, this);
   app.on(ACTION_CANCEL, &CatalogActivity::onCancelEvent, this);
-}
-
-void CatalogActivity::onExit() {
-  Activity::onExit();
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
-    WiFi.disconnect(false);
-    delay(30);
-    silentRestart();
-  }
-}
-
-bool CatalogActivity::wifiConnected() {
-  return WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0);
 }
 
 void CatalogActivity::fail(const StrId message) {
@@ -47,27 +31,20 @@ void CatalogActivity::beginLoading() {
   requestUpdate(true);
 }
 
-void CatalogActivity::checkAndConnectWifi() {
-  if (wifiConnected())
-    startBrowse();
-  else
-    launchWifiSelection();
-}
-
-void CatalogActivity::launchWifiSelection() {
-  auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
-  if (!wifi) {
-    LOG_ERR("CAT", "OOM: Wi-Fi selection");
-    fail(StrId::STR_MEMORY_ERROR);
-    return;
-  }
+void CatalogActivity::connectForBrowse(const bool retry) {
+  const auto previousState = state;
   state = State::WIFI_SELECTION;
-  requestUpdate();
-  startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
-    if (result.isCancelled)
-      wifiSelectionCancelled();
-    else
+  connectToWifi([this, retry, previousState](const WifiResult& result) {
+    state = previousState;
+    if (result.status == WifiResult::Status::OutOfMemory) {
+      fail(StrId::STR_MEMORY_ERROR);
+    } else if (!result.connected()) {
+      if (previousState != State::NO_TOKEN) wifiSelectionCancelled();
+    } else if (retry) {
+      retryBrowse();
+    } else {
       startBrowse();
+    }
   });
 }
 
@@ -113,14 +90,11 @@ bool CatalogActivity::handleCustomInput() {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       onBackButton();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
-      if (wifiConnected())
-        retryBrowse();
-      else
-        launchWifiSelection();
+      connectForBrowse(true);
     }
     return true;
   }
-  if (state == State::CHECK_WIFI || state == State::LOADING) {
+  if (state == State::LOADING) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) onBackButton();
     return true;
   }
@@ -236,7 +210,6 @@ bool CatalogActivity::buildStatusScreen(UiScreen& screen, const bool boldError, 
         catalogCenteredBlock(screen, {{tr(STR_ERROR_MSG), boldError}, {errorMessage.c_str()}});
       }
       break;
-    case State::CHECK_WIFI:
     case State::WIFI_SELECTION:
     case State::SEARCH_INPUT:
     case State::LOADING:

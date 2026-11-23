@@ -13,7 +13,6 @@
 #include <MD5Builder.h>
 #include <Memory.h>
 #include <SecureHttpClient.h>
-#include <WiFi.h>
 #include <XmlListParser.h>
 #include <strings.h>
 
@@ -670,10 +669,8 @@ void PluginCatalogActivity::confirmUninstallPlugin(const int pickerIndex) {
 }
 
 void PluginCatalogActivity::enterCatalog() {
-  state = State::CHECK_WIFI;
   resetBrowse();
   errorMessage.clear();
-  statusMessage = tr(STR_CHECKING_WIFI);
   session.reset(new (std::nothrow) freeink::SecureHttpClient());
   if (session) session->setReuse(true);
   listIndexLoaded = false;
@@ -682,13 +679,12 @@ void PluginCatalogActivity::enterCatalog() {
     fail(StrId::STR_PLUGIN_MANIFEST_INVALID);
     return;
   }
-  requestUpdate();
-  checkAndConnectWifi();
+  connectForBrowse();
 }
 
 // Leaving the open catalog (Back at its root, or Back out of an error /
 // sign-in screen): return to the plugin picker. Wi-Fi stays up so the next
-// pick connects instantly; onExit tears it down when the activity ends.
+// pick connects instantly. The activity releases its session on exit.
 void PluginCatalogActivity::exitCatalog() { enterPluginPicker(); }
 
 void PluginCatalogActivity::resetBrowse() {
@@ -1523,10 +1519,7 @@ bool PluginCatalogActivity::handleCustomInput() {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       exitCatalog();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(tx, ty)) {
-      if (!wifiConnected())
-        launchWifiSelection();
-      else
-        retryBrowse();
+      connectForBrowse(true);
     }
     return true;
   }
@@ -1564,7 +1557,7 @@ void PluginCatalogActivity::retryBrowse() {
 // handleButtons. The catalog states route their Back through exitCatalog()
 // instead, landing back on the picker.
 void PluginCatalogActivity::onBackButton() {
-  if (state == State::ERROR || state == State::CHECK_WIFI || state == State::LOADING) {
+  if (state == State::ERROR || state == State::LOADING) {
     exitCatalog();
     return;
   }
@@ -1842,7 +1835,7 @@ void PluginCatalogActivity::drawFooter() {
     case State::DOWNLOADING:
       labels = mappedInput.mapLabels(tr(STR_CANCEL), "", "", "");
       break;
-    default:  // CHECK_WIFI / LOADING / AUTH / DONE (and child-activity handoffs)
+    default:  // LOADING / AUTH / DONE (and child-activity handoffs)
       labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
       break;
   }

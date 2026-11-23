@@ -115,9 +115,7 @@ void OpdsBookBrowserActivity::onEnter() {
   opdsClient.setAcceptLanguage(uiAcceptLanguage());
   opdsClient.onStatus(&OpdsBookBrowserActivity::onClientStatus, this);
 
-  state = State::CHECK_WIFI;
-  statusMessage = tr(STR_CHECKING_WIFI);
-  checkAndConnectWifi();
+  connectForBrowse();
 }
 
 void OpdsBookBrowserActivity::onExit() {
@@ -129,8 +127,13 @@ void OpdsBookBrowserActivity::onExit() {
 
 void OpdsBookBrowserActivity::activateIndex(const int index) {
   app.clearTapFlash();
-  const auto& entry = entries[index];
-  entry.type == OpdsEntryType::BOOK ? openPublicationDetail(entry) : navigateToEntry(entry);
+  if (entries[index].type == OpdsEntryType::NAVIGATION) {
+    navigateToEntry(entries[index]);
+    return;
+  }
+  connectToWifi([this, index](const WifiResult& result) {
+    if (result.connected()) openPublicationDetail(entries[index]);
+  });
 }
 
 bool OpdsBookBrowserActivity::handleCustomInput() {
@@ -324,9 +327,15 @@ void OpdsBookBrowserActivity::startBrowse() {
   fetchFeed(currentPath);
 }
 
-void OpdsBookBrowserActivity::downloadFinished(bool) {
-  // Reload the released catalog (entries were freed for the TLS session).
-  startBrowse();
+void OpdsBookBrowserActivity::downloadFinished(bool) { restoreBrowse(); }
+
+void OpdsBookBrowserActivity::restoreBrowse() {
+  if (entries.empty()) {
+    connectForBrowse();
+    return;
+  }
+  state = State::BROWSING;
+  requestUpdate();
 }
 
 void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
@@ -466,6 +475,18 @@ void OpdsBookBrowserActivity::releaseEntries() {
   std::vector<fui::ListItem>().swap(rowItems);
 }
 
+void OpdsBookBrowserActivity::releaseEntriesForTransfer() {
+  // Keep the current page and selection on Picco when there is headroom for
+  // the transfer and its parser. Small heaps still reclaim the entire page.
+#if FREEINK_DEVICE_PICCO
+  if (ESP.getFreeHeap() >= 2 * HttpDownloader::MIN_TLS_FREE_HEAP &&
+      ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC) {
+    return;
+  }
+#endif
+  releaseEntries();
+}
+
 void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
   navigationHistory.push_back(currentPath);
   searchQueryHistory.push_back(searchQuery);
@@ -476,7 +497,7 @@ void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
   const std::string feedUrl = UrlUtils::buildUrl(server.url, currentPath);
   currentPath = UrlUtils::buildUrl(feedUrl, entry.href);
 
-  startBrowse();
+  connectForBrowse();
 }
 
 void OpdsBookBrowserActivity::navigateBack() {
@@ -490,7 +511,7 @@ void OpdsBookBrowserActivity::navigateBack() {
     setSearchQuery(searchQueryHistory.back());
     searchQueryHistory.pop_back();
   }
-  startBrowse();
+  connectForBrowse();
 }
 
 void OpdsBookBrowserActivity::onBackButton() { navigateBack(); }
@@ -566,12 +587,9 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   const std::string filename = downloadDestination(book);
   LOG_DBG("OPDS", "Downloading: %s -> %s", downloadUrl.c_str(), filename.c_str());
 
-  // The selected book data is now copied into the download URL, filename, and
-  // status line. Reclaim the catalog while TLS owns its record buffers; reload
-  // the current feed when the transfer finishes.
   {
     RenderLock lock;
-    releaseEntries();
+    releaseEntriesForTransfer();
   }
 
   const freeink::opds::HttpAuth dlAuth = opdsClient.downloadAuth();
@@ -646,7 +664,7 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   pendingLcpTitle = book.title;
   {
     RenderLock lock;
-    releaseEntries();
+    releaseEntriesForTransfer();
   }
   pendingLcpLicense = std::move(license);
   pendingLcpLicenseText = std::move(licenseText);
@@ -929,8 +947,7 @@ bool OpdsBookBrowserActivity::parseUnlockResponse(const std::string& response, L
 
 // Open the publication detail page: fetch the publication's self-document for
 // full metadata + availability, then show it with an acquire button. The
-// catalog list and SD font caches are released first (rebuilt on Back) to keep
-// the most heap free for the TLS fetch, exactly like a download.
+// catalog list is kept when the device has room for the fetch.
 void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
   detailBook = entry;
   OpdsPublication publication;
@@ -943,7 +960,7 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
 
   {
     RenderLock lock;  // the loading repaint may still be drawing with these caches
-    releaseEntries();
+    releaseEntriesForTransfer();
     if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
   }
 
@@ -980,9 +997,7 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
     detailBook.purchase = publication.purchase;
   }
 
-  // Fetch the cover art (best-effort) while entries and font caches are still
-  // released, so the TLS transfer has maximum heap. Resolved against the
-  // document the cover href came from.
+  // Resolve optional cover art against the document the cover href came from.
   loadDetailCover(haveSelf ? docUrl : feedUrl, publication.coverHref);
 
   DetailsSpec spec;
@@ -1000,16 +1015,22 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
   auto details = makeUniqueNoThrow<DetailsActivity>(renderer, mappedInput, std::move(spec));
   if (!details) {
     LOG_ERR("OPDS", "OOM: publication details");
-    startBrowse();
+    restoreBrowse();
     return;
   }
   startActivityForResult(std::move(details), [this](const ActivityResult& result) {
     detailCover.reset();
     if (result.isCancelled) {
-      startBrowse();  // entries were released for heap; rebuild the catalog we came from
-    } else {
-      downloadBook(detailBook);
+      restoreBrowse();
+      return;
     }
+    connectToWifi([this](const WifiResult& wifi) {
+      if (wifi.connected()) {
+        downloadBook(detailBook);
+      } else {
+        restoreBrowse();
+      }
+    });
   });
 }
 
@@ -1139,7 +1160,13 @@ void OpdsBookBrowserActivity::performSearch(const std::string& query) {
     return;
   }
 
-  beginLoading();
+  connectToWifi([this, query](const WifiResult& result) {
+    if (result.connected()) searchFeed(query);
+  });
+}
+
+void OpdsBookBrowserActivity::searchFeed(const std::string& query) {
+  if (searchTemplate.empty()) beginLoading();
 
   if (!ensureSearchTemplate()) {
     fail(StrId::STR_FETCH_FEED_FAILED);
