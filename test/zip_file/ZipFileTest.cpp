@@ -271,6 +271,45 @@ TEST_F(ZipFileTest, ReportsSizesForStoredAndDeflatedEntries) {
   EXPECT_EQ(sizeOf(zip, "OEBPS/chapter.xhtml"), DEFLATED_TEXT.size());
 }
 
+TEST_F(ZipFileTest, EnumeratesIdentitiesAcrossWindowAndRecordBoundaries) {
+  const std::string maxName(255, 'n');
+  const std::string tooLongName(256, 'n');
+  ZipBuilder builder;
+  builder.addStored("first.css", "a")
+      .addStored(maxName, "bb", std::string(2048, 'x'), "comment")
+      .addStored(tooLongName, "skip")
+      .addDeflated("last.css", DEFLATED_BYTES, DEFLATED_TEXT.size());
+  install(builder);
+
+  ZipFile zip(path);
+  std::vector<std::string> names;
+  std::vector<uint32_t> crcs;
+  std::vector<uint32_t> sizes;
+  ASSERT_TRUE(zip.enumerateFileEntries([&](std::string_view name, uint32_t crc, uint32_t compressedSize) {
+    names.emplace_back(name);
+    crcs.push_back(crc);
+    sizes.push_back(compressedSize);
+  }));
+  EXPECT_EQ(names, (std::vector<std::string>{"first.css", maxName, "last.css"}));
+  EXPECT_EQ(crcs, (std::vector<uint32_t>{0, 0, 0}));
+  EXPECT_EQ(sizes, (std::vector<uint32_t>{1, 2, static_cast<uint32_t>(DEFLATED_BYTES.size())}));
+  EXPECT_FALSE(zip.isOpen());
+}
+
+TEST_F(ZipFileTest, RejectsAnIncompleteIdentityScanAfterAValidEntry) {
+  ZipBuilder builder;
+  auto bytes = builder.addStored("first.css", "a").addStored("second.css", "b").build();
+  constexpr size_t secondNameLengthOffset = 46 + sizeof("first.css") - 1 + 28;
+  bytes[builder.centralDirOffset + secondNameLengthOffset + 1] = 0xff;
+  Storage.setFile(path, std::move(bytes));
+
+  ZipFile zip(path);
+  std::vector<std::string> names;
+  EXPECT_FALSE(zip.enumerateFilePaths([&](std::string_view name) { names.emplace_back(name); }));
+  EXPECT_EQ(names, (std::vector<std::string>{"first.css"}));
+  EXPECT_FALSE(zip.isOpen());
+}
+
 TEST_F(ZipFileTest, ContentIdentityRejectsDuplicateOrUnreadableDirectoryEntries) {
   ZipBuilder builder;
   builder.addStored("chapter.xhtml", "image chapter").addStored("other.xhtml", "other");
