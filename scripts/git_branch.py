@@ -1,8 +1,8 @@
 """
-PlatformIO pre-build script: inject git branch and short SHA into
-CROSSPOINT_VERSION for development environments.
+PlatformIO pre-build script: inject a short SHA into CROSSPOINT_VERSION
+for development environments; non-Picco builds also include the branch.
 
-Results in a version string like:  1.1.0-dev-feat-kosync-xpath-05c6cf8
+For example: 1.1.0-dev-feat-kosync-xpath-05c6cf8 or 2.0.0-picco-dev-05c6cf8
 Release environments are unaffected; they set CROSSPOINT_VERSION in the ini.
 """
 
@@ -79,14 +79,15 @@ def get_base_version(project_dir):
 def inject_version(env):
     # Only applies to development environments; release envs set the
     # version via build_flags in platformio.ini and are unaffected.
-    if env['PIOENV'] not in ('default', 'sticky'):
+    if env['PIOENV'] not in ('default', 'sticky', 'picco'):
         return
 
     project_dir = env['PROJECT_DIR']
     base_version = get_base_version(project_dir)
     branch = get_git_branch(project_dir)
     short_sha = get_git_short_sha(project_dir)
-    version_string = f'{base_version}-dev-{branch}-{short_sha}'
+    version_string = (f'{base_version}-picco-dev-{short_sha}' if env['PIOENV'] == 'picco'
+                      else f'{base_version}-dev-{branch}-{short_sha}')
 
     def add_version(build_env, node):
         # Only these translation units depend on Git metadata. Keep library and

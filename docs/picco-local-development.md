@@ -38,6 +38,7 @@ PlatformIO manages a shared build directory and configuration checksum.
 
 ```sh
 mise run build-picco    # real ESP32-S3 binary, no upload
+mise run build-picco-dev # build and archive a traceable app image (clean checkout)
 mise run build-sim      # native Picco simulator
 mise run sim            # interactive SDL window; T toggles the slide switch
 mise run test-sim       # rebuild, then isolated headless scenarios
@@ -45,8 +46,26 @@ mise run test-picco-drivers # simulator profile and SDK driver models
 mise run test-host      # upstream CMake/CTest suite
 ```
 
-The firmware binary is `.pio/build/picco/firmware.bin`. `test-sim` uses a fresh
-simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
+The firmware binary is `.pio/build/picco/firmware.bin`. The development artifact
+command requires clean source and pinned initialized submodules, rebuilds the
+application, then stores the image and its SHA-256, commit, submodules and local
+configuration hash in `../artifacts/picco/`. `latest.json` points to the most
+recent successful build; older images remain available. The development build's
+Settings header shows its short Git commit. The metadata records the local
+and effective configuration hashes and PlatformIO version, but does not
+guarantee reproducibility.
+
+The Picco has one app slot and cannot use the SD or Wi-Fi firmware updater.
+Upstream issue #4248 reports that `pio run -e picco -t upload` can overwrite
+the stock bootloader and NVS. Never use it. The Picco app image is intended for
+the [CrossPoint web flasher](https://crosspointreader.com/#flash-tools) using
+the Picco application-only update path. [Issue #4248](https://github.com/crosspoint-reader/crosspoint-reader/issues/4248)
+confirms that the app-only web flasher is unaffected by the PlatformIO upload
+bug. Preserve a stock full-flash backup and verify the device and selected mode
+before any separately authorized flash. Neither these artifacts nor the
+simulator establish hardware safety.
+
+`test-sim` uses a fresh simulated SD card per scenario, a repository EPUB fixture, simulator HTTP routes
 that reject unmatched requests, log-synchronized input and a bounded timeout. It
 checks book opening, a page turn and saved progress, plus settings navigation and
 the slide switch. Each run prints its artifact directory under
