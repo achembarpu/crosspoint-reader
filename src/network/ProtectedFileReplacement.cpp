@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 #include "ProtectedPaths.h"
 #include "util/BookStateGuard.h"
@@ -118,7 +119,6 @@ RecordStatus readRecord(Record& record) {
       protectedpaths::isSensitivePath(record.destination) ||
       (record.magic == MAGIC_V1 && record.destinationExisted > DESTINATION_EXISTED) ||
       (record.magic == MAGIC_V2 && (record.destinationExisted & ~(DESTINATION_EXISTED | REQUIRE_ABSENT_BOOK_STATE))) ||
-      ((record.destinationExisted & DESTINATION_EXISTED) && (record.destinationExisted & REQUIRE_ABSENT_BOOK_STATE)) ||
       (record.phase != Phase::Preparing && record.phase != Phase::Publishing && record.phase != Phase::Committed &&
        record.phase != Phase::RolledBack))
     return RecordStatus::Error;
@@ -166,12 +166,14 @@ bool readDigest(const char* path, Digest& digest, ProtectedFileReplacement::Prog
   return true;
 }
 
-// CRC is useful for rejecting changed files cheaply, but a match is not proof
-// that the user's destination is ours. Compare every byte before rollback.
-bool identicalFiles(const char* first, const char* second, uint64_t size) {
+// A checksum match cannot establish ownership of a public file during
+// recovery or substitute for an exact comparison of a staged upload.
+bool identicalFiles(const char* first, const char* second, std::optional<uint64_t> expectedSize = std::nullopt) {
   HalFile a = Storage.open(first);
   HalFile b = Storage.open(second);
-  if (!a || !b || a.isDirectory() || b.isDirectory() || a.fileSize64() != size || b.fileSize64() != size) return false;
+  if (!a || !b || a.isDirectory() || b.isDirectory()) return false;
+  const uint64_t size = a.fileSize64();
+  if ((expectedSize && size != *expectedSize) || b.fileSize64() != size) return false;
   auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
   if (!buffer) return false;
   constexpr size_t half = COPY_BUFFER_SIZE / 2;
@@ -344,6 +346,17 @@ ProtectedFileReplacement::BeginResult ProtectedFileReplacement::begin(const std:
 ProtectedFileReplacement::Result ProtectedFileReplacement::finish(Invalidate invalidate, CheckAbsent checkAbsent,
                                                                   Progress progress, void* progressContext,
                                                                   PrePublish prePublish) {
+  return finishImpl(invalidate, checkAbsent, progress, progressContext, prePublish, false);
+}
+
+ProtectedFileReplacement::Result ProtectedFileReplacement::finishWebTransfer(Invalidate invalidate,
+                                                                             CheckAbsent checkAbsent) {
+  return finishImpl(invalidate, checkAbsent, nullptr, nullptr, nullptr, true);
+}
+
+ProtectedFileReplacement::Result ProtectedFileReplacement::finishImpl(Invalidate invalidate, CheckAbsent checkAbsent,
+                                                                      Progress progress, void* progressContext,
+                                                                      PrePublish prePublish, bool guardWebBooks) {
   HalStorage::ExclusiveStorage storage;
   if (!active) return Result::RecoveryRequired;
   active = false;
@@ -353,23 +366,28 @@ ProtectedFileReplacement::Result ProtectedFileReplacement::finish(Invalidate inv
     return Result::RecoveryRequired;
   if (!Storage.hasExactPathSpelling(record.destination, !(record.destinationExisted & DESTINATION_EXISTED)))
     return Result::RecoveryRequired;
-  const auto abandonPreparing = [&record]() {
-    return cleanupAndClear(record) ? Result::NotInstalled : Result::RecoveryRequired;
+  const auto abandonPreparing = [&record](Result result = Result::NotInstalled) {
+    return cleanupAndClear(record) ? result : Result::RecoveryRequired;
   };
+  if (!stagedClosed) return abandonPreparing();
   const Paths paths(record);
-  if (!stagedClosed || !readDigest(paths.stage, record.stage, progress, progressContext)) return abandonPreparing();
-  if ((record.destinationExisted & DESTINATION_EXISTED) &&
+  const bool existed = record.destinationExisted & DESTINATION_EXISTED;
+  // Admission is rechecked under the storage lock after the upload is complete.
+  if (guardWebBooks && isBookPath(record.destination)) {
+    if (existed && identicalFiles(record.destination, paths.stage)) return abandonPreparing(Result::Unchanged);
+    const auto checkBookState = existed ? bookStateDefinitelyAbsentExceptBook : bookStateDefinitelyAbsent;
+    if (!checkBookState(record.destination)) return abandonPreparing(Result::StateConflict);
+    record.destinationExisted |= REQUIRE_ABSENT_BOOK_STATE;
+  }
+  if (!readDigest(paths.stage, record.stage, progress, progressContext)) return abandonPreparing();
+  if (existed &&
       (!readDigest(record.destination, record.backup, progress, progressContext) ||
        !copyVerified(record.destination, paths.backup, true, record.backup, nullptr, progress, progressContext)))
     return abandonPreparing();
   if (!writeRecoveryInfo(record)) return abandonPreparing();
-  // The check and publication share the exclusive storage lock. A condition
-  // established before a long download may no longer hold here.
   if (prePublish) {
-    // Only this named policy has durable recovery semantics. Never persist a
-    // callback whose meaning would be lost across a reboot.
-    if (prePublish != bookStateDefinitelyAbsent || (record.destinationExisted & DESTINATION_EXISTED) ||
-        !prePublish(record.destination))
+    // Only this named policy has durable recovery semantics.
+    if (prePublish != bookStateDefinitelyAbsent || existed || !prePublish(record.destination))
       return abandonPreparing();
     record.destinationExisted |= REQUIRE_ABSENT_BOOK_STATE;
   }
@@ -431,30 +449,34 @@ ProtectedFileReplacement::RecoveryResult ProtectedFileReplacement::recover(Inval
   if (!Storage.hasExactPathSpelling(record.destination, true)) return RecoveryResult::RecoveryRequired;
   const Paths paths(record);
   Digest current;
-  if (needsBookStateGuard(record) && record.phase == Phase::Publishing) {
+  const bool guarded = needsBookStateGuard(record);
+  const bool existed = record.destinationExisted & DESTINATION_EXISTED;
+  if (guarded && !existed && record.phase == Phase::Publishing) {
     // The guarded target may have appeared while power was off. Only a full
     // staged copy is ours; never remove or overwrite an uncertain partial file.
     const bool absent = checkAbsent && checkAbsent(record.destination);
     if (absent) {
       if (!bookStateDefinitelyAbsent(record.destination)) return RecoveryResult::RecoveryRequired;
     } else if (!readDigest(record.destination, current) || !same(current, record.stage) ||
+               !identicalFiles(record.destination, paths.stage, record.stage.size) ||
                !bookStateDefinitelyAbsentExceptBook(record.destination)) {
       return RecoveryResult::RecoveryRequired;
     }
   }
   bool existingIsBackup = false;
-  if (record.phase == Phase::Publishing && (record.destinationExisted & DESTINATION_EXISTED)) {
+  if (record.phase == Phase::Publishing && existed) {
     if (!readDigest(record.destination, current)) return RecoveryResult::RecoveryRequired;
     existingIsBackup =
         same(current, record.backup) && identicalFiles(record.destination, paths.backup, record.backup.size);
     if (!existingIsBackup &&
-        (!same(current, record.stage) || !identicalFiles(record.destination, paths.stage, record.stage.size)))
+        (!same(current, record.stage) || !identicalFiles(record.destination, paths.stage, record.stage.size) ||
+         (guarded && !bookStateDefinitelyAbsentExceptBook(record.destination))))
       return RecoveryResult::RecoveryRequired;
   }
-  // Committed and rolled-back guarded books require no more publication.
-  // Reader state may have appeared while offline; leave its caches intact.
-  if (!(needsBookStateGuard(record) && (record.phase == Phase::Committed || record.phase == Phase::RolledBack)) &&
-      (!invalidate || !invalidate(record.destination)))
+  // When no book bytes need to change, leave any offline reading state intact.
+  const bool retainState = guarded &&
+                           (existingIsBackup || record.phase == Phase::Committed || record.phase == Phase::RolledBack);
+  if (!retainState && (!invalidate || !invalidate(record.destination)))
     return RecoveryResult::RecoveryRequired;
   if (record.phase == Phase::Publishing) {
     if (!(record.destinationExisted & DESTINATION_EXISTED)) {

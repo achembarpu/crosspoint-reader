@@ -68,7 +68,7 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     if (recovered == ProtectedFileReplacement::RecoveryResult::RecoveryRequired) {
       transferadmission::setRecoveryRequired();
       _putAdmission = false;
-      _putUnavailable = true;
+      _putErrorStatus = 503;
     } else {
       endAdmission();
     }
@@ -79,11 +79,12 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     _putExisted = false;
     _putAdmission = false;
     _putTransaction = false;
-    _putUnavailable = false;
+    _putUnchanged = false;
+    _putErrorStatus = 500;
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath)) return;
     if (!transferadmission::tryBegin(false)) {
-      _putUnavailable = true;
+      _putErrorStatus = 503;
       return;
     }
     _putAdmission = true;
@@ -111,7 +112,7 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
       if (result == ProtectedFileReplacement::BeginResult::RecoveryRequired) {
         transferadmission::setRecoveryRequired();
         _putAdmission = false;
-        _putUnavailable = true;
+        _putErrorStatus = 503;
       } else {
         endAdmission();
       }
@@ -130,15 +131,16 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     } else if (!_putOk) {
       cancelReplacement();
     } else {
-      const auto result = _replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+      const auto result = _replacement.finishWebTransfer(invalidateBookDerivedCache, isPathDefinitelyAbsent);
       _putTransaction = false;
-      _putOk = result == ProtectedFileReplacement::Result::Installed;
-      if (result == ProtectedFileReplacement::Result::NotInstalled) {
-        endAdmission();
-      } else if (!_putOk) {
+      using Result = ProtectedFileReplacement::Result;
+      _putUnchanged = result == Result::Unchanged;
+      _putOk = result == Result::Installed || _putUnchanged;
+      if (result == Result::StateConflict) _putErrorStatus = 409;
+      if (result == Result::RecoveryRequired || result == Result::InstalledCleanupPending) {
         transferadmission::setRecoveryRequired();
         _putAdmission = false;
-        _putUnavailable = true;
+        _putErrorStatus = 503;
       } else {
         endAdmission();
       }
@@ -442,11 +444,13 @@ void WebDAVHandler::handlePut(WebServer& s) {
   }
 
   if (!_putOk) {
-    s.send(_putUnavailable ? 503 : 500, "text/plain", "Write failed or recovery required");
+    s.send(_putErrorStatus, "text/plain", _putErrorStatus == 409
+                                           ? "Destination has saved reading state or could not be checked"
+                                           : "Write failed or recovery required");
     return;
   }
 
-  if (library::isLibraryBookFile(path.c_str())) library::markLibraryIndexDirty();
+  if (!_putUnchanged && library::isLibraryBookFile(path.c_str())) library::markLibraryIndexDirty();
   s.send(_putExisted ? 204 : 201);
   LOG_DBG("DAV", "PUT complete: %s", path.c_str());
 }
@@ -729,18 +733,25 @@ void WebDAVHandler::copyOrMove(WebServer& s, bool move) {
     return;
   }
   buffer.reset();
-  const auto result = replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
-  if (result == ProtectedFileReplacement::Result::NotInstalled) {
+  const auto result = replacement.finishWebTransfer(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+  using Result = ProtectedFileReplacement::Result;
+  if (result == Result::StateConflict) {
+    transferadmission::end();
+    s.send(409, "text/plain", "Destination has saved reading state or could not be checked");
+    return;
+  }
+  if (result == Result::NotInstalled) {
     transferadmission::end();
     s.send(500, "text/plain", "Copy failed; storage may be full");
     return;
   }
-  if (result != ProtectedFileReplacement::Result::Installed) {
+  if (result != Result::Installed && result != Result::Unchanged) {
     transferadmission::setRecoveryRequired();
     s.send(503, "text/plain", "Transfer recovery required");
     return;
   }
-  if (library::isLibraryBookFile(srcPath.c_str()) || library::isLibraryBookFile(dstPath.c_str()))
+  if ((move && library::isLibraryBookFile(srcPath.c_str())) ||
+      (result == Result::Installed && library::isLibraryBookFile(dstPath.c_str())))
     library::markLibraryIndexDirty();
   if (move && !Storage.remove(srcPath.c_str())) {
     transferadmission::end();

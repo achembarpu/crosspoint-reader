@@ -1049,6 +1049,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     state.fileName = upload.filename;
     state.size = 0;
     state.success = false;
+    state.stateConflict = false;
     state.error = "";
     state.destinationExisted = false;
     state.admission = false;
@@ -1136,13 +1137,16 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     }
     // Release the network buffer before the transaction allocates its copy buffer.
     state.buffer.reset();
-    const auto result = state.replacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+    const auto result = state.replacement.finishWebTransfer(invalidateBookDerivedCache, isPathDefinitelyAbsent);
     state.transaction = false;
-    if (result == ProtectedFileReplacement::Result::NotInstalled) {
-      state.error = "Upload failed; storage may be full";
+    using Result = ProtectedFileReplacement::Result;
+    if (result == Result::NotInstalled || result == Result::StateConflict) {
+      state.stateConflict = result == Result::StateConflict;
+      state.error = state.stateConflict ? "Destination has saved reading state or could not be checked"
+                                        : "Upload failed; storage may be full";
       if (state.admission) transferadmission::end();
       state.admission = false;
-    } else if (result != ProtectedFileReplacement::Result::Installed) {
+    } else if (result != Result::Installed && result != Result::Unchanged) {
       state.error = "Upload failed; recovery required";
       transferadmission::setRecoveryRequired();
       state.admission = false;
@@ -1150,8 +1154,8 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
       state.success = true;
       if (state.admission) transferadmission::end();
       state.admission = false;
-      const String filePath = uploadDestPath(state);
-      if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
+      if (result == Result::Installed && library::isLibraryBookFile(uploadDestPath(state).c_str()))
+        library::markLibraryIndexDirty();
     }
     state.buffer.reset();
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
@@ -1165,8 +1169,9 @@ void CrossPointWebServer::handleUploadPost(UploadState& state) const {
     server->send(200, "text/plain", "File uploaded successfully: " + state.fileName);
   } else {
     const String error = state.error.isEmpty() ? "Unknown error during upload" : state.error;
-    server->send(400, "text/plain", error);
+    server->send(state.stateConflict ? 409 : 400, "text/plain", error);
   }
+  state.stateConflict = false;
   // A later POST without a file part must not repeat this result.
   state.success = false;
   state.error = "";
@@ -3034,9 +3039,14 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           if (wsUploadSize == 0) {
             wsUploadInProgress = false;
             wsUploadClientNum = 255;
-            const auto outcome = wsReplacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
-            if (outcome == ProtectedFileReplacement::Result::NotInstalled) {
+            const auto outcome = wsReplacement.finishWebTransfer(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+            if (outcome == ProtectedFileReplacement::Result::NotInstalled ||
+                outcome == ProtectedFileReplacement::Result::StateConflict) {
               transferadmission::end();
+              if (outcome == ProtectedFileReplacement::Result::StateConflict) {
+                wsServer->sendTXT(num, "ERROR:Destination has saved reading state or could not be checked");
+                return;
+              }
               wsServer->sendTXT(num, "ERROR:Upload failed; storage may be full");
               return;
             }
@@ -3099,11 +3109,16 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
       // Check if upload complete
       if (wsUploadReceived >= wsUploadSize) {
-        const auto result = wsReplacement.finish(invalidateBookDerivedCache, isPathDefinitelyAbsent);
+        const auto result = wsReplacement.finishWebTransfer(invalidateBookDerivedCache, isPathDefinitelyAbsent);
         wsUploadInProgress = false;
         wsUploadClientNum = 255;
-        if (result == ProtectedFileReplacement::Result::NotInstalled) {
+        if (result == ProtectedFileReplacement::Result::NotInstalled ||
+            result == ProtectedFileReplacement::Result::StateConflict) {
           transferadmission::end();
+          if (result == ProtectedFileReplacement::Result::StateConflict) {
+            wsServer->sendTXT(num, "ERROR:Destination has saved reading state or could not be checked");
+            return;
+          }
           wsServer->sendTXT(num, "ERROR:Upload failed; storage may be full");
           return;
         }
