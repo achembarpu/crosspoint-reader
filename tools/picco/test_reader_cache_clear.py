@@ -5,6 +5,8 @@ import io
 import os
 import json
 from pathlib import Path
+
+from progress_fixture import active_progress_file, read_saved_progress, seed_legacy_progress
 import re
 import shutil
 import subprocess
@@ -32,7 +34,8 @@ def run_case(root: Path, case: str) -> None:
         raise RuntimeError(f"expected one book cache, got {caches}")
     cache = caches[0]
     progress = cache / "progress.bin"
-    temp = cache / "progress.bin.tmp"
+    # A foreign oversized file at the peer slot makes the pair unavailable.
+    temp = cache / ("progress.1" if active_progress_file(progress).name == "progress.0" else "progress.0")
     section = cache / "sections/0.bin"
     book = cache / "book.bin"
     original_mode = cache.stat().st_mode & 0o777
@@ -61,9 +64,9 @@ def run_case(root: Path, case: str) -> None:
                 text = logfile.read_text()
                 if re.search(r"SCREEN:.*2/5", text) and "Rendered page in" in text:
                     time.sleep(0.3)
-                    before = (progress.read_bytes(), section.read_bytes(), book.read_bytes())
+                    before = (read_saved_progress(progress), section.read_bytes(), book.read_bytes())
                     if case == "temp":
-                        temp.write_bytes(b"recoverable saved position")
+                        temp.write_bytes(b"recoverable saved position" * 2)
                     else:
                         cache.chmod(0o500)
                         probe = cache / ".write-probe"
@@ -89,12 +92,12 @@ def run_case(root: Path, case: str) -> None:
             proc.kill()
             proc.wait()
         cache.chmod(original_mode)
-    if before is None or not progress.exists() or progress.read_bytes() != before[0]:
+    if before is None or not active_progress_file(progress).exists() or read_saved_progress(progress) != before[0]:
         raise RuntimeError("failed cache clear changed saved progress")
     if case == "temp":
         if not section.exists() or not book.exists() or (section.read_bytes(), book.read_bytes()) != before[1:]:
             raise RuntimeError("ambiguous progress allowed cache invalidation")
-        if not temp.exists() or temp.read_bytes() != b"recoverable saved position":
+        if not temp.exists() or temp.read_bytes() != b"recoverable saved position" * 2:
             raise RuntimeError("existing temporary progress was changed")
         temp.unlink()  # The test created this sentinel, after the checks above.
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"],
@@ -117,14 +120,14 @@ def main() -> None:
                        [r"SCREEN:.*2/5"], [])
     cache, = (root / name / "sd/.crosspoint").glob("epub_*")
     progress = cache / "progress.bin"
-    assert progress.exists() and (cache / "sections/0.bin").exists()
-    saved = progress.read_bytes()
+    assert active_progress_file(progress).exists() and (cache / "sections/0.bin").exists()
+    saved = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
                      "0:WAIT:SCREEN:.*More.*1/2"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if not progress.exists() or progress.read_bytes() != saved or (cache / "progress.bin.tmp").exists() or (cache / "sections/0.bin").exists():
+    if not active_progress_file(progress).exists() or read_saved_progress(progress) != saved or (cache / "progress.bin.tmp").exists() or (cache / "sections/0.bin").exists():
         raise RuntimeError("successful cache clear did not preserve progress and remove the generated section")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"],
                        [r"SCREEN:.*2/5"], [])
@@ -134,7 +137,7 @@ def main() -> None:
     page_only = "page-only"
     smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*1/5", "400:QUIT"], [], [])
     page_cache, = (root / page_only / "sd/.crosspoint").glob("epub_*")
-    (page_cache / "progress.bin").write_bytes(bytes([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]))
+    seed_legacy_progress(page_cache / "progress.bin", bytes([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]))
     shutil.rmtree(page_cache / "sections")
     smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"], [], [])
 
@@ -144,13 +147,13 @@ def main() -> None:
     plugin = sd / ".crosspoint/plugins/exit-test"
     plugin.mkdir(parents=True)
     (plugin / "device.json").write_text('{"events":{"reader.exit":{"url":"https://example.invalid/"}}}')
-    before = progress.read_bytes()
+    before = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "400:TAP:240,400", "1200:TAP:80,740",
                      "0:WAIT:SCREEN:.*Contents.*Long Chapter.*Closing", "600:TAP:100,100", "1200:TAP:400,740",
                      "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP", "1200:ENTER",
                      "0:WAIT:Entering activity: Home", "800:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if progress.read_bytes() != before or (cache / "sections/0.bin").exists():
+    if read_saved_progress(progress) != before or (cache / "sections/0.bin").exists():
         raise RuntimeError("cache clear after cancelling chapter selection lost progress or did nothing")
     events = [json.loads(line) for line in (plugin / "events.jsonl").read_text().splitlines()]
     exit_event = next(event for event in events if event["e"] == "reader.exit")
@@ -187,13 +190,13 @@ def main() -> None:
     smoke.run_scenario(root, name, steps, [r"SCREEN:.*10/12"], [], fixture)
     cache, = (root / name / "sd/.crosspoint").glob("epub_*")
     progress = cache / "progress.bin"
-    saved = progress.read_bytes()
+    saved = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*10/12", "1500:TAP:240,400", "2300:TAP:400,740",
                      "0:WAIT:SCREEN:.*More.*1/2"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [], fixture)
-    if progress.read_bytes() != saved:
+    if read_saved_progress(progress) != saved:
         raise RuntimeError("image-page progress changed during cache clear")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*10/12", "400:QUIT"],
                        [r"SCREEN:.*10/12"], [], fixture)

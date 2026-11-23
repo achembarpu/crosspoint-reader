@@ -10,6 +10,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from progress_fixture import read_saved_progress
+
 from PIL import Image, ImageDraw
 
 import smoke
@@ -82,7 +84,7 @@ def main() -> None:
     cache, = (sd / ".crosspoint").glob("epub_*")
     progress = cache / "progress.bin"
     if legacy_program:
-        legacy = progress.read_bytes()
+        legacy = read_saved_progress(progress)
         assert len(legacy) == 10, "legacy simulator did not save a legacy position"
         smoke.PROGRAM = modern_program
         blocked_sd = root / "legacy-blocked" / "sd"
@@ -94,7 +96,7 @@ def main() -> None:
         obstruction = blocked_cache / f"progress.legacy.{fingerprint}"
         obstruction.write_bytes(b"different recovery data")
         smoke.run_scenario(root, "legacy-blocked", enter + ["1000:QUIT"], [], [], fixture)
-        assert (blocked_cache / "progress.bin").read_bytes() == legacy, "failed backup overwrote legacy progress"
+        assert read_saved_progress(blocked_cache / "progress.bin") == legacy, "failed backup overwrote legacy progress"
         assert obstruction.read_bytes() == b"different recovery data", "existing backup was overwritten"
         interrupted_sd = root / "legacy-interrupted" / "sd"
         shutil.copytree(sd, interrupted_sd)
@@ -106,25 +108,25 @@ def main() -> None:
                            enter[:-1] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "1000:QUIT"],
                            [], [], fixture)
         assert partial.read_bytes() == b"recoverable incomplete layout", "interrupted layout was removed"
-        assert (interrupted_cache / "progress.bin").read_bytes() == legacy, "interrupted progress was overwritten"
+        assert read_saved_progress(interrupted_cache / "progress.bin") == legacy, "interrupted progress was overwritten"
         stale_sd = root / "legacy-replaced" / "sd"
         shutil.copytree(sd, stale_sd)
         stale_cache, = (stale_sd / ".crosspoint").glob("epub_*")
         smoke.run_scenario(root, "legacy-replaced",
                            enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"],
                            [], [], changed)
-        assert (stale_cache / "progress.bin").read_bytes() == legacy, "replacement overwrote legacy progress"
+        assert read_saved_progress(stale_cache / "progress.bin") == legacy, "replacement overwrote legacy progress"
         direct_sd = root / "legacy-direct" / "sd"
         shutil.copytree(sd, direct_sd)
         (direct_sd / ".crosspoint/settings.json").write_text(json.dumps({"fontSize": 18, "screenMargin": 40}))
         smoke.run_scenario(root, "legacy-direct", enter + ["1000:QUIT"], [], [], fixture)
         direct_cache, = (direct_sd / ".crosspoint").glob("epub_*")
-        direct_progress = (direct_cache / "progress.bin").read_bytes()
+        direct_progress = read_saved_progress(direct_cache / "progress.bin")
         assert len(direct_progress) == 27, "legacy image did not survive a closed-book layout change"
         direct_backups = list(direct_cache.glob("progress.legacy.*"))
         assert len(direct_backups) == 1 and direct_backups[0].read_bytes() == legacy, "legacy record not backed up"
         smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-        migrated = progress.read_bytes()
+        migrated = read_saved_progress(progress)
         assert len(migrated) == 27 and migrated[:4] == legacy[:4] and migrated[6:10] == legacy[6:10], \
             "legacy image migration changed the saved position"
         assert direct_progress[10:] == migrated[10:], "closed-book reflow selected a different image"
@@ -140,9 +142,9 @@ def main() -> None:
         smoke.run_scenario(root, "damaged-html",
                            enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"],
                            [], [], fixture)
-        assert (damaged_cache / "progress.bin").read_bytes() == migrated, "damaged HTML overwrote image progress"
+        assert read_saved_progress(damaged_cache / "progress.bin") == migrated, "damaged HTML overwrote image progress"
         smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-        assert progress.read_bytes()[10:] == migrated[10:], "legacy cache did not reopen the migrated image"
+        assert read_saved_progress(progress)[10:] == migrated[10:], "legacy cache did not reopen the migrated image"
 
         repeated = root / "repeated.epub"
         make_fixture(repeated, repeated=True)
@@ -151,21 +153,21 @@ def main() -> None:
         repeated_sd = root / "legacy-repeated" / "sd"
         repeated_cache, = (repeated_sd / ".crosspoint").glob("epub_*")
         repeated_progress = repeated_cache / "progress.bin"
-        repeated_original = repeated_progress.read_bytes()
+        repeated_original = read_saved_progress(repeated_progress)
         assert len(repeated_original) == 10
         smoke.PROGRAM = modern_program
         smoke.run_scenario(root, "legacy-repeated", enter + ["1000:QUIT"], [], [], repeated)
-        assert repeated_progress.read_bytes() == repeated_original, "ambiguous legacy image position changed"
+        assert read_saved_progress(repeated_progress) == repeated_original, "ambiguous legacy image position changed"
         smoke.run_scenario(root, "legacy-repeated", enter + ["500:DOWN", "1500:QUIT"], [], [], repeated)
-        repeated_next = repeated_progress.read_bytes()
+        repeated_next = read_saved_progress(repeated_progress)
         assert len(repeated_next) == 10 and repeated_next[2:4] != repeated_original[2:4], \
             "turning between ambiguous images did not save the new page"
         smoke.run_scenario(root, "legacy-repeated", enter + ["1000:QUIT"], [], [], repeated)
-        assert repeated_progress.read_bytes() == repeated_next, "ambiguous image turn did not survive reopening"
+        assert read_saved_progress(repeated_progress) == repeated_next, "ambiguous image turn did not survive reopening"
         (repeated_sd / ".crosspoint/settings.json").write_text(json.dumps({"fontSize": 18, "screenMargin": 40}))
         smoke.run_scenario(root, "legacy-repeated",
                            enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"], [], [], repeated)
-        assert repeated_progress.read_bytes() == repeated_next, "ambiguous legacy reflow changed progress"
+        assert read_saved_progress(repeated_progress) == repeated_next, "ambiguous legacy reflow changed progress"
 
         # Starting from an old text page must not make a later unresolved image
         # look like a definite text position after the first format upgrade.
@@ -176,24 +178,24 @@ def main() -> None:
         text_image_cache, = (text_image_sd / ".crosspoint").glob("epub_*")
         smoke.run_scenario(root, "legacy-text-to-image", steps, [], [], repeated)
         text_image_progress = text_image_cache / "progress.bin"
-        text_image_saved = text_image_progress.read_bytes()
+        text_image_saved = read_saved_progress(text_image_progress)
         assert len(text_image_saved) == 10, "unresolved image was marked as text"
         (text_image_sd / ".crosspoint/settings.json").write_text(json.dumps({"fontSize": 18, "screenMargin": 40}))
         smoke.run_scenario(root, "legacy-text-to-image",
                            enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"], [], [], repeated)
-        assert text_image_progress.read_bytes() == text_image_saved, "unresolved image progress was overwritten"
-    original = progress.read_bytes()
+        assert read_saved_progress(text_image_progress) == text_image_saved, "unresolved image progress was overwritten"
+    original = read_saved_progress(progress)
     assert len(original) == 27, "did not land on an image"
     settings = sd / ".crosspoint/settings.json"
     settings.write_text(json.dumps({"fontSize": 18, "screenMargin": 40}))
     smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-    after = progress.read_bytes()
+    after = read_saved_progress(progress)
     assert len(after) == 27 and original[10:] == after[10:], "image identity changed after repagination"
     assert original[2:4] != after[2:4], "fixture did not move the image to a different page"
 
     settings.write_text(json.dumps({"fontSize": 12, "screenMargin": 10}))
     smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-    assert progress.read_bytes()[10:] == original[10:], "image identity changed after second reflow"
+    assert read_saved_progress(progress)[10:] == original[10:], "image identity changed after second reflow"
     offset = int.from_bytes(original[11:15], "little")
     occurrence = int.from_bytes(original[15:19], "little")
     log = (root / name / "simulator.log").read_text()
@@ -201,20 +203,20 @@ def main() -> None:
 
     shutil.rmtree(cache / "sections")
     smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-    assert progress.read_bytes()[10:] == original[10:], "missing section directory lost the image position"
+    assert read_saved_progress(progress)[10:] == original[10:], "missing section directory lost the image position"
 
-    before = progress.read_bytes()
+    before = read_saved_progress(progress)
     settings.write_text(json.dumps({"fontSize": 12, "imageRendering": 2}))
     smoke.run_scenario(root, name, enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"], [], [], fixture)
-    assert progress.read_bytes() == before, "hidden image overwrote saved progress"
+    assert read_saved_progress(progress) == before, "hidden image overwrote saved progress"
     settings.write_text(json.dumps({"fontSize": 12, "imageRendering": 0}))
     smoke.run_scenario(root, name, enter + ["1000:QUIT"], [], [], fixture)
-    assert progress.read_bytes()[10:] == original[10:], "image visibility did not recover the anchor"
+    assert read_saved_progress(progress)[10:] == original[10:], "image visibility did not recover the anchor"
 
-    before = progress.read_bytes()
+    before = read_saved_progress(progress)
     smoke.run_scenario(root, name, enter[:-1] + ["0:WAIT:SCREEN:.*Saved image unavailable", "1000:QUIT"],
                        [r"Image progress does not match its source chapter"], [], changed)
-    assert progress.read_bytes() == before, "changed book overwrote saved progress"
+    assert read_saved_progress(progress) == before, "changed book overwrote saved progress"
 
     mixed = root / "mixed.epub"
     make_mixed_fixture(fixture, mixed)
@@ -223,7 +225,7 @@ def main() -> None:
     (mixed_sd / ".crosspoint/settings.json").write_text(json.dumps({"fontSize": 18, "screenMargin": 40}))
     smoke.run_scenario(root, "mixed", enter + ["1000:QUIT"], [], [], mixed)
     mixed_cache, = (mixed_sd / ".crosspoint").glob("epub_*")
-    assert len((mixed_cache / "progress.bin").read_bytes()) == 11, "fixture did not start on a text page"
+    assert len(read_saved_progress(mixed_cache / "progress.bin")) == 11, "fixture did not start on a text page"
     replaced_mixed = root / "mixed-changed.epub"
     with zipfile.ZipFile(mixed) as source, zipfile.ZipFile(replaced_mixed, "w", zipfile.ZIP_DEFLATED) as output:
         for item in source.infolist():
@@ -237,14 +239,14 @@ def main() -> None:
     smoke.run_scenario(root, "mixed-replaced",
                        enter + ["500:DOWN", "0:WAIT:SCREEN:.*Saved image unavailable", "1500:QUIT"],
                        [], [], replaced_mixed)
-    assert len((stale_mixed_cache / "progress.bin").read_bytes()) == 11, "stale cached image was saved"
+    assert len(read_saved_progress(stale_mixed_cache / "progress.bin")) == 11, "stale cached image was saved"
     smoke.run_scenario(root, "mixed", enter + ["500:DOWN", "0:WAIT:SCREEN:.*2/", "1500:QUIT"], [], [], mixed)
     mixed_progress = mixed_cache / "progress.bin"
-    image_position = mixed_progress.read_bytes()
+    image_position = read_saved_progress(mixed_progress)
     assert len(image_position) == 27 and image_position[2:4] == b"\1\0", "fixture did not start on image page 2"
     (mixed_sd / ".crosspoint/settings.json").write_text(json.dumps({"fontSize": 12, "screenMargin": 5}))
     smoke.run_scenario(root, "mixed", enter + ["500:UP", "1500:QUIT"], [], [], mixed)
-    after_previous = mixed_progress.read_bytes()
+    after_previous = read_saved_progress(mixed_progress)
     assert len(after_previous) == 27 and after_previous[2:4] == b"\0\0" and \
         after_previous[10:] == image_position[10:], "failed previous turn lost the image anchor"
     mixed_log = (root / "mixed/simulator.log").read_text()

@@ -7,6 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from progress_fixture import seed_legacy_progress
+
 from smoke import ARTIFACTS, run_scenario
 
 
@@ -64,12 +66,12 @@ def main() -> None:
     progress = cache_dirs[0] / "progress.bin"
     for size in (4, 6, 10):
         backups_before = set(cache_dirs[0].glob("progress.legacy.*"))
-        progress.write_bytes(bytes(size))
+        seed_legacy_progress(progress, bytes(size))
         check(f"spine-zero-{size}-bytes", [r"Loaded cache: 0, 0", r"SCREEN:.*PREFACE.*TOKEN"])
         backups_after = set(cache_dirs[0].glob("progress.legacy.*"))
         if backups_after == backups_before and not any(p.read_bytes() == bytes(size) for p in backups_after):
             raise RuntimeError("legacy text progress was not backed up during the format upgrade")
-    progress.write_bytes(b"\1\0\0\0")
+    seed_legacy_progress(progress, b"\1\0\0\0")
     check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
     # Recreate a version 19 CSS cache and keep its existing section and legacy
     # position: the automatic format upgrade must not force repagination.
@@ -88,11 +90,11 @@ def main() -> None:
     css_cache.write_bytes(legacy)
     section = cache_dirs[0] / "sections/1.bin"
     section_before = section.read_bytes()
-    progress.write_bytes(b"\1\0\0\0")
+    seed_legacy_progress(progress, b"\1\0\0\0")
     check("css-cache-upgrade", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
     if css_cache.read_bytes()[0] != 20 or section.read_bytes() != section_before:
         raise RuntimeError("CSS upgrade failed or replaced an unchanged section")
-    progress.write_bytes(b"\0\0\0")
+    seed_legacy_progress(progress, b"\0\0\0")
     error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]
     run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
     if progress.read_bytes() != b"\0\0\0":

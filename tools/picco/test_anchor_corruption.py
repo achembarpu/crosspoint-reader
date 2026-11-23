@@ -5,6 +5,8 @@ import struct
 import tempfile
 from pathlib import Path
 
+from progress_fixture import read_saved_progress, seed_legacy_progress
+
 from smoke import ARTIFACTS, run_scenario
 from test_anchor_rebuild import make_book
 
@@ -21,7 +23,7 @@ def main() -> None:
     run_scenario(root, 'case', enter + ['400:QUIT'], [], [], fixture)
     cache, = (root / 'case/sd/.crosspoint').glob('epub_*')
     progress = cache / 'progress.bin'
-    start_progress = progress.read_bytes()
+    start_progress = read_saved_progress(progress)
     run_scenario(root, 'case', jump, [], [], fixture)
 
     section = cache / 'sections/1.bin'
@@ -29,11 +31,11 @@ def main() -> None:
     anchor_offset = struct.unpack_from('<I', data, 28)[0]
     struct.pack_into('<I', data, anchor_offset + 2, 0xffffffff)
     section.write_bytes(data)
-    progress.write_bytes(start_progress)
+    seed_legacy_progress(progress, start_progress)
 
     fail = enter + ['200:TAP:140,100', r'0:WAIT:SCREEN:.*Page.*load.*error', '400:QUIT']
     run_scenario(root, 'case', fail, [r'SCREEN:.*Page.*load.*error'], [], fixture)
-    if progress.read_bytes() != start_progress:
+    if read_saved_progress(progress) != start_progress:
         raise RuntimeError('Corrupt anchor changed saved progress')
     print('PASS corrupt anchor preserves saved progress')
 

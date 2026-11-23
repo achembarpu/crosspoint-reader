@@ -2,12 +2,13 @@
 
 #include <Epub.h>
 #include <FsHelpers.h>
-#include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Xtc.h>
 
 #include <algorithm>
+
+#include "activities/reader/ProgressFile.h"
 
 namespace {
 uint32_t readLe32(const uint8_t* p) {
@@ -16,7 +17,7 @@ uint32_t readLe32(const uint8_t* p) {
 }  // namespace
 
 int loadBookProgress(const std::string& path) {
-  uint8_t data[10]{};
+  size_t size = 0;
   if (FsHelpers::hasReflowableBookExtension(path)) {
     // Metadata objects exceed the stack budget; only the featured book is loaded, once per entry.
     auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
@@ -24,11 +25,8 @@ int loadBookProgress(const std::string& path) {
       LOG_ERR("HOME", "OOM: progress metadata");
       return -1;
     }
-    HalFile file;
-    if (!Storage.openFileForRead("HOME", epub->getCachePath() + "/progress.bin", file)) return -1;
-    const int size = file.read(data, sizeof(data));
-    file.close();
-    if (size != 4 && size != 6 && size != 10) return -1;
+    uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE]{};
+    if (ProgressFile::read(epub->getCachePath(), data, size) != ProgressFile::ReadResult::Loaded) return -1;
     if (!epub->load(false, true)) return -1;
     const int spine = data[0] | (data[1] << 8);
     const int page = data[2] | (data[3] << 8);
@@ -45,10 +43,8 @@ int loadBookProgress(const std::string& path) {
       LOG_ERR("HOME", "OOM: XTC progress metadata");
       return -1;
     }
-    HalFile file;
-    if (!Storage.openFileForRead("HOME", xtc->getCachePath() + "/progress.bin", file) || file.read(data, 4) != 4)
-      return -1;
-    file.close();
+    uint8_t data[10]{};
+    if (ProgressFile::read(xtc->getCachePath(), data, size) != ProgressFile::ReadResult::Loaded) return -1;
     if (!xtc->load()) return -1;
     const uint32_t page = readLe32(data);
     if (xtc->getPageCount() == 0) return -1;

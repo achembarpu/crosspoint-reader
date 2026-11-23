@@ -5,6 +5,8 @@ import json
 import tempfile
 from pathlib import Path
 
+from progress_fixture import progress_files, read_saved_progress
+
 import smoke
 
 
@@ -18,8 +20,8 @@ def main() -> None:
     smoke.run_scenario(root, "contents", enter + ["500:TAP:80,740", "0:WAIT:SCREEN:.*Contents.*Long Chapter",
                                                    "500:TAP:100,605", "0:WAIT:Progress saved: spine=1",
                                                    "1200:QUIT"], [], [])
-    progress, = (root / "contents").rglob("progress.bin")
-    assert int.from_bytes(progress.read_bytes()[:2], "little") == 1
+    progress, = progress_files((root / "contents"))
+    assert int.from_bytes(read_saved_progress(progress)[:2], "little") == 1
 
     smoke.run_scenario(root, "focus", enter + ["500:TAP:240,740", "0:WAIT:SCREEN:.*Text.*Focus Reading",
                                                 "500:TAP:100,675", "2500:QUIT"], [], [])

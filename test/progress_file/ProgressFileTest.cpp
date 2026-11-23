@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <HalStorage.h>
+
 #include "ProgressFile.h"
 
 namespace {
@@ -18,7 +20,11 @@ class ProgressFileTest : public ::testing::Test {
     progressTest::readLimit = -1;
     progressTest::writeLimit = -1;
     progressTest::failClose = false;
-    progressTest::failRename = false;
+    for (int i = 0; i < 2; ++i) {
+      progressTest::slotBytes[i].clear();
+      progressTest::slotExists[i] = false;
+    }
+    progressTest::inaccessibleSlot = -1;
     progressTest::failRemove = false;
   }
 };
@@ -64,46 +70,33 @@ TEST_F(ProgressFileTest, MissingMustBeProvenAndOpenFailureIsNotMissing) {
   EXPECT_EQ(ProgressFile::read("/book", data, size), ProgressFile::ReadResult::IoError);
 }
 
-TEST_F(ProgressFileTest, FailedRenameDoesNotLoseTempOnNextSave) {
-  const uint8_t oldPosition[] = {1, 0, 3, 0};
-  const uint8_t firstPosition[] = {1, 0, 5, 0, 20, 0};
-  const uint8_t nextPosition[] = {1, 0, 6, 0, 20, 0};
-  ASSERT_TRUE(ProgressFile::writeAtomic("/book", oldPosition, sizeof(oldPosition)));
-  EXPECT_EQ(progressTest::bytes, (std::vector<uint8_t>{1, 0, 3, 0}));
-  progressTest::failRename = true;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", firstPosition, sizeof(firstPosition)));
-  ASSERT_FALSE(progressTest::exists);
-  ASSERT_TRUE(progressTest::tempExists);
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", nextPosition, sizeof(nextPosition)));
-  EXPECT_EQ(progressTest::tempBytes, (std::vector<uint8_t>{1, 0, 5, 0, 20, 0}));
-}
-
-TEST_F(ProgressFileTest, ShortWriteAndCloseFailureKeepCanonicalProgress) {
-  const uint8_t nextPosition[] = {1, 0, 5, 0, 20, 0};
-  const std::vector<uint8_t> original = {1, 0, 3, 0};
-  progressTest::exists = true;
-  progressTest::bytes = original;
-  progressTest::writeLimit = 3;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", nextPosition, sizeof(nextPosition)));
-  EXPECT_EQ(progressTest::bytes, original);
-  EXPECT_TRUE(progressTest::tempExists);
-  progressTest::tempExists = false;
+TEST_F(ProgressFileTest, InterruptedSaveKeepsTheNewestCompleteSlot) {
+  const uint8_t old[] = {1, 0, 3, 0};
+  const uint8_t next[] = {1, 0, 5, 0};
+  const uint8_t later[] = {1, 0, 7, 0};
+  uint8_t data[10]{};
+  size_t size = 0;
+  ASSERT_TRUE(ProgressFile::save("/book", old, sizeof old));
+  ASSERT_TRUE(ProgressFile::save("/book", next, sizeof next));
+  progressTest::writeLimit = 12;
+  EXPECT_FALSE(ProgressFile::save("/book", later, sizeof later));
+  EXPECT_EQ(ProgressFile::read("/book", data, size), ProgressFile::ReadResult::Loaded);
+  EXPECT_EQ(std::vector(data, data + size), std::vector(next, next + sizeof next));
   progressTest::writeLimit = -1;
-  progressTest::failClose = true;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", nextPosition, sizeof(nextPosition)));
-  EXPECT_EQ(progressTest::bytes, original);
-  EXPECT_TRUE(progressTest::tempExists);
+  ASSERT_TRUE(ProgressFile::save("/book", later, sizeof later));
+  EXPECT_EQ(ProgressFile::read("/book", data, size), ProgressFile::ReadResult::Loaded);
+  EXPECT_EQ(std::vector(data, data + size), std::vector(later, later + sizeof later));
 }
 
-TEST_F(ProgressFileTest, FailedRemovalPreservesBothVersions) {
-  const uint8_t nextPosition[] = {1, 0, 5, 0, 20, 0};
-  const std::vector<uint8_t> original = {1, 0, 3, 0};
-  progressTest::exists = true;
-  progressTest::bytes = original;
-  progressTest::failRemove = true;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", nextPosition, sizeof(nextPosition)));
-  EXPECT_EQ(progressTest::bytes, original);
-  EXPECT_EQ(progressTest::tempBytes, (std::vector<uint8_t>{1, 0, 5, 0, 20, 0}));
+TEST_F(ProgressFileTest, UnreadablePeerPreventsOverwritingSavedSlots) {
+  const uint8_t old[] = {1, 0, 3, 0};
+  const uint8_t next[] = {1, 0, 5, 0};
+  ASSERT_TRUE(ProgressFile::save("/book", old, sizeof old));
+  ASSERT_TRUE(ProgressFile::save("/book", next, sizeof next));
+  const auto saved = progressTest::slotBytes[0];
+  progressTest::inaccessibleSlot = 0;
+  EXPECT_FALSE(ProgressFile::save("/book", old, sizeof old));
+  EXPECT_EQ(progressTest::slotBytes[0], saved);
 }
 
 TEST_F(ProgressFileTest, ShortReadNeverBecomesLegacyProgressAndRetryRestoresBytes) {
@@ -208,24 +201,24 @@ TEST_F(ProgressFileTest, PreservesExtendedProgressBeforeSync) {
   EXPECT_EQ(progressTest::backupBytes, original);
 }
 
-TEST_F(ProgressFileTest, ImageAnchorWriteFailuresKeepRecoverableProgress) {
+TEST_F(ProgressFileTest, ImageAnchorSurvivesInterruptedMigrationAndRetry) {
   const std::vector<uint8_t> original = {1, 0, 3, 0, 12, 0, 2, 0, 0, 0};
-  const uint8_t imagePosition[] = {1,    0, 4, 0, 12, 0, 2, 0, 0, 0, 1,  0x78, 0x56, 0x34,
-                                   0x12, 1, 2, 3, 4,  5, 6, 7, 8, 9, 10, 11,   12};
+  const uint8_t image[] = {1, 0, 4, 0, 12, 0, 2, 0, 0, 0, 1, 0x78, 0x56, 0x34,
+                           0x12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
   progressTest::exists = true;
   progressTest::bytes = original;
   progressTest::writeLimit = 26;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", imagePosition, sizeof(imagePosition)));
+  EXPECT_FALSE(ProgressFile::save("/book", image, sizeof image));
   EXPECT_EQ(progressTest::bytes, original);
-  EXPECT_TRUE(progressTest::tempExists);
-  progressTest::tempExists = false;
+  uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE]{};
+  size_t size = 0;
+  EXPECT_EQ(ProgressFile::read("/book", data, size), ProgressFile::ReadResult::Loaded);
+  EXPECT_EQ(std::vector(data, data + size), original);
   progressTest::writeLimit = -1;
-  progressTest::failRename = true;
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", imagePosition, sizeof(imagePosition)));
-  EXPECT_FALSE(progressTest::exists);
-  EXPECT_EQ(progressTest::tempBytes, std::vector<uint8_t>(imagePosition, imagePosition + sizeof(imagePosition)));
-  EXPECT_FALSE(ProgressFile::writeAtomic("/book", imagePosition, sizeof(imagePosition)));
-  EXPECT_EQ(progressTest::tempBytes, std::vector<uint8_t>(imagePosition, imagePosition + sizeof(imagePosition)));
+  ASSERT_TRUE(ProgressFile::save("/book", image, sizeof image));
+  EXPECT_EQ(ProgressFile::read("/book", data, size), ProgressFile::ReadResult::Loaded);
+  EXPECT_EQ(std::vector(data, data + size), std::vector(image, image + sizeof image));
+  EXPECT_EQ(progressTest::bytes, original);
 }
 
 TEST_F(ProgressFileTest, FourByteXtcProgressRequiresCompleteRead) {

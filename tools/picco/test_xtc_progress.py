@@ -3,6 +3,8 @@
 
 import os
 from pathlib import Path
+
+from progress_fixture import active_progress_file, read_saved_progress, seed_legacy_progress
 import re
 import struct
 import subprocess
@@ -97,11 +99,11 @@ def main() -> None:
         raise RuntimeError(f"expected one XTC cache, got {caches}")
     progress = caches[0] / "progress.bin"
     # Reopening and redrawing an unchanged page must not replace the file.
-    before = progress.stat()
+    before = active_progress_file(progress).stat()
     run("unchanged-redraw", [r"Rendered page 1/2"], "", [
         "0:WAIT:Rendered page 1/2", "300:UP", "1000:QUIT",
     ])
-    after = progress.stat()
+    after = active_progress_file(progress).stat()
     if (root / "unchanged-redraw.log").read_text().count("Rendered page 1/2") < 2:
         raise RuntimeError("unchanged XTC page was not redrawn")
     if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
@@ -128,12 +130,12 @@ def main() -> None:
         "0:WAIT:Failed to load page 1:", "400:QUIT",
     ])
     watcher.join(timeout=1)
-    if not truncated or progress.read_bytes() != struct.pack("<I", 0):
+    if not truncated or read_saved_progress(progress) != struct.pack("<I", 0):
         raise RuntimeError("failed XTC page changed saved progress")
     make_book(book)
 
     saved = struct.pack("<I", 1)
-    progress.write_bytes(saved)
+    seed_legacy_progress(progress, saved)
 
     progress.chmod(0)
     try:
@@ -143,7 +145,7 @@ def main() -> None:
             r"SCREEN:.*Saved progress")
     finally:
         progress.chmod(0o600)
-    if progress.read_bytes() != saved:
+    if read_saved_progress(progress) != saved:
         raise RuntimeError("unreadable progress was changed")
 
     temp = caches[0] / "progress.bin.tmp"
@@ -151,12 +153,12 @@ def main() -> None:
     temp.write_bytes(recovery)
     run("interrupted", [r"Could not safely read progress", r"SCREEN:.*Saved progress"],
         r"SCREEN:.*Saved progress")
-    if progress.read_bytes() != saved or temp.read_bytes() != recovery:
+    if read_saved_progress(progress) != saved or temp.read_bytes() != recovery:
         raise RuntimeError("interrupted progress files were changed")
     # These fixture bytes have been checked above; remove only the test temp.
     temp.unlink()
     run("retry", [r"Loaded progress: page 2/2", r"Rendered page 2/2"], r"Rendered page 2/2")
-    if progress.read_bytes() != saved:
+    if read_saved_progress(progress) != saved:
         raise RuntimeError("retry changed the saved XTC page")
 
     # Strand a temp only after the reader has opened and drawn page two.
@@ -185,7 +187,7 @@ def main() -> None:
         "0:WAIT:SCREEN:.*Could not save progress", "400:QUIT",
     ])
     watcher.join(timeout=1)
-    if len(created) != 1 or temp.read_bytes() != stranded or progress.read_bytes() != saved:
+    if len(created) != 1 or temp.read_bytes() != stranded or read_saved_progress(progress) != saved:
         raise RuntimeError("XTC save failure did not preserve both progress copies")
 
     # Once the obstruction is resolved, an unchanged redraw must retry the save.
@@ -217,7 +219,7 @@ def main() -> None:
         "2500:UP", "4000:QUIT",
     ])
     watcher.join(timeout=1)
-    if actions != ["blocked", "released"] or progress.read_bytes() != struct.pack("<I", 0):
+    if actions != ["blocked", "released"] or read_saved_progress(progress) != struct.pack("<I", 0):
         raise RuntimeError("XTC save was not retried after the obstruction was removed")
     print(f"PASS XTC progress safety: {root}")
 
