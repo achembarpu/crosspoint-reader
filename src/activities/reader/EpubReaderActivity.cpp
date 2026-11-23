@@ -215,6 +215,26 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
 // key only; on other boards a press stops the build once the loop has debounced it.
 bool buttonContactClosed() { return gpio.rawInputActive(); }
 
+struct ReaderIdleSlice {
+  static constexpr uint32_t DURATION_MS = 12;
+  static constexpr uint32_t INPUT_POLL_MS = 2;
+  uint32_t started = millis();
+  mutable uint32_t lastPoll = started - INPUT_POLL_MS;
+
+  static bool shouldYield(const void* context) {
+    const auto& slice = *static_cast<const ReaderIdleSlice*>(context);
+    const uint32_t now = millis();
+    if (now - slice.started >= DURATION_MS) return true;
+    // Probe without advancing the main loop's debounce or touch state.
+    if (now - slice.lastPoll < INPUT_POLL_MS) return false;
+    slice.lastPoll = now;
+#if FREEINK_DEVICE_PICCO && CROSSPOINT_EMULATED == 0 && !defined(SIMULATOR)
+    if (gpio.rawTouchPending()) return true;
+#endif
+    return buttonContactClosed();
+  }
+};
+
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
 ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& clipping) {
@@ -1286,14 +1306,18 @@ void EpubReaderActivity::loop() {
         idlePrewarmPage = section->currentPage;
         const int nextPage = section->currentPage + 1;
         if (nextPage < static_cast<int>(section->pageCount)) {
-          if (const auto p = section->loadPage(nextPage)) {
-            if (auto* fcm = renderer.getFontCacheManager()) {
-              const auto t0 = millis();
-              auto scope = fcm->createPrewarmScope();
-              p->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
-              scope.endScanAndPrewarm();
-              LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
+          const ReaderIdleSlice slice;
+          const auto page = section->loadPage(nextPage);
+          if (ReaderIdleSlice::shouldYield(&slice)) return;
+          if (auto* fcm = renderer.getFontCacheManager(); page && fcm) {
+            const auto t0 = millis();
+            auto scope = fcm->createPrewarmScope();
+            page->render(renderer, SETTINGS.getReaderFontId(), 0, 0);
+            if (!scope.endScanAndPrewarm(&ReaderIdleSlice::shouldYield, &slice) ||
+                ReaderIdleSlice::shouldYield(&slice)) {
+              return;  // Let the next input update run before any more idle work.
             }
+            LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
           }
         }
       }

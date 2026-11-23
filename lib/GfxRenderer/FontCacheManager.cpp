@@ -64,7 +64,9 @@ void FontCacheManager::releaseSdFontCaches() {
 #endif
 }
 
-void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate) {
+bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate,
+                                    YieldCheck shouldYield, const void* context) {
+  if (shouldYield && shouldYield(context)) return false;
 #if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
   HalPerformanceTrace::StageScope performanceStage(HalPerformanceTrace::Io::FontPrewarm);
 #endif
@@ -76,10 +78,11 @@ void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
   if (tit != ttfFonts_.end() && tit->second) {
     for (uint8_t i = 0; i < 4; ++i) {
       if (styleMask & (1 << i)) {
-        tit->second->addCoverage(utf8Text, i);
+        const bool complete = tit->second->addCoverage(utf8Text, i, shouldYield, context);
+        if (!complete && shouldYield) return false;
       }
     }
-    return;
+    return true;
   }
 #endif
 
@@ -90,14 +93,15 @@ void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
     if (missed > 0) {
       LOG_DBG("FCM", "prewarmCache(SD): %d glyph(s) not found (styleMask=0x%02X)", missed, styleMask);
     }
-    return;
+    return true;
   }
 
   // Standard compressed font prewarm path: loop over all requested styles
-  if (!fontDecompressor_ || fontMap_.count(fontId) == 0) return;
+  if (!fontDecompressor_ || fontMap_.count(fontId) == 0) return true;
 
   for (uint8_t i = 0; i < 4; i++) {
     if (!(styleMask & (1 << i))) continue;
+    if (shouldYield && shouldYield(context)) return false;
     auto style = static_cast<EpdFontFamily::Style>(i);
     const EpdFontData* data = fontMap_.at(fontId).getData(style);
     if (!data || !data->groups) continue;
@@ -106,6 +110,7 @@ void FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
       LOG_DBG("FCM", "prewarmCache: %d glyph(s) not cached for style %d", missed, i);
     }
   }
+  return true;
 }
 
 void FontCacheManager::logStats(const char* label) {
@@ -198,9 +203,11 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
   memset(manager_->scanGroupCounts_, 0, sizeof(manager_->scanGroupCounts_));
 }
 
-void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
+bool FontCacheManager::PrewarmScope::endScanAndPrewarm(YieldCheck shouldYield, const void* context) {
   manager_->scanMode_ = ScanMode::None;
-  if (manager_->scanCodepointCount_ == 0) return;
+  if (manager_->scanCodepointCount_ == 0) return true;
+
+  bool complete = true;
 
   uint16_t groupStarts[SCAN_GROUP_COUNT] = {};
   for (uint8_t group = 1; group < SCAN_GROUP_COUNT; group++) {
@@ -213,6 +220,10 @@ void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
   for (int group = SCAN_GROUP_COUNT - 1; group >= 0; group--) {
     const uint16_t groupCount = manager_->scanGroupCounts_[group];
     if (groupCount == 0) continue;
+    if (shouldYield && shouldYield(context)) {
+      complete = false;
+      break;
+    }
 
     const uint16_t groupStart = groupStarts[group];
     char* const utf8Text = reinterpret_cast<char*>(manager_->scanCodepoints_ + groupStart);
@@ -226,12 +237,15 @@ void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
     const uint8_t fontSlot = static_cast<uint8_t>(group) / 4;
     const uint8_t style = static_cast<uint8_t>(group) & 0x03;
     // This group is the complete glyph set for one font/style in this render.
-    manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style, /*accumulate=*/false);
+    complete = manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style, /*accumulate=*/false,
+                                      shouldYield, context);
+    if (!complete) break;
   }
 
   manager_->scanCodepointCount_ = 0;
   manager_->scanFontCount_ = 0;
   memset(manager_->scanGroupCounts_, 0, sizeof(manager_->scanGroupCounts_));
+  return complete;
 }
 
 FontCacheManager::PrewarmScope::~PrewarmScope() {

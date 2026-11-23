@@ -32,7 +32,9 @@ class FontCacheManager {
     releaseCtx_ = ctx;
   }
   void releaseSdFontCaches();
-  void prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F, bool accumulate = true);
+  using YieldCheck = bool (*)(const void*);
+  bool prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F, bool accumulate = true,
+                    YieldCheck shouldYield = nullptr, const void* context = nullptr);
   void logStats(const char* label = "render");
   void resetStats();
 
@@ -48,7 +50,9 @@ class FontCacheManager {
    public:
     explicit PrewarmScope(FontCacheManager& manager);
     ~PrewarmScope();
-    void endScanAndPrewarm();
+    // An idle caller may yield between groups and TrueType glyphs. The
+    // scan is consumed even when this returns false.
+    bool endScanAndPrewarm(YieldCheck shouldYield = nullptr, const void* context = nullptr);
     PrewarmScope(PrewarmScope&& other) noexcept;
     PrewarmScope& operator=(PrewarmScope&&) = delete;
     PrewarmScope(const PrewarmScope&) = delete;

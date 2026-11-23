@@ -664,7 +664,8 @@ bool TtfEpdFont::build(const char* utf8, const uint8_t style) {
   flushFace(faces_[style]);
   return addCoverage(utf8, style);
 }
-bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style) {
+bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style, bool (*shouldYield)(const void*),
+                             const void* context) {
   if (!loaded_ || utf8 == nullptr || style >= 4) return false;
   Face& f = faces_[style];
   if (f.incomplete && !retryDeferred_) flushFace(f);
@@ -672,7 +673,10 @@ bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style) {
   f.kernKeys.clear();
   f.kernVals.clear();
   const auto* p = reinterpret_cast<const unsigned char*>(utf8);
-  while (*p != '\0') faultGlyph(f, utf8NextCodepoint(&p));
+  while (*p != '\0') {
+    if (shouldYield && shouldYield(context)) return false;
+    faultGlyph(f, utf8NextCodepoint(&p));
+  }
   return true;
 }
 

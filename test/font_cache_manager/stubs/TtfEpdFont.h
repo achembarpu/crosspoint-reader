@@ -12,15 +12,21 @@ class TtfEpdFont {
   bool beginRenderFrame() { return retryNextFrame; }
   void finishRenderScope() { ++scopeFinishes; }
   void releaseResidentCaches() { ++releases; }
-  bool addCoverage(const char*, uint8_t style) {
+  bool addCoverage(const char* text, uint8_t style, bool (*shouldYield)(const void*) = nullptr,
+                   const void* context = nullptr) {
     ++prewarms;
     lastStyle = style;
+    for (; *text != '\0'; ++text) {
+      if (shouldYield && shouldYield(context)) return false;
+      ++warmedGlyphs;
+    }
     return true;
   }
   unsigned clears = 0;
   unsigned scopeFinishes = 0;
   unsigned releases = 0;
   unsigned prewarms = 0;
+  unsigned warmedGlyphs = 0;
   uint8_t lastStyle = 0;
   bool retryNextFrame = false;
 };

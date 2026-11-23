@@ -86,6 +86,10 @@ class HalGPIO {
   // expander key, one I2C read), without going through the debounced state.
   // Cheap enough to call every few ms.
   bool rawInputActive();
+#if FREEINK_DEVICE_PICCO && CROSSPOINT_EMULATED == 0
+  // A held GT911 report interrupt is observable without clearing the report.
+  bool rawTouchPending() const;
+#endif
   bool hasTouch() const;
   // Capacitive Home key reported by the touch controller (X4 Pro). The tap
   // event fires on release and excludes a long hold.

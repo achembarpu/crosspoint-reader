@@ -211,3 +211,34 @@ TEST(FontCacheManagerTest, TtfScopeRetainsGlyphsButExplicitClearAndReleaseStillW
   EXPECT_EQ(ttf.clears, 1U);
   EXPECT_EQ(ttf.releases, 1U);
 }
+
+TEST(FontCacheManagerTest, InterruptedIdlePrewarmConsumesItsScanAndKeepsWarmedGlyphs) {
+  TtfEpdFont ttf;
+  EpdFontData regularData{};
+  EpdFontData boldData{};
+  const EpdFontFamily family(&regularData, &boldData, nullptr, nullptr);
+  const std::map<int, EpdFontFamily> fonts{{5, family}};
+  const std::map<int, SdCardFont*> noSdFonts;
+  const std::map<int, TtfEpdFont*> ttfFonts{{5, &ttf}};
+  FontCacheManager manager(fonts, noSdFonts, ttfFonts);
+  {
+    auto scope = manager.createPrewarmScope();
+    manager.recordText("A", 5, EpdFontFamily::REGULAR);
+    manager.recordText("BCD", 5, EpdFontFamily::BOLD);
+    const auto shouldYield = [](const void* context) {
+      return static_cast<const TtfEpdFont*>(context)->warmedGlyphs == 1;
+    };
+    EXPECT_FALSE(scope.endScanAndPrewarm(shouldYield, &ttf));
+    EXPECT_FALSE(manager.isScanning());
+  }
+  EXPECT_EQ(ttf.prewarms, 1U);
+  EXPECT_EQ(ttf.warmedGlyphs, 1U);
+  EXPECT_EQ(ttf.clears, 0U);
+  {
+    auto scope = manager.createPrewarmScope();
+    manager.recordText("E", 5, EpdFontFamily::REGULAR);
+    EXPECT_TRUE(scope.endScanAndPrewarm());
+  }
+  EXPECT_EQ(ttf.prewarms, 2U);
+  EXPECT_EQ(ttf.warmedGlyphs, 2U);
+}
