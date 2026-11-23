@@ -4,6 +4,8 @@
 import os
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import read_saved_progress, seed_legacy_progress
 import re
 import subprocess
@@ -28,7 +30,7 @@ def main() -> None:
     caches = list((sd / ".crosspoint").glob("epub_*"))
     if len(caches) != 1:
         raise RuntimeError(f"expected one cache, got {caches}")
-    section = caches[0] / "sections/0.bin"
+    section = published_section(caches[0], 0)
     progress = caches[0] / "progress.bin"
     seed_legacy_progress(progress, bytes(10))
     mode = section.stat().st_mode & 0o777

@@ -80,6 +80,19 @@ struct Header {
   uint32_t partialTotalBytes = 0;
 };
 
+// A complete cache covers the chapter. Prefer a peer partial only if it
+// contains more finished pages than the current partial.
+inline bool preferSectionPeer(const Header& current, const Header& peer) {
+  return current.partial && (!peer.partial || peer.pageCount > current.pageCount);
+}
+
+template <typename File>
+bool stampSectionSlot(File& file, uint8_t version) {
+  // The version byte stays incomplete until the layout data and header
+  // offsets are on the card. Closing persists the last change.
+  return file.sync() && file.seek(0) && file.write(&version, sizeof(version)) == sizeof(version) && file.close();
+}
+
 // Read the existing serialized fields in one operation. A short read or failed
 // seek is ambiguous; the caller must not replace or delete the old cache.
 template <typename File>
@@ -132,13 +145,19 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
        spec.wordSpacingPercent != cached.wordSpacingPercent))
     return LoadResult::Rebuild;
   out.partial = fileVersion == partialVersion;
+  const size_t end = file.size();
+  const size_t visibleBytes = out.pageCount * sizeof(uint32_t);
+  const size_t trailerBytes = out.partial ? 2 * sizeof(uint32_t) : 0;
+  if (lut < HEADER_SIZE || lut > anchors || anchors > paragraphs || paragraphs > listItems || listItems > visible ||
+      visible > end || anchors - lut != out.pageCount * sizeof(uint32_t) || paragraphs - anchors < sizeof(uint16_t) ||
+      listItems - paragraphs != (out.pageCount + 1u) * sizeof(uint16_t) ||
+      visible - listItems != out.pageCount * sizeof(uint16_t) || end - visible != visibleBytes + trailerBytes)
+    return LoadResult::Unavailable;
   if (out.partial) {
-    const uint64_t trailer = static_cast<uint64_t>(visible) + static_cast<uint64_t>(out.pageCount) * sizeof(uint32_t);
-    if (out.pageCount == 0 || listItems < HEADER_SIZE || visible <= listItems ||
-        trailer + 2 * sizeof(uint32_t) > file.size() || !file.seek(trailer))
-      return LoadResult::Unavailable;
+    if (!out.pageCount || !file.seek(visible + visibleBytes)) return LoadResult::Unavailable;
     uint32_t values[2];
     if (file.read(values, sizeof(values)) != static_cast<int>(sizeof(values))) return LoadResult::Unavailable;
+    if (values[0] > values[1]) return LoadResult::Unavailable;
     out.partialBytesConsumed = values[0];
     out.partialTotalBytes = values[1];
   }

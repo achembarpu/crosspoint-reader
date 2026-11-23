@@ -5,6 +5,8 @@ import struct
 import tempfile
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import read_saved_progress, seed_legacy_progress
 
 from smoke import ARTIFACTS, run_scenario
@@ -26,7 +28,7 @@ def main() -> None:
     start_progress = read_saved_progress(progress)
     run_scenario(root, 'case', jump, [], [], fixture)
 
-    section = cache / 'sections/1.bin'
+    section = published_section(cache, 1)
     data = bytearray(section.read_bytes())
     anchor_offset = struct.unpack_from('<I', data, 28)[0]
     struct.pack_into('<I', data, anchor_offset + 2, 0xffffffff)

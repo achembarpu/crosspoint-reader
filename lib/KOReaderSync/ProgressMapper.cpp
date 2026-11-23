@@ -820,7 +820,7 @@ std::optional<CrossPointPosition> ProgressMapper::fromRichPosition(const std::sh
   }
 
   Section tempSection(epub, result.spineIndex, renderer);
-  const auto cachedCount = tempSection.getCachedPageCount();
+  const auto cachedCount = tempSection.loadSectionFileForLookup() ? tempSection.getCachedPageCount() : std::nullopt;
   if (!cachedCount || *cachedCount <= 0) {
     // No local layout for the target spine yet; the percentage/xpath mapping
     // handles density estimation better than a blind copy of remote pages.
@@ -908,7 +908,8 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
 
   if (result.totalPages <= 0) {
     Section tempSection(epub, result.spineIndex, renderer);
-    if (auto cachedCount = tempSection.getCachedPageCount()) {
+    const auto cachedCount = tempSection.loadSectionFileForLookup() ? tempSection.getCachedPageCount() : std::nullopt;
+    if (cachedCount) {
       result.totalPages = *cachedCount;
     } else if (fallbackTotalPages > 0) {
       result.totalPages = fallbackTotalPages;
@@ -984,8 +985,10 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   }
   if (result.hasVisibleTextOffset) {
     Section tempSection(epub, result.spineIndex, renderer);
-    if (const auto offsetPage =
-            tempSection.getPageForVisibleTextOffset(result.visibleTextOffset, result.isImageAnchor)) {
+    const auto offsetPage = tempSection.loadSectionFileForLookup() ? tempSection.getPageForVisibleTextOffset(
+                                                                         result.visibleTextOffset, result.isImageAnchor)
+                                                                   : std::nullopt;
+    if (offsetPage) {
       result.pageNumber = *offsetPage;
       result.totalPages = std::max(result.totalPages, result.pageNumber + 1);
       result.hasMappedPage = true;
@@ -1011,6 +1014,7 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   // Refine page using section cache LUTs: li index, anchor, or paragraph index.
   if (result.hasLiIndex || result.xpathAnchorId[0] != '\0' || result.hasParagraphIndex) {
     Section tempSection(epub, result.spineIndex, renderer);
+    if (!tempSection.loadSectionFileForLookup()) return result;
     bool refined = false;
     if (result.hasLiIndex) {
       const auto liPage = tempSection.getPageForListItemIndex(result.liIndex);

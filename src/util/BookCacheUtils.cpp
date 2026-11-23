@@ -68,8 +68,9 @@ bool removeGeneratedChild(const char* name, bool isDir, void* context) {
   const char* p = name;
   if (!directory.sections && !strncasecmp(p, ".tmp_", 5)) p += 5;
   if (!book_cache_derived::digits(p)) return true;
-  const bool generated =
-      directory.sections ? (!strcasecmp(p, ".bin") || !strcasecmp(p, ".bin.part")) : !strcasecmp(p, ".html");
+  const bool generated = directory.sections
+                             ? (!strcasecmp(p, ".bin") || !strcasecmp(p, ".alt.bin") || !strcasecmp(p, ".bin.part"))
+                             : !strcasecmp(p, ".html");
   if (!generated) return true;
   return Storage.remove((directory.path + "/" + name).c_str());
 }

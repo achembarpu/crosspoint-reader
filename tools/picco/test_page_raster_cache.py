@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import read_saved_progress, seed_legacy_progress
 import re
 import shutil
@@ -160,7 +162,7 @@ def main() -> None:
     out = root / "cached-failure"
     sd = out / "sd"
     cache, = (sd / ".crosspoint").glob("epub_*")
-    section = cache / "sections/0.bin"
+    section = published_section(cache, 0)
     progress = cache / "progress.bin"
     seed_legacy_progress(progress, bytes(10))
     mode = section.stat().st_mode & 0o777

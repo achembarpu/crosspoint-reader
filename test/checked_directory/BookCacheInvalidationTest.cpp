@@ -43,6 +43,7 @@ int main() {
   Storage.contents[root + "/links.bin"] = "saved-links";
   Storage.entries[root + "/sections"] = true;
   Storage.entries[root + "/sections/0.bin"] = false;
+  Storage.entries[root + "/sections/0.alt.bin"] = false;
   Storage.entries[root + "/sections/notes.user"] = false;
   assert(clearBookDerivedCache(root));
   assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
@@ -75,7 +76,8 @@ int main() {
                            "cover.bmp.tmp",
                            "cover_legacy_v3_crop.bmp",
                            "css_rules.cache",
-                           "sections/0.bin"})
+                           "sections/0.bin",
+                           "sections/0.alt.bin"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;

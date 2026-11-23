@@ -719,7 +719,8 @@ void EpubReaderActivity::backgroundBuildTick() {
   // A build step can lend the framebuffer (image probes), which hands it back white while the
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
-  const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &buttonContactClosed);
+  const ReaderIdleSlice slice;
+  const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &ReaderIdleSlice::shouldYield, &slice);
   if (renderer.frameBufferLoanCount() != loansBefore) {
     pageBufferStale = true;
     requestUpdate();

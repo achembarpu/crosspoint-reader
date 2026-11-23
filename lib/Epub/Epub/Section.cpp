@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "Epub/css/CssParser.h"
 #include "Page.h"
@@ -94,10 +95,7 @@ namespace {
 // v76: Restore full justification and add balanced spacing.
 // v77: Improve short final lines for left- and right-aligned text.
 constexpr uint8_t SECTION_FILE_VERSION = 77;
-// Written into the version field while a build is in progress; patched to
-// SECTION_FILE_VERSION only when the build is finalized. An abandoned /
-// crash-interrupted .bin therefore carries version 0, which loadSectionFile rejects
-// as unknown and clears -- so an incomplete file is never mistaken for a valid one.
+// A build's slot has version zero until all pages and tables have synced.
 constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Written when a build is suspended partway (reader exited or device slept mid-build).
 // The file carries valid pages 0..pageCount-1, all LUTs, and a trailer with the parse
@@ -112,6 +110,7 @@ constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Derived so the pairing can't be forgotten: 0xFE for v28, 0xFD for v29, ...
 constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xFE - (SECTION_FILE_VERSION - 28);
 constexpr uint32_t HEADER_SIZE = sectionCache::HEADER_SIZE;
+constexpr char ALTERNATE_SUFFIX[] = ".alt.bin";
 
 std::unique_ptr<char[]> makeSectionBackupPath(const std::string& path) {
   if (path.size() > 764 || path.find('\0') != std::string::npos) {
@@ -129,7 +128,6 @@ std::unique_ptr<char[]> makeSectionBackupPath(const std::string& path) {
 }
 
 struct SectionReplacementStorage {
-  bool removalFailed = false;
   bool exists(const char* path) { return Storage.exists(path); }
   bool definitelyAbsent(const char* path) {
     const size_t length = strnlen(path, 769);
@@ -170,7 +168,6 @@ struct SectionReplacementStorage {
   bool remove(const char* path) {
     if (Storage.remove(path)) return true;
     LOG_ERR("SCT", "Failed to remove section recovery file");
-    removalFailed = true;
     return false;
   }
   sectionCache::FileRelation relation(const char* first, const char* second) {
@@ -184,6 +181,39 @@ struct SectionReplacementStorage {
     return sectionCache::FileRelation::Different;
   }
 };
+
+struct SlotInspection {
+  sectionCache::LoadResult result = sectionCache::LoadResult::Unavailable;
+  sectionCache::Header header;
+  bool present = false;
+  bool hasData = false;
+};
+
+SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec, bool ignoreLayout,
+                           bool checkAbsence = true) {
+  using sectionCache::LoadResult;
+  SlotInspection slot;
+  auto cached = Storage.open(path.c_str(), O_RDONLY);
+  if (!cached) {
+    SectionReplacementStorage storage;
+    if (checkAbsence && storage.definitelyAbsent(path.c_str())) slot.result = LoadResult::Rebuild;
+    return slot;
+  }
+  slot.present = true;
+  if (cached.isDirectory()) return slot;
+  slot.hasData = cached.size() != 0;
+  slot.result = !slot.hasData ? LoadResult::Rebuild
+                              : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
+                                                         SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout);
+  if (!cached.close()) slot.result = LoadResult::Unavailable;
+  return slot;
+}
+
+bool removeSectionSlot(const std::string& path) {
+  if (Storage.remove(path.c_str())) return true;
+  SectionReplacementStorage storage;
+  return storage.definitelyAbsent(path.c_str());
+}
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -200,8 +230,8 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
 Section::~Section() { suspendBuild(); }
 
 uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
-  if (!file) {
-    LOG_ERR("SCT", "File not open for writing page %d", builtPageCount_);
+  if (!file || builtPageCount_ == std::numeric_limits<uint16_t>::max()) {
+    LOG_ERR("SCT", "Cannot write section page %u", builtPageCount_);
     return 0;
   }
 
@@ -260,25 +290,55 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
          serialization::tryWritePod(file, static_cast<uint32_t>(0));
 }
 
-sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
+std::string Section::primarySlotPath() const {
+  if (!alternateSelected_) return filePath;
+  return filePath.substr(0, filePath.size() - (sizeof(ALTERNATE_SUFFIX) - 1)) + ".bin";
+}
+
+std::string Section::otherSlotPath() const {
+  if (alternateSelected_) return primarySlotPath();
+  return filePath.substr(0, filePath.size() - (sizeof(".bin") - 1)) + ALTERNATE_SUFFIX;
+}
+
+sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& spec, bool ignoreLayout) {
   using sectionCache::LoadResult;
-  backupDiscardable_ = false;
-  if (!Storage.openFileForRead("SCT", filePath, file)) {
-    HalStorage::ExclusiveStorage lock;
-    SectionReplacementStorage storage;
-    const auto backup = makeSectionBackupPath(filePath);
-    if (!backup) return LoadResult::Unavailable;
-    const auto recovery = sectionCache::recoverBackup(storage, filePath.c_str(), backup.get());
-    if (recovery == sectionCache::RecoveryResult::Absent) return LoadResult::Rebuild;
-    if (recovery != sectionCache::RecoveryResult::Restored || !Storage.openFileForRead("SCT", filePath, file)) {
-      LOG_ERR("SCT", "Section cache recovery unavailable");
-      return LoadResult::Unavailable;
+  HalStorage::ExclusiveStorage lock;
+  hasPublishedCache_ = false;
+  auto selected = inspectSlot(filePath, spec, ignoreLayout, false);
+  if (selected.result != LoadResult::Loaded || selected.header.partial) {
+    auto otherPath = otherSlotPath();
+    auto other = inspectSlot(otherPath, spec, ignoreLayout, false);
+    if (other.result == LoadResult::Loaded &&
+        (selected.result != LoadResult::Loaded || sectionCache::preferSectionPeer(selected.header, other.header))) {
+      filePath.swap(otherPath);
+      alternateSelected_ = !alternateSelected_;
+      selected = other;
+    } else if (selected.result != LoadResult::Loaded) {
+      SectionReplacementStorage storage;
+      if (!selected.present && storage.definitelyAbsent(filePath.c_str())) selected.result = LoadResult::Rebuild;
+      if (!other.present && storage.definitelyAbsent(otherPath.c_str())) other.result = LoadResult::Rebuild;
+      const auto& primary = alternateSelected_ ? other : selected;
+      if (!ignoreLayout && !primary.present && primary.result == LoadResult::Rebuild) {
+        // The old writer may have moved the canonical slot before power
+        // failed. Resolve its backup using the old checked recovery path.
+        const auto primaryPath = primarySlotPath();
+        const auto backup = makeSectionBackupPath(primaryPath);
+        const auto recovery = backup ? sectionCache::recoverBackup(storage, primaryPath.c_str(), backup.get())
+                                     : sectionCache::RecoveryResult::Unavailable;
+        if (recovery == sectionCache::RecoveryResult::Unavailable) return LoadResult::Unavailable;
+        if (recovery == sectionCache::RecoveryResult::Restored) {
+          selected = inspectSlot(primaryPath, spec, ignoreLayout);
+          filePath = primaryPath;
+          alternateSelected_ = false;
+        }
+      }
+      if (selected.result != LoadResult::Loaded && other.result == LoadResult::Unavailable)
+        return LoadResult::Unavailable;
     }
   }
-  sectionCache::Header header;
-  const auto result = sectionCache::readHeader(file, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header);
-  if (!file.close()) return LoadResult::Unavailable;
-  if (result != LoadResult::Loaded) return result;
+  hasPublishedCache_ = selected.result == LoadResult::Loaded;
+  if (!hasPublishedCache_) return selected.result;
+  const auto& header = selected.header;
   pageCount = header.pageCount;
   partial_ = header.partial;
   partialPageCount_ = header.partial ? pageCount : 0;
@@ -288,27 +348,82 @@ sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) 
   return LoadResult::Loaded;
 }
 
+sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
+  return selectPublishedSlot(spec, false);
+}
+
+bool Section::loadSectionFileForLookup() {
+  return selectPublishedSlot(ReaderRenderSpec{}, true) == sectionCache::LoadResult::Loaded;
+}
+
 bool Section::clearCache() const {
   HalStorage::ExclusiveStorage lock;
   SectionReplacementStorage storage;
-  const std::string tmpBin = binTmpPath();
-  const auto backup = makeSectionBackupPath(filePath);
-  if (!backup || !sectionCache::prepareReplacement(storage, filePath.c_str(), backup.get(), tmpBin.c_str(), false)) {
+  const std::string primary = primarySlotPath();
+  const auto backup = makeSectionBackupPath(primary);
+  const std::string temp = primary + ".part";
+  if (!backup || !sectionCache::prepareReplacement(storage, primary.c_str(), backup.get(), temp.c_str())) {
     LOG_ERR("SCT", "Cannot safely clear section recovery files");
     return false;
   }
-  if (!Storage.exists(filePath.c_str())) {
-    LOG_DBG("SCT", "Cache does not exist, no action needed");
-    return true;
+  const auto other = otherSlotPath();
+  if (!removeSectionSlot(other) || !removeSectionSlot(filePath)) {
+    LOG_ERR("SCT", "Failed to clear section slots");
+    return false;
   }
+  return true;
+}
 
-  if (!Storage.remove(filePath.c_str())) {
-    LOG_ERR("SCT", "Failed to clear cache");
+bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
+  using sectionCache::LoadResult;
+  HalStorage::ExclusiveStorage lock;
+  const auto primary = primarySlotPath();
+  const auto backup = makeSectionBackupPath(primary);
+  const auto temporary = primary + ".part";
+  SectionReplacementStorage storage;
+  if (!backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
+                  !sectionCache::prepareReplacement(storage, primary.c_str(), backup.get(), temporary.c_str()))) {
+    LOG_ERR("SCT", "Cannot safely prepare section replacement");
     return false;
   }
 
-  LOG_DBG("SCT", "Cache cleared successfully");
-  return true;
+  if (!hasPublishedCache_) {
+    // Keep an older layout readable until the new layout closes, even when
+    // rendering settings changed or this caller has not loaded the section.
+    const auto current = inspectSlot(filePath, spec, true);
+    if (current.result == LoadResult::Unavailable) return false;
+    if (current.result == LoadResult::Loaded) {
+      hasPublishedCache_ = true;
+    } else {
+      auto other = otherSlotPath();
+      const auto peer = inspectSlot(other, spec, true);
+      if (peer.result == LoadResult::Unavailable) return false;
+      if (peer.result == LoadResult::Loaded) {
+        filePath.swap(other);
+        alternateSelected_ = !alternateSelected_;
+        hasPublishedCache_ = true;
+      }
+    }
+  }
+
+  ctx.outputPath = hasPublishedCache_ ? otherSlotPath() : filePath;
+  file = Storage.open(ctx.outputPath.c_str(), O_RDWR | O_CREAT | O_EXCL);
+  if (file) return true;
+  const auto output = inspectSlot(ctx.outputPath, spec, true);
+  if (!output.present || output.result == LoadResult::Unavailable) return false;
+  // New slots are never renamed. Check any surviving file's allocation
+  // before reusing its name so a cross-linked card cannot damage the reader.
+  if (hasPublishedCache_ && output.hasData &&
+      storage.relation(filePath.c_str(), ctx.outputPath.c_str()) != sectionCache::FileRelation::Different)
+    return false;
+  if (!Storage.remove(ctx.outputPath.c_str())) return false;
+  file = Storage.open(ctx.outputPath.c_str(), O_RDWR | O_CREAT | O_EXCL);
+  return static_cast<bool>(file);
+}
+
+void Section::discardBuildSlot(const std::string& path) {
+  if (file) file.close();
+  if (!Storage.remove(path.c_str())) LOG_ERR("SCT", "Could not remove uncommitted section slot");
 }
 
 bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn) {
@@ -334,7 +449,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   buildComplete_ = false;
   builtPageCount_ = 0;
   // Pages from a loaded partial stay readable (from filePath) while this build writes
-  // to the tmp .bin, so availability never drops below the partial's watermark.
+  // to the other slot, so availability never drops below the partial's watermark.
   pageCount = partial_ ? partialPageCount_ : 0;
 
   const auto localPath = epub->getSpineItem(spineIndex).href;
@@ -411,56 +526,17 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
     }
   }
 
-  {
-    SectionReplacementStorage storage;
-    const auto backup = makeSectionBackupPath(filePath);
-    if (!backup) {
-      if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
-      return false;
-    }
-    const std::string temp = binTmpPath();
-    const auto prepare = [&]() {
-      HalStorage::ExclusiveStorage lock;
-      if (sectionCache::prepareReplacement(storage, filePath.c_str(), backup.get(), temp.c_str(), backupDiscardable_))
-        return true;
-      LOG_ERR("SCT", "Cannot safely prepare section replacement");
-      return false;
-    };
-    if (storage.exists(backup.get()) && !prepare()) {
-      if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
-      return false;
-    }
-    // Exclusive creation cannot truncate a stale temp that aliases the live file.
-    file = Storage.open(temp.c_str(), O_RDWR | O_CREAT | O_EXCL);
-    if (!file) {
-      if (!prepare()) {
-        if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
-        return false;
-      }
-      file = Storage.open(temp.c_str(), O_RDWR | O_CREAT | O_EXCL);
-      if (!file) {
-        LOG_ERR("SCT", "Failed to create section build file");
-        if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
-        return false;
-      }
-    }
-  }
-  backupDiscardable_ = false;
-  // Header is written with the incomplete-version sentinel; finalizeBuild() commits it.
-  if (!writeSectionFileHeader(spec)) {
-    LOG_ERR("SCT", "Failed to write section header");
-    file.close();
-    Storage.remove(binTmpPath().c_str());
+  auto ctx = makeUniqueNoThrow<BuildContext>();
+  if (!ctx || !openBuildSlot(*ctx, spec)) {
+    LOG_ERR("SCT", "Could not start section output");
     if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
     return false;
   }
-
-  auto ctx = makeUniqueNoThrow<BuildContext>();
-  if (!ctx) {
-    LOG_ERR("SCT", "OOM: BuildContext");
-    file.close();
-    Storage.remove(binTmpPath().c_str());
-    if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
+  // The incomplete-version sentinel remains until all pages and tables sync.
+  if (!writeSectionFileHeader(spec)) {
+    LOG_ERR("SCT", "Failed to write section header");
+    discardBuildSlot(ctx->outputPath);
+    if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
     return false;
   }
   // htmlCached == "htmlPath is the live cache" (reused, or just promoted). finalizeBuild/abandonBuild
@@ -482,8 +558,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
       if (cacheResult == CssParser::CacheLoadResult::LowMemory) {
         LOG_ERR("SCT", "Insufficient heap to hydrate CSS; section build deferred");
         ctx->cssParser->clear();
-        file.close();
-        Storage.remove(binTmpPath().c_str());
+        discardBuildSlot(ctx->outputPath);
         if (!ctx->reusedHtml) Storage.remove(ctx->tmpHtmlPath.c_str());
         return false;
       }
@@ -517,16 +592,20 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
       spec.focusReadingEnabled,
       [this, ctxPtr](std::unique_ptr<Page> page, const uint16_t paragraphIndex, const uint16_t listItemIndex,
                      const uint32_t visibleTextOffset) {
-        ctxPtr->lut.push_back(
-            {this->onPageComplete(std::move(page)), paragraphIndex, listItemIndex, visibleTextOffset});
+        if (ctxPtr->outputFailed) return;
+        const auto offset = onPageComplete(std::move(page));
+        if (!offset) {
+          ctxPtr->outputFailed = true;
+          return;
+        }
+        ctxPtr->lut.push_back({offset, paragraphIndex, listItemIndex, visibleTextOffset});
       },
       spec.embeddedStyle, ctxPtr->contentBase, ctxPtr->imageBasePath, spec.imageRendering, std::move(tocAnchors),
       popupFn, ctxPtr->cssParser);
   if (!ctx->parser) {
     LOG_ERR("SCT", "OOM: ChapterHtmlSlimParser");
     if (ctx->cssParser) ctx->cssParser->clear();
-    file.close();
-    Storage.remove(binTmpPath().c_str());
+    discardBuildSlot(ctx->outputPath);
     if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
     return false;
   }
@@ -545,10 +624,13 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   return true;
 }
 
-bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
+bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)(const void*), const void* context) {
   if (!build_ || !build_->parser) {
     LOG_ERR("SCT", "buildSomeMore with no active build");
     return false;
+  }
+  if (build_->parseComplete) {
+    return (yieldNow && yieldNow(context)) || finalizeBuild();
   }
   // Pace on pages laid out by THIS build, not pageCount: during a rebuild over a partial,
   // pageCount stays pinned at the partial's watermark until the build passes it, which
@@ -556,17 +638,24 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
   const int startCount = builtPageCount_;
   for (;;) {
     const auto status = build_->parser->parseStep();
+    if (build_->outputFailed) {
+      abandonBuild(/*discardPartial=*/false);
+      return false;
+    }
     if (status == ChapterHtmlSlimParser::ParseStatus::Error) {
       LOG_ERR("SCT", "Parse error during incremental build");
       abandonBuild(/*discardPartial=*/!build_->parser->hadLayoutOom());
       return false;
     }
     if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
-      return finalizeBuild();
+      if (!yieldNow || !yieldNow(context)) return finalizeBuild();
+      build_->parseComplete = true;
+      build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      return true;
     }
     // ParseStatus::More: yield once we've laid out the requested number of pages, or as soon
     // as the caller has something more urgent to do.
-    if ((maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) || (yieldNow && yieldNow())) {
+    if ((maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) || (yieldNow && yieldNow(context))) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
       return true;
     }
@@ -766,19 +855,15 @@ uint16_t Section::estimatedTotalPages() const {
   return est > 60000 ? 60000 : static_cast<uint16_t>(est);
 }
 
-// Write the LUTs and anchor map into the open tmp .bin, patch the header with the built
-// page count and table offsets, stamp `version` as the commit point, then swap the tmp
-// file over filePath. For SECTION_FILE_PARTIAL_VERSION a watermark trailer
-// (bytesConsumed, totalBytes) is appended after the li LUT so a later open can estimate
-// the total page count. The parser must still be alive (anchors are read from it).
-// On failure the tmp is removed and any pre-existing file at filePath is left intact.
+// Write the LUTs and anchor map into the build slot and sync the patched header
+// before stamping `version`. The previously published slot remains readable. For SECTION_FILE_PARTIAL_VERSION a
+// watermark trailer (bytesConsumed, totalBytes) is appended after the li LUT so a later open can estimate the total
+// page count. The parser must still be alive (anchors are read from it). On failure only the build slot is removed.
 bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsumed, const uint32_t totalBytes) {
   const bool asPartial = (version == SECTION_FILE_PARTIAL_VERSION);
 
   const auto failCommit = [this]() {
-    // Explicit close() required before remove (member variable, O_RDWR handle).
-    file.close();
-    Storage.remove(binTmpPath().c_str());
+    discardBuildSlot(build_->outputPath);
     return false;
   };
 
@@ -845,28 +930,21 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   if (!file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_)) ||
       !serialization::tryWritePod(file, builtPageCount_) || !serialization::tryWritePod(file, lutOffset) ||
       !serialization::tryWritePod(file, anchorMapOffset) || !serialization::tryWritePod(file, paragraphLutOffset) ||
-      !serialization::tryWritePod(file, liLutFileOffset) || !serialization::tryWritePod(file, visibleLutFileOffset) ||
-      !file.seek(0) || !serialization::tryWritePod(file, version)) {
+      !serialization::tryWritePod(file, liLutFileOffset) || !serialization::tryWritePod(file, visibleLutFileOffset)) {
     LOG_ERR("SCT", "Failed to commit section header");
     return failCommit();
   }
-  if (!file.close()) {
-    LOG_ERR("SCT", "Failed to close built section");
-    Storage.remove(binTmpPath().c_str());
-    return false;
+  if (!sectionCache::stampSectionSlot(file, version)) {
+    LOG_ERR("SCT", "Failed to publish section slot");
+    return failCommit();
   }
 
-  SectionReplacementStorage storage;
-  const auto backup = makeSectionBackupPath(filePath);
-  const std::string temp = binTmpPath();
-  {
-    HalStorage::ExclusiveStorage lock;
-    if (!backup || !sectionCache::publishReplacement(storage, filePath.c_str(), backup.get(), temp.c_str())) {
-      LOG_ERR("SCT", "Failed to publish built section; recovery files retained");
-      return false;
-    }
+  if (filePath != build_->outputPath) {
+    filePath.swap(build_->outputPath);
+    alternateSelected_ = !alternateSelected_;
+    if (!Storage.remove(build_->outputPath.c_str())) LOG_ERR("SCT", "Could not retire previous section slot");
   }
-  backupDiscardable_ = storage.removalFailed;
+  hasPublishedCache_ = true;
   return true;
 }
 
@@ -874,9 +952,10 @@ bool Section::finalizeBuild() {
   // Flush the trailing page (emits the last page via the completePageFn into the LUT).
   // A false return means layout dropped content (OOM); committing would persist a
   // section cache with holes in the text, so abandon the build instead.
-  if (!build_->parser->finishParse()) {
+  const bool finished = build_->parser->finishParse();
+  if (!finished || build_->outputFailed) {
     LOG_ERR("SCT", "Parse finalize failed; abandoning section build");
-    abandonBuild(/*discardPartial=*/!build_->parser->hadLayoutOom());
+    abandonBuild(/*discardPartial=*/!build_->outputFailed && !build_->parser->hadLayoutOom());
     return false;
   }
 
@@ -893,10 +972,7 @@ bool Section::finalizeBuild() {
   if (build_->cssParser) build_->cssParser->clear();
   build_.reset();
   if (!committed) {
-    // A failed publication may leave recovery files for the next open.
-    partial_ = false;
-    partialPageCount_ = 0;
-    pageCount = 0;
+    pageCount = partial_ ? partialPageCount_ : 0;
     builtPageCount_ = 0;
     return false;
   }
@@ -933,9 +1009,7 @@ void Section::suspendBuild() {
   if (build_->parser) build_->parser->abortParse();
   if (build_->cssParser) build_->cssParser->clear();
   if (!committed && file) {
-    // Explicit close() required before remove (member variable, O_RDWR handle).
-    file.close();
-    Storage.remove(binTmpPath().c_str());
+    discardBuildSlot(build_->outputPath);
   }
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {
     Storage.remove(build_->tmpHtmlPath.c_str());
@@ -951,14 +1025,10 @@ void Section::abandonBuild(const bool discardPartial) {
   if (build_->parser) build_->parser->abortParse();
   if (build_->cssParser) build_->cssParser->clear();
   if (file) {
-    // Explicit close() required before remove (member variable, O_RDWR handle).
-    file.close();
-    Storage.remove(binTmpPath().c_str());
+    discardBuildSlot(build_->outputPath);
   }
   // Keep the old partial when setup or transient layout allocation fails.
-  if (discardPartial && Storage.exists(filePath.c_str())) {
-    Storage.remove(filePath.c_str());
-  }
+  if (discardPartial && partial_ && Storage.remove(filePath.c_str())) hasPublishedCache_ = false;
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {
     Storage.remove(build_->tmpHtmlPath.c_str());
   }
@@ -1007,10 +1077,10 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
 
 // Read a page from the committed file at filePath (finalized section or partial from a
 // previous session). Uses a local handle so it is safe while a build holds the member
-// `file` open on the tmp .bin.
-std::unique_ptr<Page> Section::loadPageAt(const int page) const {
+// `file` open on its own slot.
+std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int page) const {
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
+  if (!Storage.openFileForRead("SCT", path, f)) {
     return nullptr;
   }
 
@@ -1042,35 +1112,49 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   if (page >= onDisk) {
     return nullptr;
   }
-  auto result = loadPageAt(page);
+  auto result = loadPageAt(filePath, page);
   if (!result) stopBuildAfterReadFailure();
   return result;
 }
 
 std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const {
   if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
-  HalFile cached;
-  if (!Storage.openFileForRead("SCT", filePath, cached)) return nullptr;
-  sectionCache::Header header;
-  const auto result =
-      sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header, true);
-  if (!cached.close() || result != sectionCache::LoadResult::Loaded || page >= header.pageCount) return nullptr;
-  return loadPageAt(page);
+  using sectionCache::LoadResult;
+  const auto known = inspectSlot(filePath, spec, true);
+  const auto peerPath = otherSlotPath();
+  const auto peer = inspectSlot(peerPath, spec, true);
+  if (known.result == LoadResult::Unavailable || peer.result == LoadResult::Unavailable) return nullptr;
+  // An old page-number position does not identify its layout. If both
+  // slots survived publication, never guess which layout owned that page.
+  if (known.result == LoadResult::Loaded && peer.result == LoadResult::Loaded) return nullptr;
+  if (known.result == LoadResult::Loaded && page < known.header.pageCount) return loadPageAt(filePath, page);
+  if (peer.result == LoadResult::Loaded && page < peer.header.pageCount) return loadPageAt(peerPath, page);
+  return nullptr;
 }
 
 bool Section::hasUnresolvedBuildFile() const {
-  const auto absent = [](const std::string& path) {
-    return section_path::definitelyAbsent(path, [](const std::string& p) { return Storage.isPathDefinitelyAbsent(p); });
-  };
-  if (!absent(binTmpPath())) return true;
-  const auto backup = makeSectionBackupPath(filePath);
+  const auto primary = primarySlotPath();
+  const auto backup = makeSectionBackupPath(primary);
   SectionReplacementStorage storage;
-  return !backup || !storage.definitelyAbsent(backup.get());
+  const auto temporary = primary + ".part";
+  return !backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
+                     (!storage.definitelyAbsent(backup.get()) || !storage.definitelyAbsent(temporary.c_str())));
 }
 
 bool Section::isSectionDefinitelyAbsent() const {
-  return section_path::definitelyAbsent(filePath,
-                                        [](const std::string& path) { return Storage.isPathDefinitelyAbsent(path); });
+  const auto noPublishedLayout = [](const std::string& path) {
+    auto candidate = Storage.open(path.c_str(), O_RDONLY);
+    if (!candidate) {
+      return section_path::definitelyAbsent(
+          path, [](const std::string& candidatePath) { return Storage.isPathDefinitelyAbsent(candidatePath); });
+    }
+    if (candidate.isDirectory()) return false;
+    uint8_t version = 0;
+    const bool incomplete = candidate.size() == 0 || (candidate.read(&version, sizeof(version)) == sizeof(version) &&
+                                                      version == SECTION_FILE_INCOMPLETE_VERSION);
+    return candidate.close() && incomplete;
+  };
+  return noPublishedLayout(filePath) && noPublishedLayout(otherSlotPath());
 }
 
 std::string Section::getTextFromSectionFile() {
@@ -1094,32 +1178,13 @@ std::string Section::getTextFromSectionFile() {
 }
 
 std::optional<uint16_t> Section::getCachedPageCount() const {
-  HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
-    return std::nullopt;
-  }
-
-  const uint32_t fileSize = f.size();
-  if (fileSize < HEADER_SIZE) {
-    return std::nullopt;
-  }
-
-  // Only a finalized section's count is the chapter total; a partial's count is just the
-  // suspended build's watermark, which would skew progress mapping. Callers fall back to
-  // their own estimates.
-  uint8_t version;
-  serialization::readPod(f, version);
-  if (version != SECTION_FILE_VERSION) {
-    return std::nullopt;
-  }
-
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(uint16_t));
-  uint16_t count;
-  serialization::readPod(f, count);
-  return count;
+  // A partial's page count is only the build watermark.
+  if (!hasPublishedCache_ || partial_ || build_) return std::nullopt;
+  return pageCount;
 }
 
 bool Section::openAnchorMap(HalFile& f, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const {
+  if (!hasPublishedCache_ || (build_ && !partial_)) return false;
   if (!Storage.openFileForRead("SCT", filePath, f)) return false;
   const size_t fileSize = f.size();
   uint8_t header[HEADER_SIZE];
@@ -1145,6 +1210,7 @@ sectionCache::AnchorResult Section::getPageForAnchor(const std::string& anchor) 
 }
 
 std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex) const {
+  if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {
     return std::nullopt;
@@ -1184,6 +1250,7 @@ std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex)
 }
 
 std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) const {
+  if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {
     return std::nullopt;
@@ -1216,6 +1283,7 @@ std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) c
 }
 
 std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex) const {
+  if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {
     return std::nullopt;
@@ -1268,6 +1336,7 @@ std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page
     return build_->lut[page].visibleTextOffset;
   }
 
+  if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
   uint32_t result;
@@ -1302,6 +1371,7 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
     }
   }
 
+  if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
   sectionCache::VisibleTextHeader header;
