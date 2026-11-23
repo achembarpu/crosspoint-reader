@@ -124,11 +124,15 @@ book's state. Older firmware reads only the older `progress.bin` snapshot.
 
 ## `section.bin`
 
-A rebuild writes `sections/<spine>.bin.part`. During replacement, the previous
-section may temporarily remain as `sections/<spine>.bin.bak`. If replacement is
-interrupted and the section is missing and a backup exists, the reader restores it. If it
-cannot safely distinguish recovery files, it leaves them in place and stops the
-rebuild. The book and reading progress are stored separately.
+A rebuild writes to the unused slot, `sections/<spine>.bin` or
+`sections/<spine>.alt.bin`. A slot remains incomplete until its pages and
+tables have synced and the checked close publishes its version byte. The
+previous layout remains available until that point. When both layouts match,
+a complete layout takes priority over a partial, and a longer partial takes
+priority over a shorter one. Legacy `.bin.bak` and `.bin.part` files still
+have guarded recovery because an interrupted older rename could leave two
+names pointing to the same clusters. Book data and reading progress are
+stored separately from both slots.
 
 ### Version 79
 

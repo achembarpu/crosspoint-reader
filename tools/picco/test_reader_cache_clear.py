@@ -6,6 +6,8 @@ import os
 import json
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import active_progress_file, read_saved_progress, seed_legacy_progress
 import re
 import shutil
@@ -36,7 +38,7 @@ def run_case(root: Path, case: str) -> None:
     progress = cache / "progress.bin"
     # A foreign oversized file at the peer slot makes the pair unavailable.
     temp = cache / ("progress.1" if active_progress_file(progress).name == "progress.0" else "progress.0")
-    section = cache / "sections/0.bin"
+    section = published_section(cache, 0)
     book = cache / "book.bin"
     original_mode = cache.stat().st_mode & 0o777
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
@@ -120,14 +122,14 @@ def main() -> None:
                        [r"SCREEN:.*2/5"], [])
     cache, = (root / name / "sd/.crosspoint").glob("epub_*")
     progress = cache / "progress.bin"
-    assert active_progress_file(progress).exists() and (cache / "sections/0.bin").exists()
+    assert active_progress_file(progress).exists() and published_section(cache, 0).exists()
     saved = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
                      "0:WAIT:SCREEN:.*More.*1/2"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if not active_progress_file(progress).exists() or read_saved_progress(progress) != saved or (cache / "progress.bin.tmp").exists() or (cache / "sections/0.bin").exists():
+    if not active_progress_file(progress).exists() or read_saved_progress(progress) != saved or (cache / "progress.bin.tmp").exists() or published_section(cache, 0).exists():
         raise RuntimeError("successful cache clear did not preserve progress and remove the generated section")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"],
                        [r"SCREEN:.*2/5"], [])
@@ -153,7 +155,7 @@ def main() -> None:
                      "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP", "1200:ENTER",
                      "0:WAIT:Entering activity: Home", "800:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if read_saved_progress(progress) != before or (cache / "sections/0.bin").exists():
+    if read_saved_progress(progress) != before or published_section(cache, 0).exists():
         raise RuntimeError("cache clear after cancelling chapter selection lost progress or did nothing")
     events = [json.loads(line) for line in (plugin / "events.jsonl").read_text().splitlines()]
     exit_event = next(event for event in events if event["e"] == "reader.exit")

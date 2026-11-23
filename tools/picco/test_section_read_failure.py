@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from section_fixture import published_section
+
 from progress_fixture import read_saved_progress, seed_legacy_progress
 
 import smoke
@@ -28,7 +30,7 @@ def main() -> None:
     if len(caches) != 1:
         raise RuntimeError(f"expected one book cache, got {caches}")
     cache = caches[0]
-    section = cache / "sections" / "1.bin"
+    section = published_section(cache, 1)
     progress = cache / "progress.bin"
     seed_legacy_progress(progress, bytes([1]) + bytes(9))
     original_section = section.read_bytes()
