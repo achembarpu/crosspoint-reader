@@ -146,7 +146,7 @@ std::string UITheme::getCoverThumbPath(std::string coverBmpPath, int coverHeight
   return coverBmpPath;
 }
 
-UIIcon UITheme::getFileIcon(const std::string& filename) {
+UIIcon UITheme::getFileIcon(std::string_view filename) {
   if (filename.back() == '/') {
     return Folder;
   }

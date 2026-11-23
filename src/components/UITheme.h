@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 
 #include <EpdFontFamily.h>
 
@@ -47,7 +48,7 @@ class UITheme {
   void reload();
   void setTheme(CrossPointSettings::UI_THEME type);
   static std::string getCoverThumbPath(std::string coverBmpPath, int coverHeight);
-  static UIIcon getFileIcon(const std::string& filename);
+  static UIIcon getFileIcon(std::string_view filename);
   static int getStatusBarHeight();
   static int getProgressBarHeight();
 

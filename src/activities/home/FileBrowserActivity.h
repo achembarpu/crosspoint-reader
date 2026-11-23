@@ -6,6 +6,7 @@
 
 #include "activities/UiListActivity.h"
 #include "components/OptionPopup.h"
+#include "FileBrowserEntries.h"
 
 class FileBrowserActivity final : public UiListActivity {
  public:
@@ -25,7 +26,8 @@ class FileBrowserActivity final : public UiListActivity {
 
   // Files state
   std::string basepath = "/";
-  std::vector<std::string> files;
+  FileBrowserEntries files;
+  bool loadMemoryError = false;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
 

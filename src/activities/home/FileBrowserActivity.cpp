@@ -62,7 +62,7 @@ void rollBackStatePath(const std::string& oldPath, const std::string& newPath, c
 
 std::string getFileExtension(const std::string& filename);
 
-void formatFileName(const std::string& filename, char* buffer, const size_t bufferSize) {
+void formatFileName(std::string_view filename, char* buffer, const size_t bufferSize) {
   if (filename.empty()) {
     buffer[0] = '\0';
     return;
@@ -71,15 +71,16 @@ void formatFileName(const std::string& filename, char* buffer, const size_t buff
   const size_t dot = isDirectory ? filename.size() - 1 : filename.rfind('.');
   const int length = static_cast<int>(dot == std::string::npos ? filename.size() : dot);
   const char* format = isDirectory && !UITheme::getInstance().getTheme().showsFileIcons() ? "[%.*s]" : "%.*s";
-  snprintf(buffer, bufferSize, format, length, filename.c_str());
+  snprintf(buffer, bufferSize, format, length, filename.data());
   // Compose only the display copy; filesystem lookup needs the raw entry bytes.
   utf8ComposeNfcInPlace(buffer);
 }
 
-void formatFileExtension(const std::string& filename, char* buffer, const size_t bufferSize) {
+void formatFileExtension(std::string_view filename, char* buffer, const size_t bufferSize) {
   buffer[0] = '\0';
   if (filename.empty() || filename.back() == '/') return;
-  if (const char* extension = strrchr(filename.c_str(), '.')) snprintf(buffer, bufferSize, "%s", extension);
+  const size_t dot = filename.rfind('.');
+  if (dot != std::string_view::npos) snprintf(buffer, bufferSize, "%s", filename.data() + dot);
 }
 
 FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -90,6 +91,7 @@ FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManag
 
 void FileBrowserActivity::loadFiles() {
   files.clear();
+  loadMemoryError = false;
   prewarmedStart = -1;  // new folder contents: re-prewarm the visible window
 
   auto root = Storage.open(basepath.c_str());
@@ -105,40 +107,9 @@ void FileBrowserActivity::loadFiles() {
     return;
   }
 
-  // Size `files` once before the fill loop: doubling growth on a large folder
-  // holds the old and new string blocks live across the final realloc. The
-  // count-only pass reads no names, so filtered-out entries just over-reserve
-  // by a few slots.
-  size_t entryCount = 0;
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
-  root.rewindDirectory();
-  files.reserve(entryCount);
-
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
-    file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
-    const bool isDirectory = file.isDirectory();
-    if ((!SETTINGS.showHiddenFiles && fileNameBuffer[0] == '.') ||
-        strcmp(fileNameBuffer.get(), "System Volume Information") == 0) {
-      continue;
-    }
-
-    if (isDirectory) {
-      files.emplace_back(std::string(fileNameBuffer.get()) + "/");
-    } else {
-      std::string_view filename{fileNameBuffer.get()};
-      if (mode == Mode::PickFirmware) {
-        // Firmware picker: only show .bin files.
-        if (FsHelpers::checkFileExtension(filename, ".bin")) {
-          files.emplace_back(filename);
-        }
-      } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-                 FsHelpers::hasImageExtension(filename)) {
-        files.emplace_back(filename);
-      }
-    }
-  }
+  loadMemoryError = !files.load(root, fileNameBuffer.get(), NAME_BUFFER_SIZE, SETTINGS.showHiddenFiles,
+                                mode == Mode::PickFirmware);
   root.close();
-  FsHelpers::sortFileList(files);
 }
 
 // fui::ListProps::rowProvider — formats row `index` from files[index] into the
@@ -152,7 +123,7 @@ void FileBrowserActivity::loadFiles() {
 void FileBrowserActivity::provideRow(void* ctx, const uint16_t index, fui::ListItem& item) {
   auto* self = static_cast<FileBrowserActivity*>(ctx);
   if (index >= self->files.size()) return;
-  const std::string& entry = self->files[index];
+  const std::string_view entry = self->files[index];
   formatFileName(entry, self->rowNameBuf, sizeof(self->rowNameBuf));
   item.label = self->rowNameBuf;
   formatFileExtension(entry, self->rowExtBuf, sizeof(self->rowExtBuf));
@@ -342,14 +313,14 @@ void FileBrowserActivity::activateSelected() {
   // shrank the list; the next render re-registers the rows.
   if (nav.selected < 0 || nav.selected >= listCount()) return;
 
-  const std::string& entry = files[nav.selected];
+  const std::string_view entry = files[nav.selected];
   bool isDirectory = (entry.back() == '/');
 
   // Firmware picker: select file -> return path; navigate into directories normally.
   if (mode == Mode::PickFirmware && !isDirectory) {
     std::string cleanBasePath = basepath;
     if (cleanBasePath.back() != '/') cleanBasePath += "/";
-    ActivityResult res{FilePathResult{cleanBasePath + entry}};
+    ActivityResult res{FilePathResult{cleanBasePath + std::string(entry)}};
     res.isCancelled = false;
     setResult(std::move(res));
     finish();
@@ -369,7 +340,7 @@ void FileBrowserActivity::activateSelected() {
     lock.unlock();
     requestUpdate();
   } else {
-    const std::string fullPath = basepath + entry;
+    const std::string fullPath = basepath + std::string(entry);
     lock.unlock();  // onSelectBook launches an activity; don't hold the lock across it
     onSelectBook(fullPath);
   }
@@ -402,7 +373,7 @@ void FileBrowserActivity::deleteSelected() {
 
   std::string cleanBasePath = basepath;
   if (cleanBasePath.back() != '/') cleanBasePath += "/";
-  const std::string entry = files[nav.selected];
+  const std::string entry(files[nav.selected]);
   const std::string fullPath = cleanBasePath + entry;
 
   auto handler = [this, fullPath](const ActivityResult& res) {
@@ -443,7 +414,7 @@ void FileBrowserActivity::deleteSelected() {
 void FileBrowserActivity::startRename() {
   if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
 
-  const std::string oldEntry = files[nav.selected];
+  const std::string oldEntry(files[nav.selected]);
   if (oldEntry.back() == '/') return;
 
   std::string cleanBasePath = basepath;
@@ -637,7 +608,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   }
 
   if (files.empty()) {
-    screen.centeredText(mode == Mode::PickFirmware ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND),
+    screen.centeredText(loadMemoryError ? tr(STR_MEMORY_ERROR) :
+                        mode == Mode::PickFirmware ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND),
                         screen.theme().bodyText);
     return;
   }
@@ -695,6 +667,8 @@ void FileBrowserActivity::drawFooter() {
 }
 
 size_t FileBrowserActivity::findEntry(const std::string& name) const {
-  const auto entry = std::find(files.begin(), files.end(), name);
-  return entry != files.end() ? static_cast<size_t>(entry - files.begin()) : 0;
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (files[i] == name) return i;
+  }
+  return 0;
 }
