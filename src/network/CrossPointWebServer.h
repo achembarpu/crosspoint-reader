@@ -42,6 +42,7 @@ class CrossPointWebServer {
     String path = "/";
     size_t size = 0;
     bool success = false;
+    bool stateConflict = false;
     String error = "";
     bool destinationExisted = false;
     bool admission = false;
