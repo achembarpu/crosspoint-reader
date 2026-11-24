@@ -462,6 +462,9 @@ class GfxRenderer {
   void copyGrayscaleLsbBuffers() const;
   void copyGrayscaleMsbBuffers() const;
   void displayGrayBuffer() const;
+  // Present complete panel-native overlay planes after drawing their B/W base.
+  // The current framebuffer stays intact and seeds the next differential refresh.
+  void displayGrayscaleOverlay(const uint8_t* lsb, const uint8_t* msb) const;
   // Active input encoding, used when drawing monochrome overlays into planes.
   bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
   // B/W pass: draw 2-bit image pixels as a 2x2 ordered dither instead of
