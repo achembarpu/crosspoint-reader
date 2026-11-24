@@ -709,6 +709,8 @@ TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
   ASSERT_TRUE(page.elements.tryPushBack(std::make_unique<PageHorizontalRule>(20, 2, 3, 4)));
   ASSERT_EQ(page.addLink("chapter.xhtml", 1, 2, 3, 4), Page::LinkResult::Added);
   ASSERT_TRUE(page.addFootnote("1", "chapter.xhtml#note"));
+  ASSERT_TRUE(page.addFootnote("2", "chapter.xhtml#second"));
+  ASSERT_EQ(page.addLink("next.xhtml", -2, 14, 71, 9), Page::LinkResult::Added);
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
@@ -726,8 +728,17 @@ TEST(SectionPageRead, TruncatedPageNeverProducesAUsablePage) {
   auto loaded = Page::deserialize(input);
   ASSERT_NE(loaded, nullptr);
   EXPECT_EQ(loaded->elements.size(), 1u);
-  EXPECT_EQ(loaded->footnotes.size(), 1u);
-  EXPECT_EQ(loaded->links.size(), 1u);
+  ASSERT_EQ(loaded->footnotes.size(), 2u);
+  ASSERT_EQ(loaded->links.size(), 2u);
+  EXPECT_STREQ(loaded->footnotes[0].href, "chapter.xhtml#note");
+  EXPECT_STREQ(loaded->footnotes[1].number, "2");
+  EXPECT_STREQ(loaded->footnotes[1].href, "chapter.xhtml#second");
+  EXPECT_STREQ(loaded->links[0].href, "chapter.xhtml");
+  EXPECT_STREQ(loaded->links[1].href, "next.xhtml");
+  EXPECT_EQ(loaded->links[1].x, -2);
+  EXPECT_EQ(loaded->links[1].y, 14);
+  EXPECT_EQ(loaded->links[1].width, 71);
+  EXPECT_EQ(loaded->links[1].height, 9);
   std::filesystem::remove(path);
 }
 
