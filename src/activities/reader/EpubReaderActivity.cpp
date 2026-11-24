@@ -3045,20 +3045,8 @@ void EpubReaderActivity::renderContents(const Page& page, const int orientedMarg
 
 #if FREEINK_DEVICE_PICCO
   if (cachedPixels && needsAnyGrayscale && !tiledGrayscale) {
-    constexpr size_t kPlaneBytes = 48000;
-    if (!renderer.storeBwBuffer()) {
-      LOG_ERR("ERS", "Page raster: failed to save B/W buffer; skipping grayscale");
-      return;
-    }
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-    memcpy(renderer.getFrameBuffer(), cachedPixels + kPlaneBytes, kPlaneBytes);
-    renderer.copyGrayscaleLsbBuffers();
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-    memcpy(renderer.getFrameBuffer(), cachedPixels + 2 * kPlaneBytes, kPlaneBytes);
-    renderer.copyGrayscaleMsbBuffers();
-    renderer.displayGrayBuffer();
-    renderer.setRenderMode(GfxRenderer::BW);
-    renderer.restoreBwBuffer();
+    const size_t planeBytes = renderer.getBufferSize();
+    renderer.displayGrayscaleOverlay(cachedPixels + planeBytes, cachedPixels + 2 * planeBytes);
 #if defined(SIMULATOR)
     LOG_DBG("ERS", "Page raster: hit full-plane render=%lums", millis() - t0);
 #endif
