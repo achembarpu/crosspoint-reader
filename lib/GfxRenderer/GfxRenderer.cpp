@@ -2823,6 +2823,12 @@ void GfxRenderer::displayGrayBuffer() const {
   absoluteGrayPlanes = false;
 }
 
+void GfxRenderer::displayGrayscaleOverlay(const uint8_t* lsb, const uint8_t* msb) const {
+  display.copyGrayscaleBuffers(lsb, msb);
+  displayGrayBuffer();
+  cleanupGrayscaleWithFrameBuffer();
+}
+
 void GfxRenderer::setRenderMode(RenderMode mode) {
   if (mode == BW && absoluteGrayPlanes) {
     display.cleanupGrayscaleBuffers(nullptr);  // cancel an unfinished absolute pass
