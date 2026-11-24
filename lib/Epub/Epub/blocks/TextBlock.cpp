@@ -46,6 +46,8 @@ constexpr size_t HEADER_TEXT_OFFSET = HEADER_FOCUS_OFFSET + sizeof(uint8_t);
 constexpr size_t HEADER_PARAGRAPH_OFFSET = HEADER_TEXT_OFFSET + sizeof(uint16_t);
 constexpr size_t CACHED_HEADER_BYTES = HEADER_PARAGRAPH_OFFSET + sizeof(uint16_t);
 constexpr size_t RUBY_LENGTH_BATCH = 16;
+constexpr size_t RUBY_BATCH_BYTES = RUBY_LENGTH_BATCH * sizeof(uint32_t);
+constexpr size_t LINE_TAIL_BYTES = RUBY_BATCH_BYTES + CACHED_STYLE_BYTES;
 }  // namespace
 
 size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes) {
@@ -527,17 +529,19 @@ bool TextBlock::serialize(HalFile& file) const {
     }
   }
 
-  // Empty strings are stored as consecutive zero lengths. Batch the common
-  // ruby-free line while keeping the existing cache format.
+  // The final batch of empty ruby lengths can share the style write.
+  std::array<uint8_t, LINE_TAIL_BYTES> tail{};
+  size_t styleStart = 0;
   if (rubyTexts.empty()) {
-    const std::array<uint32_t, RUBY_LENGTH_BATCH> emptyLengths{};
-    for (size_t i = 0; i < numWords; i += emptyLengths.size()) {
-      const size_t bytes = std::min<size_t>(emptyLengths.size(), numWords - i) * sizeof(uint32_t);
-      if (file.write(emptyLengths.data(), bytes) != bytes) {
+    size_t remaining = numWords;
+    while (remaining > RUBY_LENGTH_BATCH) {
+      if (file.write(tail.data(), RUBY_BATCH_BYTES) != RUBY_BATCH_BYTES) {
         LOG_ERR("TXB", "Serialization failed: ruby lengths");
         return false;
       }
+      remaining -= RUBY_LENGTH_BATCH;
     }
+    styleStart = remaining * sizeof(uint32_t);
   } else {
     for (size_t i = 0; i < numWords; i++) {
       const uint32_t emptyLength = 0;
@@ -549,23 +553,22 @@ bool TextBlock::serialize(HalFile& file) const {
     }
   }
 
-  // Keep the existing byte order while writing the style and font flag in one call.
+  // Keep the existing style and font flag bytes in their serialized order.
   const uint8_t hasWordFonts = wordFontData ? 1 : 0;
-  std::array<uint8_t, CACHED_STYLE_BYTES> serializedStyle{};
-  size_t styleOffset = 0;
+  const size_t tailBytes = styleStart + CACHED_STYLE_BYTES;
+  size_t styleOffset = styleStart;
   bool validStyleSize = true;
   const auto append = [&](const auto& value) {
-    if (sizeof(value) > serializedStyle.size() - styleOffset) {
+    if (sizeof(value) > tailBytes - styleOffset) {
       validStyleSize = false;
       return;
     }
-    memcpy(serializedStyle.data() + styleOffset, &value, sizeof(value));
+    memcpy(tail.data() + styleOffset, &value, sizeof(value));
     styleOffset += sizeof(value);
   };
   visitCachedStyle(blockStyle, append);
   append(hasWordFonts);
-  if (!validStyleSize || styleOffset != serializedStyle.size() ||
-      file.write(serializedStyle.data(), serializedStyle.size()) != serializedStyle.size()) {
+  if (!validStyleSize || styleOffset != tailBytes || file.write(tail.data(), tailBytes) != tailBytes) {
     LOG_ERR("TXB", "Serialization failed: line style");
     return false;
   }
@@ -647,33 +650,30 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
     }
   }
 
-  // Ruby text data. Ruby is a CJK feature, so for nearly every book every entry here
-  // is the empty string. Materializing the vector regardless costs wordCount * 24 bytes
-  // (sizeof(std::string)) plus a heap block per line, held for as long as the page is
-  // resident -- several KB of DRAM on a full page, none of it ever read. An empty
-  // rubyTexts is already the "no ruby" representation: hasRuby() reports false and every
-  // other reader is guarded by `i < rubyTexts.size()`, so allocate lazily and only once a
-  // non-empty annotation actually shows up.
-  //
-  // Batch consecutive empty lengths; an annotation requires rewinding this
-  // batch because its bytes are interleaved with later lengths.
-  std::array<uint32_t, RUBY_LENGTH_BATCH> lengths{};
+  // Batch empty ruby lengths without allocating an annotation vector.
+  // The inline decoder can read the style with the last batch: if it finds
+  // an annotation, its caller rewinds all bytes consumed by the inline attempt.
+  std::array<uint8_t, LINE_TAIL_BYTES> tail{};
+  size_t styleStart = 0;
   uint16_t rubyIndex = 0;
   while (rubyIndex < wc) {
-    const size_t count = std::min<size_t>(lengths.size(), wc - rubyIndex);
+    const size_t remaining = wc - rubyIndex;
+    const size_t count = std::min(RUBY_LENGTH_BATCH, remaining);
     const size_t bytes = count * sizeof(uint32_t);
-    const int bytesRead = file.read(lengths.data(), bytes);
-    if (bytesRead != static_cast<int>(bytes)) {
-      LOG_ERR("TXB", "Deserialization failed: ruby lengths");
+    const bool withStyle = !allowRuby && count == remaining;
+    const size_t readBytes = withStyle ? bytes + CACHED_STYLE_BYTES : bytes;
+    if (file.read(tail.data(), readBytes) != static_cast<int>(readBytes)) {
+      LOG_ERR("TXB", "Deserialization failed: ruby lengths or line style");
       return DecodeResult::Invalid;
     }
-    if (std::all_of(lengths.begin(), lengths.begin() + count, [](uint32_t length) { return length == 0; })) {
-      consumed += bytes;
+    if (std::all_of(tail.begin(), tail.begin() + bytes, [](uint8_t byte) { return byte == 0; })) {
+      consumed += readBytes;
       rubyIndex += static_cast<uint16_t>(count);
+      if (withStyle) styleStart = bytes;
       continue;
     }
     if (!allowRuby) {
-      consumed += bytes;
+      consumed += readBytes;
       return DecodeResult::NeedsSeparate;
     }
     const size_t afterBatch = file.position();
@@ -695,29 +695,28 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
     }
   }
 
-  // Read the style and following font flag without changing the cache format.
   BlockStyle& blockStyle = block->blockStyle;
-  std::array<uint8_t, CACHED_STYLE_BYTES> serializedStyle{};
-  const int styleBytesRead = file.read(serializedStyle.data(), serializedStyle.size());
-  if (styleBytesRead != static_cast<int>(serializedStyle.size())) {
-    LOG_ERR("TXB", "Deserialization failed: line style");
-    return DecodeResult::Invalid;
+  if (styleStart == 0) {
+    if (file.read(tail.data(), CACHED_STYLE_BYTES) != static_cast<int>(CACHED_STYLE_BYTES)) {
+      LOG_ERR("TXB", "Deserialization failed: line style");
+      return DecodeResult::Invalid;
+    }
+    consumed += CACHED_STYLE_BYTES;
   }
-  consumed += serializedStyle.size();
   size_t styleOffset = 0;
   bool validStyleSize = true;
   const auto read = [&](auto& value) {
-    if (sizeof(value) > serializedStyle.size() - styleOffset) {
+    if (sizeof(value) > CACHED_STYLE_BYTES - styleOffset) {
       validStyleSize = false;
       return;
     }
-    memcpy(&value, serializedStyle.data() + styleOffset, sizeof(value));
+    memcpy(&value, tail.data() + styleStart + styleOffset, sizeof(value));
     styleOffset += sizeof(value);
   };
   visitCachedStyle(blockStyle, read);
   uint8_t hasWordFonts = 0;
   read(hasWordFonts);
-  if (!validStyleSize || styleOffset != serializedStyle.size()) {
+  if (!validStyleSize || styleOffset != CACHED_STYLE_BYTES) {
     LOG_ERR("TXB", "Deserialization failed: line style size");
     return DecodeResult::Invalid;
   }

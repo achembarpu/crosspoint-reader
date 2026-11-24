@@ -795,7 +795,7 @@ TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
     HalFileTest::writeCalls = 0;
     ASSERT_TRUE(line.serialize(output));
-    EXPECT_EQ(HalFileTest::writeCalls, 5u);
+    EXPECT_EQ(HalFileTest::writeCalls, 4u);
   }
   {
     HalFile input;
@@ -811,7 +811,7 @@ TEST(SectionPageRead, CachedTextLineCoordinatesAreReadTogether) {
   EXPECT_EQ(loaded->xPos, -12);
   EXPECT_EQ(loaded->yPos, 37);
   EXPECT_STREQ(loaded->getBlock()->wordText(0), "ordinary");
-  EXPECT_EQ(HalFileTest::readCalls, 5u);
+  EXPECT_EQ(HalFileTest::readCalls, 4u);
   std::filesystem::remove(path);
 }
 
@@ -2605,7 +2605,7 @@ TEST(TextBlockRubyCache, BatchedEmptyLengthsKeepExistingBytesAndMixedRuby) {
         ASSERT_TRUE(file.open(path.c_str(), "wb"));
         HalFileTest::writeCalls = 0;
         ASSERT_TRUE(block.serialize(file));
-        if (which == -1) EXPECT_EQ(HalFileTest::writeCalls, 2u + (count ? 1u : 0u) + (count + 15) / 16);
+        if (which == -1) EXPECT_EQ(HalFileTest::writeCalls, 2u + (count ? 1u + (count - 1) / 16 : 0u));
       }
       std::ifstream input(path, std::ios::binary);
       const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());

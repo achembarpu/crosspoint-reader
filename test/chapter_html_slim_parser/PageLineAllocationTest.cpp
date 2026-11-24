@@ -143,6 +143,42 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
   std::filesystem::remove(outputPath);
 }
 
+TEST(PageLineAllocation, RejectsShortStyleInFinalRubyFreeBatch) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-ruby-free-line-tail.bin";
+  const std::vector<std::string> words(17, "a");
+  const std::vector<int16_t> positions(words.size(), 1);
+  const std::vector<EpdFontFamily::Style> styles(words.size(), EpdFontFamily::REGULAR);
+  auto block = std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{},
+                                           BlockStyle{});
+  ASSERT_TRUE(block->valid());
+  PageLine original(std::move(block), 3, 7);
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(original.serialize(file));
+  }
+  const auto lineBytes = std::filesystem::file_size(path);
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    auto restored = PageLine::deserialize(file);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->getBlock()->hasRuby());
+    EXPECT_STREQ(restored->getBlock()->wordText(16), "a");
+    EXPECT_EQ(file.position(), lineBytes);
+  }
+  std::filesystem::resize_file(path, lineBytes - 1);
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    HalFileTest::failNextSeek = true;
+    EXPECT_EQ(PageLine::deserialize(file), nullptr);
+    EXPECT_TRUE(HalFileTest::failNextSeek);
+    HalFileTest::failNextSeek = false;
+  }
+  std::filesystem::remove(path);
+}
+
 TEST(PageRecordAllocation, FailedCacheReadReturnsNoPageAndCanRetry) {
   const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-record-allocation.bin";
   Page original;
