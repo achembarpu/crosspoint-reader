@@ -1,5 +1,4 @@
 #pragma once
-#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -10,6 +9,7 @@
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
 #include "SectionAnchorMap.h"
+#include "SectionBuildPageTable.h"
 #include "SectionCacheHeader.h"
 #include "blocks/ImageBlock.h"
 
@@ -26,24 +26,11 @@ class Section {
   HalFile file;
 
   bool writeSectionFileHeader(const ReaderRenderSpec& spec);
-  uint32_t onPageComplete(std::unique_ptr<Page> page);
 
-  // Page-offset table entry, kept in RAM while an incremental build is running so
-  // already-built pages can be located in the partially-written .bin.
-  struct PageLutEntry {
-    uint32_t fileOffset;
-    uint16_t paragraphIndex;
-    uint16_t listItemIndex;
-    uint32_t visibleTextOffset;
-  };
-  // Held only while an incremental build is in progress (see startBuild). Carries the
-  // live parser plus the strings it references (the parser stores them by reference)
-  // and the in-RAM page-offset table. The table is a deque so it grows in small chunks: a vector
-  // doubling past 1024 pages needs 24 KB contiguous, and a failed allocation aborts. The deque
-  // (like the parser's anchor list) takes one ~0.5 KB node as soon as the build starts.
+  // Owns the active parser, the strings it references, and the table of completed pages.
   struct BuildContext {
     std::unique_ptr<ChapterHtmlSlimParser> parser;
-    std::deque<PageLutEntry> lut;
+    sectionCache::BuildPageTable lut;
     std::string parsePath;
     std::string contentBase;
     std::string imageBasePath;
@@ -63,6 +50,8 @@ class Section {
     float smoothedEstimate = 0;
     uint32_t smoothedAtConsumed = 0;
   };
+  bool onPageComplete(BuildContext& build, const Page& page, uint16_t paragraphIndex, uint16_t listItemIndex,
+                      uint32_t visibleTextOffset);
   std::unique_ptr<BuildContext> build_;
   bool buildComplete_ = false;
   bool alternateSelected_ = false;
