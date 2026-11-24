@@ -103,7 +103,8 @@ namespace {
 // v80: Small caps measure with a smaller font size when one exists.
 // v81: Improve justified line breaks and spacing, and fix inline font boundaries.
 // v82: Improve ragged paragraph endings.
-constexpr uint8_t SECTION_FILE_VERSION = 82;
+// v83: Separately flag shaped text and omit ruby records on unannotated lines.
+constexpr uint8_t SECTION_FILE_VERSION = 83;
 // A build's slot has version zero until all pages and tables have synced.
 constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Written when a build is suspended partway (reader exited or device slept mid-build).

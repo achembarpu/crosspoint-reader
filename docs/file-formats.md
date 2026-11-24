@@ -134,6 +134,11 @@ have guarded recovery because an interrupted older rename could leave two
 names pointing to the same clusters. Book data and reading progress are
 stored separately from both slots.
 
+### Version 83
+
+The text line header independently flags focus data, shaped text, and ruby annotations.
+Lines without ruby omit the annotation strings and their lengths.
+
 ### Version 79
 
 Binary layout unchanged from Version 77. Invalidates cached line breaks where closing punctuation followed an explicit hyphen or em dash so those sections re-paginate with the punctuation kept attached.
