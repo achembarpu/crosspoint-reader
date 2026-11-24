@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 class PageRasterCache {
  public:
@@ -17,6 +18,9 @@ class PageRasterCache {
     int page = -1;
     uint32_t used = 0;
     bool ready = false;
+    // A completed image-free page with no links or footnotes can be shown
+    // using only its pixels and saved-position offset.
+    std::optional<uint32_t> visibleTextOffset;
   };
 
   void clear() {
@@ -58,6 +62,7 @@ class PageRasterCache {
     }
     selected->page = page;
     selected->ready = false;
+    selected->visibleTextOffset.reset();
     selected->used = ++clock_;
     return selected;
   }
