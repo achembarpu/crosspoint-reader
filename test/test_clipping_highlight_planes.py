@@ -52,7 +52,7 @@ int main() {
     void render(GfxRenderer&, int, int, int) { assert(++order == 2); }
     void renderImages(GfxRenderer&, int, int, int) { assert(++order == 2); }
   };
-  auto page = std::make_unique<Page>(order);
+  Page page{order};
   bool grayPlanes = true;
   [[maybe_unused]] bool drewClippingHighlights = true;
   auto usePairedPass = [&] { return """ + pair_condition + r"""; };
@@ -63,16 +63,16 @@ int main() {
   BoardConfig::a4 = false;
   drewClippingHighlights = true;
   assert(usePairedPass());
-  page->images = true;
+  page.images = true;
   assert(!usePairedPass());
-  page->images = false;
+  page.images = false;
   grayPlanes = false;
   assert(!usePairedPass());
   const int fontId = 0, orientedMarginTop = 0, orientedMarginLeft = 0;
   const bool absoluteImageGrayscale = false;
   bool needsTextGrayscale = true;
   std::optional<std::string> chapterTitle;
-  auto drawClippingHighlights = [&](Page&, int, int, int) { assert(++order == 1); };
+  auto drawClippingHighlights = [&](const Page&, int, int, int) { assert(++order == 1); };
   auto renderStatusBar = [&](std::optional<std::string>*) { assert(++order == 3); };
 """ + render + r"""
   BoardConfig::a4 = true;
