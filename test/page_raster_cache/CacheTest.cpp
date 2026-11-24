@@ -10,12 +10,13 @@ int main() {
   for (int i = 0; i < 5; ++i) {
     auto* entry = cache.prepare(i, bytes);
     assert(entry && !entry->ready && !cache.find(i));
+    entry->visibleTextOffset = i;
     entry->ready = true;
   }
   assert(RasterTestMemory::allocations == 5);
   assert(cache.find(0));
   auto* replacement = cache.prepare(5, bytes);
-  assert(replacement && !cache.find(1));
+  assert(replacement && !replacement->visibleTextOffset && !cache.find(1));
   replacement->ready = true;
   assert(cache.find(0) && cache.find(5));
   assert(RasterTestMemory::allocations == 5);

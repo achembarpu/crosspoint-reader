@@ -49,6 +49,27 @@ def main() -> None:
     if len(checks) != 9 or any(value != "0" for value in checks):
         raise RuntimeError(f"cached planes differ from direct rendering: {checks}")
 
+    # With runtime caching enabled, completed text pages only need their offsets.
+    # Disable the pixel-comparison mode, which intentionally decodes the source page.
+    del os.environ["CROSSPOINT_RASTER_VERIFY"]
+    try:
+        smoke.run_scenario(root, "text-cache-hit", turns, [], shots)
+    finally:
+        os.environ["CROSSPOINT_RASTER_VERIFY"] = "1"
+    text_hit = root / "text-cache-hit"
+    text_log = (text_hit / "simulator.log").read_text()
+    if re.findall(r"Page raster: reused text offset page=(\d+)", text_log) != ["1", "0", "1"]:
+        raise RuntimeError("expected completed text pages to reuse the saved offset")
+    if text_log.count("foreground_load=") != 1:
+        raise RuntimeError("completed text pages reread the section cache")
+    cache, = (text_hit / "sd/.crosspoint").glob("epub_*")
+    old_cache, = (root / "turns/sd/.crosspoint").glob("epub_*")
+    if read_saved_progress(cache / "progress.bin") != read_saved_progress(old_cache / "progress.bin"):
+        raise RuntimeError("raster-only revisit changed saved progress")
+    for name in shots:
+        if (text_hit / name).read_bytes() != (root / "turns" / name).read_bytes():
+            raise RuntimeError(f"raster-only revisit changed pixels: {name}")
+
     # A monochrome page has one cached plane; do not read absent gray planes.
     mono_sd = root / "monochrome/sd/.crosspoint"
     mono_sd.mkdir(parents=True)
