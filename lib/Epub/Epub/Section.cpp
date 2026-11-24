@@ -239,29 +239,28 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
 // (no-op once a build has completed or never started).
 Section::~Section() { suspendBuild(); }
 
-uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
-  if (!file || builtPageCount_ == std::numeric_limits<uint16_t>::max()) {
-    LOG_ERR("SCT", "Cannot write section page %u", builtPageCount_);
-    return 0;
-  }
+bool Section::onPageComplete(BuildContext& build, const Page& page, const uint16_t paragraphIndex,
+                             const uint16_t listItemIndex, const uint32_t visibleTextOffset) {
+  if (!file) return false;
 
   const uint32_t position = file.position();
-  if (!page->serialize(file)) {
-    LOG_ERR("SCT", "Failed to serialize page %d", builtPageCount_);
-    return 0;
+  if (position == 0 || !page.serialize(file)) {
+    LOG_ERR("SCT", "Failed to serialize page %u", builtPageCount_);
+    return false;
   }
-  if (imageTarget_ && !imageTargetPage_ && page->containsImageSourcePosition(*imageTarget_)) {
+  if (!build.lut.tryAppend({position, paragraphIndex, listItemIndex, visibleTextOffset})) {
+    LOG_ERR("SCT", "Could not record section page %u", builtPageCount_);
+    return false;
+  }
+  if (imageTarget_ && !imageTargetPage_ && page.containsImageSourcePosition(*imageTarget_)) {
     imageTargetPage_ = builtPageCount_;
   }
-  LOG_DBG("SCT", "Page %d processed", builtPageCount_);
+  LOG_DBG("SCT", "Page %u processed", builtPageCount_);
 
   builtPageCount_++;
-  // pageCount is the pages available to read: a rebuild over a partial only raises it
-  // once it has laid out more pages than the partial already covers.
-  if (builtPageCount_ > pageCount) {
-    pageCount = builtPageCount_;
-  }
-  return position;
+  // A rebuild over a partial raises the readable page count only beyond its watermark.
+  if (builtPageCount_ > pageCount) pageCount = builtPageCount_;
+  return true;
 }
 
 bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
@@ -604,12 +603,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
       [this, ctxPtr](std::unique_ptr<Page> page, const uint16_t paragraphIndex, const uint16_t listItemIndex,
                      const uint32_t visibleTextOffset) {
         if (ctxPtr->outputFailed) return;
-        const auto offset = onPageComplete(std::move(page));
-        if (!offset) {
-          ctxPtr->outputFailed = true;
-          return;
-        }
-        ctxPtr->lut.push_back({offset, paragraphIndex, listItemIndex, visibleTextOffset});
+        ctxPtr->outputFailed = !onPageComplete(*ctxPtr, *page, paragraphIndex, listItemIndex, visibleTextOffset);
       },
       spec.embeddedStyle, ctxPtr->contentBase, ctxPtr->imageBasePath, spec.imageRendering, std::move(tocAnchors),
       popupFn, ctxPtr->cssParser);
@@ -881,12 +875,6 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   };
 
   const uint32_t lutOffset = file.position();
-  for (const auto& entry : build_->lut) {
-    if (entry.fileOffset == 0) {
-      LOG_ERR("SCT", "Failed to write LUT due to invalid page positions");
-      return failCommit();
-    }
-  }
   if (!sectionCache::writeTable<uint32_t>(file, build_->lut, [](const auto& entry) { return entry.fileOffset; })) {
     LOG_ERR("SCT", "Failed to write page offsets");
     return failCommit();
