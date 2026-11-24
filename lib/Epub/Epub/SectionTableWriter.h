@@ -12,8 +12,8 @@ bool writeTable(File& file, const Entries& entries, Select select) {
   static_assert(std::is_trivially_copyable_v<T>);
   std::array<T, 32> buffer{};
   size_t count = 0;
-  for (const auto& entry : entries) {
-    buffer[count++] = select(entry);
+  for (size_t i = 0; i < entries.size(); ++i) {
+    buffer[count++] = select(entries[i]);
     if (count == buffer.size()) {
       const size_t bytes = count * sizeof(T);
       if (file.write(buffer.data(), bytes) != bytes) return false;

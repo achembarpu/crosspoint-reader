@@ -1,4 +1,5 @@
 #include <Epub/Page.h>
+#include <Epub/SectionBuildPageTable.h>
 #include <Epub/parsers/ChapterHtmlSlimParser.h>
 #include <GfxRenderer.h>
 #include <gtest/gtest.h>
@@ -134,6 +135,31 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
   }
   std::filesystem::remove(path);
   std::filesystem::remove(outputPath);
+}
+
+TEST(SectionBuildAllocation, FailedSlabOrDirectoryAllocationKeepsEarlierPages) {
+  sectionCache::BuildPageTable table;
+  for (int failure : {0, 1}) {
+    failNothrowAfter = failure;
+    EXPECT_FALSE(table.tryAppend({1, 0, 0, 0}));
+    EXPECT_TRUE(table.empty());
+    EXPECT_EQ(failNothrowAfter, -1);
+  }
+
+  for (uint32_t page = 0; page < 32; ++page) {
+    ASSERT_TRUE(table.tryAppend({page + 1, static_cast<uint16_t>(page), 0, page * 10}));
+  }
+  for (int failure : {0, 1}) {
+    failNothrowAfter = failure;
+    EXPECT_FALSE(table.tryAppend({33, 32, 0, 320}));
+    EXPECT_EQ(failNothrowAfter, -1);
+    ASSERT_EQ(table.size(), 32u);
+    EXPECT_EQ(table[0].fileOffset, 1u);
+    EXPECT_EQ(table.back().visibleTextOffset, 310u);
+  }
+  ASSERT_TRUE(table.tryAppend({33, 32, 0, 320}));
+  EXPECT_EQ(table[31].fileOffset, 32u);
+  EXPECT_EQ(table[32].fileOffset, 33u);
 }
 
 TEST(PageRecordAllocation, FailedCacheReadReturnsNoPageAndCanRetry) {
