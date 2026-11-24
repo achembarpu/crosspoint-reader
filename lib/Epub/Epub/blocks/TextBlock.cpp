@@ -42,11 +42,11 @@ void visitCachedStyle(Style& style, Visitor&& visit) {
 constexpr size_t CACHED_STYLE_BYTES = sizeof(CssTextAlign) + 4 * sizeof(bool) + 9 * sizeof(int16_t) + sizeof(int8_t) +
                                       sizeof(int32_t) + sizeof(uint8_t);  // includes the following font flag
 static_assert(CACHED_STYLE_BYTES <= 64, "cached line style should fit on the stack");
-constexpr size_t HEADER_FOCUS_OFFSET = sizeof(uint16_t);
-constexpr size_t HEADER_TEXT_OFFSET = HEADER_FOCUS_OFFSET + sizeof(uint8_t);
+constexpr size_t HEADER_FLAGS_OFFSET = sizeof(uint16_t);
+constexpr uint8_t FLAG_RUBY = 4;
+constexpr size_t HEADER_TEXT_OFFSET = HEADER_FLAGS_OFFSET + sizeof(uint8_t);
 constexpr size_t HEADER_PARAGRAPH_OFFSET = HEADER_TEXT_OFFSET + sizeof(uint16_t);
 constexpr size_t CACHED_HEADER_BYTES = HEADER_PARAGRAPH_OFFSET + sizeof(uint16_t);
-constexpr size_t RUBY_LENGTH_BATCH = 16;
 }  // namespace
 
 size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes, const bool hasDisplay, const uint16_t displayBytes) {
@@ -575,7 +575,9 @@ bool TextBlock::serialize(HalFile& file) const {
   // per-word arrays and the text blob.
   std::array<uint8_t, CACHED_HEADER_BYTES> header{};
   memcpy(header.data(), &numWords, sizeof(numWords));
-  header[HEADER_FOCUS_OFFSET] = (focusPresent ? FLAG_FOCUS : 0) | (displayPresent ? FLAG_DISPLAY : 0);
+  const bool hasAnnotations = hasRuby();
+  header[HEADER_FLAGS_OFFSET] = (focusPresent ? FLAG_FOCUS : 0) | (displayPresent ? FLAG_DISPLAY : 0) |
+                               (hasAnnotations ? FLAG_RUBY : 0);
   memcpy(header.data() + HEADER_TEXT_OFFSET, &textBytes, sizeof(textBytes));
   memcpy(header.data() + HEADER_PARAGRAPH_OFFSET, &paragraphStartWord, sizeof(paragraphStartWord));
   if (file.write(header.data(), header.size()) != header.size()) {
@@ -591,18 +593,8 @@ bool TextBlock::serialize(HalFile& file) const {
     }
   }
 
-  // Empty strings are stored as consecutive zero lengths. Batch the common
-  // ruby-free line while keeping the existing cache format.
-  if (rubyTexts.empty()) {
-    const std::array<uint32_t, RUBY_LENGTH_BATCH> emptyLengths{};
-    for (size_t i = 0; i < numWords; i += emptyLengths.size()) {
-      const size_t bytes = std::min<size_t>(emptyLengths.size(), numWords - i) * sizeof(uint32_t);
-      if (file.write(emptyLengths.data(), bytes) != bytes) {
-        LOG_ERR("TXB", "Serialization failed: ruby lengths");
-        return false;
-      }
-    }
-  } else {
+  // Ruby-free lines have no per-word annotation records.
+  if (hasAnnotations) {
     for (size_t i = 0; i < numWords; i++) {
       const uint32_t emptyLength = 0;
       if ((i < rubyTexts.size() && !serialization::tryWriteString(file, rubyTexts[i])) ||
@@ -656,7 +648,9 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
   }
   consumed += header.size();
   uint16_t wc = 0;
-  const uint8_t flags = header[HEADER_FOCUS_OFFSET];
+  const uint8_t flags = header[HEADER_FLAGS_OFFSET];
+  if (flags & ~(FLAG_FOCUS | FLAG_DISPLAY | FLAG_RUBY)) return DecodeResult::Invalid;
+  const bool hasAnnotations = (flags & FLAG_RUBY) != 0;
   const bool hasDisplay = (flags & FLAG_DISPLAY) != 0;
   uint16_t displayBytes = 0;
   if (hasDisplay) {
@@ -669,7 +663,8 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
   memcpy(&textBytes, header.data() + HEADER_TEXT_OFFSET, sizeof(textBytes));
   memcpy(&paragraphStartWord, header.data() + HEADER_PARAGRAPH_OFFSET, sizeof(paragraphStartWord));
 
-  if ((flags & ~(FLAG_FOCUS | FLAG_DISPLAY)) != 0 || (hasDisplay && wc == 0)) return DecodeResult::Invalid;
+  if ((hasDisplay || hasAnnotations) && wc == 0) return DecodeResult::Invalid;
+  if (hasAnnotations && !allowRuby) return DecodeResult::NeedsSeparate;
 
   // Sanity checks: cap the arena allocation and reject impossible geometry
   // (every word carries at least its NUL terminator).
@@ -739,52 +734,18 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
     }
   }
 
-  // Ruby text data. Ruby is a CJK feature, so for nearly every book every entry here
-  // is the empty string. Materializing the vector regardless costs wordCount * 24 bytes
-  // (sizeof(std::string)) plus a heap block per line, held for as long as the page is
-  // resident -- several KB of DRAM on a full page, none of it ever read. An empty
-  // rubyTexts is already the "no ruby" representation: hasRuby() reports false and every
-  // other reader is guarded by `i < rubyTexts.size()`, so allocate lazily and only once a
-  // non-empty annotation actually shows up.
-  //
-  // Batch consecutive empty lengths; an annotation requires rewinding this
-  // batch because its bytes are interleaved with later lengths.
-  std::array<uint32_t, RUBY_LENGTH_BATCH> lengths{};
-  uint16_t rubyIndex = 0;
-  while (rubyIndex < wc) {
-    const size_t count = std::min<size_t>(lengths.size(), wc - rubyIndex);
-    const size_t bytes = count * sizeof(uint32_t);
-    const int bytesRead = file.read(lengths.data(), bytes);
-    if (bytesRead != static_cast<int>(bytes)) {
-      LOG_ERR("TXB", "Deserialization failed: ruby lengths");
-      return DecodeResult::Invalid;
-    }
-    if (std::all_of(lengths.begin(), lengths.begin() + count, [](uint32_t length) { return length == 0; })) {
-      consumed += bytes;
-      rubyIndex += static_cast<uint16_t>(count);
-      continue;
-    }
-    if (!allowRuby) {
-      consumed += bytes;
-      return DecodeResult::NeedsSeparate;
-    }
-    const size_t afterBatch = file.position();
-    if (afterBatch < bytes || !file.seek(afterBatch - bytes)) {
-      LOG_ERR("TXB", "Deserialization failed: ruby rewind");
-      return DecodeResult::Invalid;
-    }
+  if (hasAnnotations) {
     std::string scratch;
-    for (; rubyIndex < wc; rubyIndex++) {
+    for (uint16_t i = 0; i < wc; ++i) {
       if (!serialization::tryReadString(file, scratch, scratch.max_size())) {
         LOG_ERR("TXB", "Deserialization failed: ruby text");
         return DecodeResult::Invalid;
       }
       if (scratch.empty()) continue;
-      if (block->rubyTexts.empty()) {
-        block->rubyTexts.resize(wc);
-      }
-      block->rubyTexts[rubyIndex] = std::move(scratch);
+      if (block->rubyTexts.empty()) block->rubyTexts.resize(wc);
+      block->rubyTexts[i] = std::move(scratch);
     }
+    if (block->rubyTexts.empty()) return DecodeResult::Invalid;
   }
 
   // Read the style and following font flag without changing the cache format.
