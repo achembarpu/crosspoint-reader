@@ -11,8 +11,18 @@
 #include <Utf8.h>
 
 #include <span>
+#include <type_traits>
 
 namespace {
+
+// The section cache writes these fields in declaration order. Read the
+// records directly into their checked allocations only when that layout has
+// no padding and remains safe to copy as bytes.
+static_assert(std::is_standard_layout_v<FootnoteEntry> && std::is_trivially_copyable_v<FootnoteEntry>);
+static_assert(sizeof(FootnoteEntry) == sizeof(FootnoteEntry::number) + sizeof(FootnoteEntry::href));
+static_assert(std::is_standard_layout_v<PageLink> && std::is_trivially_copyable_v<PageLink>);
+static_assert(sizeof(PageLink) == sizeof(PageLink::href) + sizeof(PageLink::x) + sizeof(PageLink::y) +
+                                      sizeof(PageLink::width) + sizeof(PageLink::height));
 
 template <typename Predicate>
 void renderFilteredPageElements(std::span<const std::unique_ptr<PageElement>> elements, GfxRenderer& renderer,
@@ -425,13 +435,12 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheR
     return nullptr;
   }
   if (!page->footnotes.tryResize(fnCount)) return nullptr;
-  for (uint16_t i = 0; i < fnCount; i++) {
-    auto& entry = page->footnotes[i];
-    if (file.read(entry.number, sizeof(entry.number)) != sizeof(entry.number) ||
-        file.read(entry.href, sizeof(entry.href)) != sizeof(entry.href)) {
-      LOG_ERR("PGE", "Failed to read footnote %u", i);
-      return nullptr;
-    }
+  const size_t footnoteBytes = fnCount * sizeof(FootnoteEntry);
+  if (footnoteBytes && file.read(page->footnotes.data(), footnoteBytes) != static_cast<int>(footnoteBytes)) {
+    LOG_ERR("PGE", "Failed to read footnotes");
+    return nullptr;
+  }
+  for (auto& entry : page->footnotes) {
     entry.number[sizeof(entry.number) - 1] = '\0';
     entry.href[sizeof(entry.href) - 1] = '\0';
   }
@@ -443,18 +452,15 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheR
     return nullptr;
   }
   if (!page->links.tryResize(linkCount)) return nullptr;
-  for (uint16_t i = 0; i < linkCount; i++) {
-    auto& link = page->links[i];
-    if (file.read(link.href, sizeof(link.href)) != sizeof(link.href)) {
-      LOG_ERR("PGE", "Failed to read link %u", i);
-      return nullptr;
-    }
+  const size_t linkBytes = linkCount * sizeof(PageLink);
+  if (linkBytes && file.read(page->links.data(), linkBytes) != static_cast<int>(linkBytes)) {
+    LOG_ERR("PGE", "Failed to read page links");
+    return nullptr;
+  }
+  for (auto& link : page->links) {
     link.href[sizeof(link.href) - 1] = '\0';
-    if (!serialization::tryReadPod(file, link.x) || !serialization::tryReadPod(file, link.y) ||
-        !serialization::tryReadPod(file, link.width) || !serialization::tryReadPod(file, link.height))
-      return nullptr;
     if (link.href[0] == '\0' || link.width <= 0 || link.height <= 0) {
-      LOG_ERR("PGE", "Invalid link geometry %u", i);
+      LOG_ERR("PGE", "Invalid link geometry");
       return nullptr;
     }
   }
