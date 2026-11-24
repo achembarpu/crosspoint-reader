@@ -60,8 +60,8 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
     ASSERT_TRUE(file.open(path.c_str(), "wb"));
     ASSERT_TRUE(original.serialize(file));
   }
-  // Fail the combined object and its text arena, then retry in the old order.
-  for (int failure : {-1, 0, 1}) {
+  // Retry in the separate path if the combined object could not be allocated.
+  for (int failure : {-1, 0}) {
     HalFile file;
     ASSERT_TRUE(file.open(path.c_str(), "rb"));
     failNothrowAfter = failure;
@@ -96,20 +96,11 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
   {
     HalFile file;
     ASSERT_TRUE(file.open(path.c_str(), "rb"));
-    failNothrowAfter = 1;
-    HalFileTest::failNextSeek = true;
-    EXPECT_EQ(PageLine::deserialize(file), nullptr);
-    EXPECT_EQ(failNothrowAfter, -1);
-    EXPECT_FALSE(HalFileTest::failNextSeek);
-  }
-  // A sized-font table fails after the complete header, arena, ruby and style.
-  {
-    HalFile file;
-    ASSERT_TRUE(file.open(path.c_str(), "rb"));
     HalFileTest::failNextSeek = true;
     EXPECT_EQ(PageLine::deserialize(file), nullptr);
     EXPECT_FALSE(HalFileTest::failNextSeek);
   }
+  // The plain line retries if the inline arena or the sized-font table cannot be allocated.
   {
     auto sizedBlock =
         std::make_unique<TextBlock>(words, positions, styles, std::vector<uint8_t>{}, std::vector<uint16_t>{});
@@ -122,17 +113,19 @@ TEST(PageLineAllocation, RetriesAllocationFailuresButNotReadFailures) {
       ASSERT_TRUE(file.open(outputPath.c_str(), "wb"));
       ASSERT_TRUE(sizedLine.serialize(file));
     }
-    HalFile file;
-    ASSERT_TRUE(file.open(outputPath.c_str(), "rb"));
-    failNothrowAfter = 2;
-    auto restored = PageLine::deserialize(file);
-    EXPECT_EQ(failNothrowAfter, -1);
-    ASSERT_NE(restored, nullptr);
-    EXPECT_EQ(restored->getBlock()->wordFontId(0, 1), 17);
+    for (int failure : {1, 2}) {
+      HalFile file;
+      ASSERT_TRUE(file.open(outputPath.c_str(), "rb"));
+      failNothrowAfter = failure;
+      auto restored = PageLine::deserialize(file);
+      EXPECT_EQ(failNothrowAfter, -1);
+      ASSERT_NE(restored, nullptr);
+      EXPECT_EQ(restored->getBlock()->wordFontId(0, 1), 17);
+    }
   }
   {
     HalFile file;
-    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    ASSERT_TRUE(file.open(outputPath.c_str(), "rb"));
     file.limitReadsTo(12);  // Coordinates and header succeed; arena read is short.
     HalFileTest::failNextSeek = true;
     EXPECT_EQ(PageLine::deserialize(file), nullptr);

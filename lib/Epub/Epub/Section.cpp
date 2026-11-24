@@ -94,7 +94,7 @@ namespace {
 // v75: Improve justified line breaks and spacing, and fix inline font boundaries.
 // v76: Restore full justification and add balanced spacing.
 // v77: Improve short final lines for left- and right-aligned text.
-constexpr uint8_t SECTION_FILE_VERSION = 77;
+constexpr uint8_t SECTION_FILE_VERSION = 78;
 // A build's slot has version zero until all pages and tables have synced.
 constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Written when a build is suspended partway (reader exited or device slept mid-build).

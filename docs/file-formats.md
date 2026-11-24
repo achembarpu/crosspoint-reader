@@ -133,6 +133,14 @@ have guarded recovery because an interrupted older rename could leave two
 names pointing to the same clusters. Book data and reading progress are
 stored separately from both slots.
 
+### Version 78
+
+Version 78 rebuilds completed and partial sections on demand. The text line header
+uses one flag bit for focus data and one for ruby annotations. Lines without ruby
+omit all per-word ruby strings and their lengths. Annotated lines retain the same
+list of per-word strings. The page layout, book metadata and progress records
+keep their existing formats.
+
 ### Version 77
 
 Version 77 rebuilds sections after the change to line breaking for left- and
