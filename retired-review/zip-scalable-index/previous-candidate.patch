@@ -1,0 +1,1159 @@
+diff --git i/lib/Epub/Epub/BookMetadataCache.cpp w/lib/Epub/Epub/BookMetadataCache.cpp
+index 0941ef35..1c1cf791 100644
+--- i/lib/Epub/Epub/BookMetadataCache.cpp
++++ w/lib/Epub/Epub/BookMetadataCache.cpp
+@@ -1,6 +1,7 @@
+ #include "BookMetadataCache.h"
+ 
+ #include <BufferedFile.h>
++#include <HalMemory.h>
+ #include <Logging.h>
+ #include <Serialization.h>
+ #include <Utf8.h>
+@@ -164,6 +165,126 @@ SpineIndexReadResult readIndexedSpine(serialization::BufferedFileReader& file, c
+   if (matches) *matches = equal;
+   return SpineIndexReadResult::Ok;
+ }
++enum class SpineHrefResult { Ok, Unsupported, Error };
++
++// A normalized href can be hashed or compared without allocating a string.
++// Other spellings use the existing normalizing lookup path.
++template <typename File>
++SpineHrefResult inspectSpineHref(File& file, const size_t fileSize, uint64_t& hash, uint16_t& length,
++                                 const std::string_view* expected = nullptr, bool* matches = nullptr) {
++  uint32_t rawLength = 0;
++  if (static_cast<size_t>(file.read(&rawLength, sizeof(rawLength))) != sizeof(rawLength)) return SpineHrefResult::Error;
++  const size_t start = file.position();
++  constexpr size_t trailer = sizeof(uint32_t) + sizeof(int16_t);
++  if (start > fileSize || fileSize - start < trailer || rawLength > fileSize - start - trailer)
++    return SpineHrefResult::Error;
++  if (rawLength >= 256) return SpineHrefResult::Unsupported;
++
++  uint64_t value = 14695981039346656037ull;
++  bool equal = !expected || expected->size() == rawLength;
++  size_t componentLength = 0;
++  bool dotsOnly = true;
++  uint8_t buffer[32];
++  for (size_t offset = 0; offset < rawLength;) {
++    const size_t amount = std::min(sizeof(buffer), static_cast<size_t>(rawLength) - offset);
++    if (static_cast<size_t>(file.read(buffer, amount)) != amount) return SpineHrefResult::Error;
++    for (size_t i = 0; i < amount; ++i) {
++      const uint8_t byte = buffer[i];
++      if (byte == 0) return SpineHrefResult::Unsupported;
++      if (byte == '/') {
++        if (componentLength == 0 || (componentLength == 2 && dotsOnly)) return SpineHrefResult::Unsupported;
++        componentLength = 0;
++        dotsOnly = true;
++      } else {
++        ++componentLength;
++        dotsOnly &= byte == '.';
++      }
++      if (equal && expected && byte != static_cast<uint8_t>((*expected)[offset + i])) equal = false;
++      value = (value ^ byte) * 1099511628211ull;
++    }
++    offset += amount;
++  }
++  if (rawLength && (componentLength == 0 || (componentLength == 2 && dotsOnly))) return SpineHrefResult::Unsupported;
++  if (static_cast<size_t>(file.read(buffer, trailer)) != trailer) return SpineHrefResult::Error;
++  hash = value;
++  length = static_cast<uint16_t>(rawLength);
++  if (matches) *matches = equal;
++  return SpineHrefResult::Ok;
++}
++
++struct SpineSizeMatchContext {
++  serialization::BufferedFileReader& buffered;
++  HalFile* direct;
++  size_t size;
++};
++
++ZipFile::SizeMatch matchSpineSize(const ZipFile::SizeTarget& target, const std::string_view name, void* context) {
++  auto& source = *static_cast<SpineSizeMatchContext*>(context);
++  if (!source.direct) {
++    uint64_t hash = 0;
++    uint16_t length = 0;
++    bool equal = false;
++    if (!source.buffered.seek(target.sourceOffset) ||
++        inspectSpineHref(source.buffered, source.size, hash, length, &name, &equal) != SpineHrefResult::Ok)
++      return ZipFile::SizeMatch::Error;
++    return equal ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  }
++  const size_t start = static_cast<size_t>(target.sourceOffset) + sizeof(uint32_t);
++  if (start > source.size || target.len > source.size - start || !source.direct->seek(start))
++    return ZipFile::SizeMatch::Error;
++  uint8_t bytes[32];
++  for (size_t offset = 0; offset < target.len;) {
++    const size_t length = std::min(sizeof(bytes), static_cast<size_t>(target.len) - offset);
++    if (source.direct->read(bytes, length) != static_cast<int>(length)) return ZipFile::SizeMatch::Error;
++    if (memcmp(bytes, name.data() + offset, length) != 0) return ZipFile::SizeMatch::Different;
++    offset += length;
++  }
++  return ZipFile::SizeMatch::Match;
++}
++class ZipSizeBatch {
++ public:
++  static constexpr size_t SLAB_SIZE = 64;
++  static constexpr size_t MAX_SLABS = 32;
++  static constexpr size_t HEAP_HEADROOM = 16 * 1024;
++  bool allocate(size_t count) {
++    const size_t wanted = (count + SLAB_SIZE - 1) / SLAB_SIZE;
++    for (; slabCount < wanted && slabCount < MAX_SLABS; ++slabCount) {
++      const auto heap = HalMemory::getInternalHeap();
++      constexpr size_t slabBytes = SLAB_SIZE * sizeof(ZipFile::SizeTarget);
++      if (heap.freeBytes < HEAP_HEADROOM + slabBytes || heap.largestBlockBytes < HEAP_HEADROOM + slabBytes) break;
++      slabs[slabCount] = makeUniqueNoThrow<ZipFile::SizeTarget[]>(SLAB_SIZE);
++      if (!slabs[slabCount]) break;
++    }
++    return slabCount != 0;
++  }
++  size_t capacity() const { return slabCount * SLAB_SIZE; }
++  ZipFile::SizeTarget& at(size_t i) { return slabs[i / SLAB_SIZE][i % SLAB_SIZE]; }
++  ZipFile::SizeTargets access() {
++    return {this,
++            [](void* context, size_t i) -> ZipFile::SizeTarget& { return static_cast<ZipSizeBatch*>(context)->at(i); }};
++  }
++  template <typename Less>
++  void sort(size_t count, Less less) {
++    const auto sift = [&](size_t root, size_t end) {
++      while (root < end / 2) {
++        size_t child = root * 2 + 1;
++        if (child + 1 < end && less(at(child), at(child + 1))) ++child;
++        if (!less(at(root), at(child))) break;
++        std::swap(at(root), at(child));
++        root = child;
++      }
++    };
++    for (size_t i = count / 2; i > 0;) sift(--i, count);
++    for (size_t end = count; end > 1;) {
++      std::swap(at(0), at(--end));
++      sift(0, end);
++    }
++  }
++
++ private:
++  std::unique_ptr<ZipFile::SizeTarget[]> slabs[MAX_SLABS];
++  size_t slabCount = 0;
++};
+ }  // namespace
+ 
+ bool BookMetadataCache::SpineHrefIndex::allocate(const size_t entryCount) {
+@@ -514,53 +635,18 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
+ 
+     const bool isZip = !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
+     ZipFile zip(epubPath);
+-    std::optional<std::deque<uint32_t>> spineSizes;
++    ZipSizeBatch targets;
++    HalFile verifySpine;
++    bool haveTargets = false;
++    bool haveVerify = false;
+     size_t rawSize = 0;
+     if (isZip) {
+-      // Pre-open zip file to speed up size calculations
+       if (!zip.open()) {
+         LOG_ERR("BMC", "Could not open EPUB zip for size calculations");
+         return failBuild();
+       }
+-      // NOTE: We intentionally skip calling loadAllFileStatSlims() here.
+-      // For large EPUBs (2000+ chapters), pre-loading all ZIP central directory entries
+-      // into memory causes OOM crashes on ESP32-C3's limited ~380KB RAM.
+-      // Instead, for large books we use a batch lookup that scans the ZIP central
+-      // directory once per chunk and matches against spine targets using hash comparison.
+-      // This is O(n*log(m)) instead of O(n*m) while avoiding memory exhaustion.
+-      // See: https://github.com/crosspoint-reader/crosspoint-reader/issues/134
+-
+-      if (spineCount >= LARGE_SPINE_THRESHOLD) {
+-        LOG_DBG("BMC", "Using batch size lookup for %d spine items", spineCount);
+-
+-        std::deque<ZipFile::SizeTarget> targets;
+-        spineSizes.emplace(spineCount, 0);
+-        int matched = 0;
+-
+-        if (!spineIn.seek(0)) return failBuild();
+-        for (int i = 0; i < spineCount; i++) {
+-          SpineEntry entry;
+-          if (!readBufferedSpine(spineIn, spineFileSize, entry)) return failBuild();
+-          std::string path = FsHelpers::normalisePath(entry.href);
+-
+-          ZipFile::SizeTarget t;
+-          t.hash = ZipFile::fnvHash64(path.c_str(), path.size());
+-          t.len = static_cast<uint16_t>(path.size());
+-          t.index = static_cast<uint16_t>(i);
+-          targets.push_back(t);
+-          // Targets take 16 B per spine item, so look sizes up 2,048 items at a time.
+-          if (targets.size() < 2048 && i + 1 < spineCount) continue;
+-
+-          std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
+-            return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
+-          });
+-          const int count = zip.fillUncompressedSizes(targets, *spineSizes);
+-          if (count < 0) return failBuild();
+-          matched += count;
+-          targets.clear();
+-        }
+-        LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
+-      }
++      haveTargets = targets.allocate(64);
++      if (!haveTargets) LOG_ERR("BMC", "Failed to allocate ZIP size batch; using individual lookups");
+     } else {
+       HalFile rawFile;
+       if (!Storage.openFileForRead("BMC", epubPath, rawFile)) return failBuild();
+@@ -571,43 +657,115 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
+     if (!spineIn.seek(0)) return failBuild();
+     int lastSpineTocIndex = -1;
+     size_t sparsePosition = 0;
+-    for (int i = 0; i < spineCount; i++) {
+-      SpineEntry spineEntry;
+-      if (!readBufferedSpine(spineIn, spineFileSize, spineEntry)) return failBuild();
+-      spineEntry.tocIndex = -1;
+-      if (sparseMap) {
+-        while (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex < i) ++sparsePosition;
+-        if (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex == i)
+-          spineEntry.tocIndex = static_cast<int16_t>(sparseMap[sparsePosition].tocIndex);
+-      } else if (denseMap) {
+-        spineEntry.tocIndex = (*denseMap)[i];
+-      }
+-      if (spineEntry.tocIndex == -1) {
+-        if (isZip) {
+-          LOG_DBG("BMC", "Warning: Could not find TOC entry for spine item %d: %s, using title from last section", i,
+-                  spineEntry.href.c_str());
+-        }
+-        spineEntry.tocIndex = lastSpineTocIndex;
+-      }
+-      lastSpineTocIndex = spineEntry.tocIndex;
+-
+-      size_t itemSize = rawSize;
+-      if (isZip) {
+-        itemSize = spineSizes ? (*spineSizes)[i] : 0;
+-        if (itemSize == 0) {
+-          const std::string path = FsHelpers::normalisePath(spineEntry.href);
+-          if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
+-            LOG_ERR("BMC", "Could not get size for spine item: %s", path.c_str());
++    bool bulkMode = false;
++    for (int first = 0; first < spineCount;) {
++      int batchCount = std::min<int>(haveTargets ? targets.capacity() : 64, spineCount - first);
++      const size_t batchStart = spineIn.position();
++      bool useBatch = isZip && haveTargets;
++      if (useBatch) {
++        while (true) {
++          for (int j = 0; j < batchCount; ++j) {
++            const size_t offset = spineIn.position();
++            uint64_t hash = 0;
++            uint16_t length = 0;
++            switch (inspectSpineHref(spineIn, spineFileSize, hash, length)) {
++              case SpineHrefResult::Error:
++                return failBuild();
++              case SpineHrefResult::Unsupported:
++                useBatch = false;
++                break;
++              case SpineHrefResult::Ok:
++                break;
++            }
++            if (!useBatch) break;
++            if (offset > UINT32_MAX) {
++              useBatch = false;
++              break;
++            }
++            targets.at(j) = {hash, length, static_cast<uint16_t>(j), static_cast<uint32_t>(offset), 0, false};
++          }
++          if (!useBatch) break;
++          SpineSizeMatchContext context{spineIn, haveVerify ? &verifySpine : nullptr, spineFileSize};
++          const auto result = bulkMode ? ZipFile::SizeLookupResult::Retry
++                                       : zip.trySequentialSizes(targets.access(), batchCount, matchSpineSize, &context);
++          if (result == ZipFile::SizeLookupResult::Error || result == ZipFile::SizeLookupResult::Missing)
+             return failBuild();
++          if (result == ZipFile::SizeLookupResult::Complete) break;
++          if (!bulkMode) {
++            bulkMode = true;
++            if (!Storage.openFileForRead("BMC", cachePath + tmpSpineBinFile, verifySpine)) return failBuild();
++            haveVerify = true;
++            const size_t oldCapacity = targets.capacity();
++            targets.allocate(std::min<size_t>(spineCount - first, ZipSizeBatch::SLAB_SIZE * ZipSizeBatch::MAX_SLABS));
++            if (targets.capacity() > oldCapacity) {
++              batchCount = std::min<int>(targets.capacity(), spineCount - first);
++              if (!spineIn.seek(batchStart)) return failBuild();
++              continue;
++            }
++          }
++          if (!haveVerify) {
++            if (!Storage.openFileForRead("BMC", cachePath + tmpSpineBinFile, verifySpine)) return failBuild();
++            haveVerify = true;
++          }
++          context.direct = &verifySpine;
++          for (int j = 0; j < batchCount; ++j) targets.at(j).found = false;
++          targets.sort(batchCount, [](const auto& a, const auto& b) {
++            return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
++          });
++          switch (zip.fillUncompressedSizes(targets.access(), batchCount, matchSpineSize, &context)) {
++            case ZipFile::SizeLookupResult::Error:
++              return failBuild();
++            case ZipFile::SizeLookupResult::Missing:
++              LOG_ERR("BMC", "Could not find every spine item in EPUB zip");
++              return failBuild();
++            case ZipFile::SizeLookupResult::Retry:
++              useBatch = false;
++              break;
++            case ZipFile::SizeLookupResult::Complete:
++              break;
++          }
++          targets.sort(batchCount, [](const auto& a, const auto& b) { return a.index < b.index; });
++          break;
++        }
++        if (!spineIn.seek(batchStart)) return failBuild();
++      }
++      for (int j = 0; j < batchCount; ++j) {
++        const int i = first + j;
++        SpineEntry spineEntry;
++        if (!readBufferedSpine(spineIn, spineFileSize, spineEntry)) return failBuild();
++        spineEntry.tocIndex = -1;
++        if (sparseMap) {
++          while (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex < i) ++sparsePosition;
++          if (sparsePosition < sparseCount && sparseMap[sparsePosition].spineIndex == i)
++            spineEntry.tocIndex = static_cast<int16_t>(sparseMap[sparsePosition].tocIndex);
++        } else if (denseMap) {
++          spineEntry.tocIndex = (*denseMap)[i];
++        }
++        if (spineEntry.tocIndex == -1) {
++          if (isZip) LOG_DBG("BMC", "No TOC entry for spine item %d: %s", i, spineEntry.href.c_str());
++          spineEntry.tocIndex = lastSpineTocIndex;
++        }
++        lastSpineTocIndex = spineEntry.tocIndex;
++
++        size_t itemSize = rawSize;
++        if (isZip) {
++          if (useBatch) {
++            itemSize = targets.at(j).size;
++          } else {
++            const std::string path = FsHelpers::normalisePath(spineEntry.href);
++            if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
++              LOG_ERR("BMC", "Could not get size for spine item: %s", path.c_str());
++              return failBuild();
++            }
+           }
+         }
++        cumSize += itemSize;
++        spineEntry.cumulativeSize = cumSize;
++        writeSpineEntryTo(bookOut, spineEntry);
+       }
+-
+-      cumSize += itemSize;
+-      spineEntry.cumulativeSize = cumSize;
+-      writeSpineEntryTo(bookOut, spineEntry);
++      first += batchCount;
+     }
+-    spineSizes.reset();
++    if (haveVerify && !verifySpine.close()) return failBuild();
+     if (isZip && !zip.close()) return failBuild();
+   }
+ 
+diff --git i/lib/Epub/Epub/BookMetadataCache.h w/lib/Epub/Epub/BookMetadataCache.h
+index 4280e2cc..6ce18f9a 100644
+--- i/lib/Epub/Epub/BookMetadataCache.h
++++ w/lib/Epub/Epub/BookMetadataCache.h
+@@ -97,7 +97,6 @@ class BookMetadataCache {
+     size_t lowerBound(uint64_t hash) const;
+   };
+   static constexpr uint16_t TOC_INDEX_THRESHOLD = 32;
+-  static constexpr uint16_t LARGE_SPINE_THRESHOLD = 400;
+ 
+   // FNV-1a 64-bit hash function
+   static uint64_t fnvHash64(const std::string& s) {
+diff --git i/lib/ZipFile/ZipFile.cpp w/lib/ZipFile/ZipFile.cpp
+index 3a0fc8e0..4dc1d83d 100644
+--- i/lib/ZipFile/ZipFile.cpp
++++ w/lib/ZipFile/ZipFile.cpp
+@@ -1,5 +1,6 @@
+ #include "ZipFile.h"
+ 
++#include <BufferedFile.h>
+ #include <HalStorage.h>
+ #include <InflateStream.h>
+ #include <Logging.h>
+@@ -388,63 +389,146 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
+   return true;
+ }
+ 
+-int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
+-  if (targets.empty()) {
+-    return 0;
+-  }
+-
++ZipFile::SizeLookupResult ZipFile::trySequentialSizes(SizeTargets targets, size_t targetCount, SizeMatcher matches,
++                                                      void* context) {
++  if (targetCount == 0) return SizeLookupResult::Complete;
+   const ScopedOpenClose zip{*this};
+-  if (!zip) return -1;
++  if (!zip || !loadZipDetails()) return SizeLookupResult::Error;
++  const size_t fileSize = file.size();
++  const size_t dirStart = zipDetails.centralDirOffset;
++  if (dirStart > fileSize || zipDetails.centralDirSize > fileSize - dirStart) return SizeLookupResult::Error;
++  const size_t dirEnd = dirStart + zipDetails.centralDirSize;
++  size_t cursor = lastCentralDirPosValid ? lastCentralDirPos : dirStart;
++  const size_t budget = targetCount * 2 + 32;
++  size_t reads = 0;
++  uint8_t buffer[256];
++  std::string_view lastName = lastLookupValid ? std::string_view(lastLookupName) : std::string_view{};
++  bool haveLast = lastLookupValid;
++  FileStatSlim last = lastLookup;
++  for (size_t i = 0; i < targetCount; ++i) {
++    auto& target = targets[i];
++    if (haveLast && target.len == lastName.size() && fnvHash64(lastName.data(), lastName.size()) == target.hash) {
++      const auto result = matches(target, lastName, context);
++      if (result == SizeMatch::Error) return SizeLookupResult::Error;
++      if (result == SizeMatch::Match) {
++        target.found = true;
++        target.size = last.uncompressedSize;
++        continue;
++      }
++    }
++    const size_t start = cursor;
++    bool wrapped = false;
++    while (true) {
++      if (cursor >= dirEnd) {
++        if (wrapped || start == dirStart) return SizeLookupResult::Retry;
++        cursor = dirStart;
++        wrapped = true;
++      }
++      if (wrapped && cursor >= start) return SizeLookupResult::Retry;
++      if (reads++ >= budget) return SizeLookupResult::Retry;
++      if (cursor > dirEnd || dirEnd - cursor < CENTRAL_HEADER_BYTES || !file.seek(cursor) ||
++          file.read(buffer, CENTRAL_HEADER_BYTES) != static_cast<int>(CENTRAL_HEADER_BYTES) ||
++          readLe32(buffer) != CENTRAL_HEADER_SIGNATURE)
++        return SizeLookupResult::Error;
++      const uint16_t length = readLe16(buffer + 28);
++      const size_t fieldsSize = static_cast<size_t>(length) + readLe16(buffer + 30) + readLe16(buffer + 32);
++      if (fieldsSize > dirEnd - cursor - CENTRAL_HEADER_BYTES) return SizeLookupResult::Error;
++      const size_t next = cursor + CENTRAL_HEADER_BYTES + fieldsSize;
++      if (length == target.len && length < sizeof(buffer)) {
++        const FileStatSlim entry{readLe16(buffer + 10), readLe32(buffer + 20), readLe32(buffer + 24),
++                                 readLe32(buffer + 42)};
++        if (file.read(buffer, length) != static_cast<int>(length)) return SizeLookupResult::Error;
++        const auto* name = reinterpret_cast<const char*>(buffer);
++        if (fnvHash64(name, length) == target.hash) {
++          const auto result = matches(target, std::string_view(name, length), context);
++          if (result == SizeMatch::Error) return SizeLookupResult::Error;
++          if (result == SizeMatch::Match) {
++            last = entry;
++            lastName = std::string_view(name, length);
++            haveLast = true;
++            cursor = next;
++            target.found = true;
++            target.size = last.uncompressedSize;
++            break;
++          }
++        }
++      }
++      cursor = next;
++    }
++  }
++  if (lastName.data() != lastLookupName.data()) lastLookupName.assign(lastName.data(), lastName.size());
++  lastLookup = last;
++  lastLookupValid = true;
++  lastCentralDirPos = static_cast<uint32_t>(cursor);
++  lastCentralDirPosValid = true;
++  return SizeLookupResult::Complete;
++}
+ 
+-  if (!loadZipDetails()) return -1;
++ZipFile::SizeLookupResult ZipFile::fillUncompressedSizes(SizeTargets targets, size_t targetCount, SizeMatcher matches,
++                                                         void* context) {
++  if (targetCount == 0) return SizeLookupResult::Complete;
++  const ScopedOpenClose zip{*this};
++  if (!zip || !loadZipDetails()) return SizeLookupResult::Error;
+ 
+   const size_t fileSize = file.size();
+   const size_t dirStart = zipDetails.centralDirOffset;
+-  if (dirStart > fileSize || zipDetails.centralDirSize > fileSize - dirStart || !file.seek(dirStart)) return -1;
++  if (dirStart > fileSize || zipDetails.centralDirSize > fileSize - dirStart || !file.seek(dirStart))
++    return SizeLookupResult::Error;
+   const size_t dirEnd = dirStart + zipDetails.centralDirSize;
+-
++  serialization::BufferedFileReader directory(file, 4096);
+   int matched = 0;
+-  const int targetCount = static_cast<int>(targets.size());
+   uint8_t buffer[256];
+-
++  bool duplicate = false;
++  uint32_t lastNextEntry = 0;
+   for (uint32_t entry = 0; entry < zipDetails.totalEntries; ++entry) {
+-    const size_t entryStart = file.position();
++    const size_t entryStart = directory.position();
+     if (entryStart > dirEnd || dirEnd - entryStart < CENTRAL_HEADER_BYTES ||
+-        file.read(buffer, CENTRAL_HEADER_BYTES) != static_cast<int>(CENTRAL_HEADER_BYTES) ||
++        directory.read(buffer, CENTRAL_HEADER_BYTES) != static_cast<int>(CENTRAL_HEADER_BYTES) ||
+         readLe32(buffer) != CENTRAL_HEADER_SIGNATURE)
+-      return -1;
++      return SizeLookupResult::Error;
+     const uint32_t uncompressedSize = readLe32(buffer + 24);
+     const uint16_t nameLen = readLe16(buffer + 28);
+     const uint16_t extraLen = readLe16(buffer + 30);
+     const uint16_t commentLen = readLe16(buffer + 32);
+     const size_t fieldsSize = static_cast<size_t>(nameLen) + extraLen + commentLen;
+-    if (fieldsSize > dirEnd - entryStart - CENTRAL_HEADER_BYTES) return -1;
++    if (fieldsSize > dirEnd - entryStart - CENTRAL_HEADER_BYTES) return SizeLookupResult::Error;
+     const size_t nextEntry = entryStart + CENTRAL_HEADER_BYTES + fieldsSize;
+-
+     if (nameLen < sizeof(buffer)) {
+-      if (file.read(buffer, nameLen) != static_cast<int>(nameLen)) return -1;
+-      uint64_t hash = fnvHash64(reinterpret_cast<const char*>(buffer), nameLen);
+-      SizeTarget key = {hash, nameLen, 0};
+-
+-      auto it = std::lower_bound(targets.begin(), targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
+-        return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
+-      });
+-
+-      while (it != targets.end() && it->hash == hash && it->len == nameLen) {
+-        if (it->index >= sizes.size()) return -1;
+-        sizes[it->index] = uncompressedSize;
+-        matched++;
+-        ++it;
++      if (directory.read(buffer, nameLen) != static_cast<int>(nameLen)) return SizeLookupResult::Error;
++      const uint64_t hash = fnvHash64(reinterpret_cast<const char*>(buffer), nameLen);
++      size_t lo = 0, hi = targetCount;
++      while (lo < hi) {
++        const size_t mid = lo + (hi - lo) / 2;
++        const auto& target = targets[mid];
++        if (target.hash < hash || (target.hash == hash && target.len < nameLen))
++          lo = mid + 1;
++        else
++          hi = mid;
+       }
+-
+-      if (matched >= targetCount) {
+-        break;
++      while (lo < targetCount && targets[lo].hash == hash && targets[lo].len == nameLen) {
++        auto& target = targets[lo++];
++        const auto result = matches(target, std::string_view(reinterpret_cast<const char*>(buffer), nameLen), context);
++        if (result == SizeMatch::Error) return SizeLookupResult::Error;
++        if (result == SizeMatch::Match) {
++          if (target.found)
++            duplicate = true;
++          else {
++            target.found = true;
++            target.size = uncompressedSize;
++            if (target.index == targetCount - 1) lastNextEntry = static_cast<uint32_t>(nextEntry);
++            ++matched;
++          }
++        }
+       }
+     }
+-    if (!file.seek(nextEntry)) return -1;
++    if (!directory.seek(nextEntry)) return SizeLookupResult::Error;
+   }
+-
+-  return matched;
++  if (duplicate) return SizeLookupResult::Retry;
++  if (matched != static_cast<int>(targetCount)) return SizeLookupResult::Missing;
++  lastCentralDirPos = lastNextEntry;
++  lastCentralDirPosValid = true;
++  lastLookupValid = false;
++  return SizeLookupResult::Complete;
+ }
+ 
+ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const bool trailingNullByte) {
+diff --git i/lib/ZipFile/ZipFile.h w/lib/ZipFile/ZipFile.h
+index 23c171de..03b3c2d6 100644
+--- i/lib/ZipFile/ZipFile.h
++++ w/lib/ZipFile/ZipFile.h
+@@ -26,7 +26,10 @@ class ZipFile {
+   struct SizeTarget {
+     uint64_t hash;   // FNV-1a 64-bit hash of normalized path
+     uint16_t len;    // Length of path for collision reduction
+-    uint16_t index;  // Caller's index (e.g. spine index)
++    uint16_t index;  // Caller's index within the batch
++    uint32_t sourceOffset;
++    uint32_t size;
++    bool found;
+   };
+ 
+   // FNV-1a 64-bit hash computed from char buffer (no std::string allocation)
+@@ -72,10 +75,29 @@ class ZipFile {
+   // applying saved positions to a different chapter after book replacement.
+   bool getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*) = nullptr,
+                           void* yieldContext = nullptr);
+-  // Batch lookup: scan ZIP central dir once and fill sizes for matching targets.
+-  // targets must be sorted by (hash, len). sizes[target.index] receives uncompressedSize.
+-  // Returns matched count, or -1 on failure; sizes may be partial on failure.
+-  int fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes);
++  enum class SizeMatch { Different, Match, Error };
++  enum class SizeLookupResult { Complete, Retry, Missing, Error };
++  using SizeMatcher = SizeMatch (*)(const SizeTarget&, std::string_view, void*);
++  struct SizeTargets {
++    void* context;
++    SizeTarget& (*at)(void*, size_t);
++    SizeTarget& operator[](size_t index) const { return at(context, index); }
++  };
++  // Tries the existing sequential lookup order within a bounded directory-read budget.
++  // Retry means the budget was exhausted or a target was not found.
++  SizeLookupResult trySequentialSizes(SizeTargets targets, size_t targetCount, SizeMatcher matches, void* context);
++  SizeLookupResult trySequentialSizes(SizeTarget* targets, size_t count, SizeMatcher matches, void* context) {
++    return trySequentialSizes(
++        {targets, [](void* p, size_t i) -> SizeTarget& { return static_cast<SizeTarget*>(p)[i]; }}, count, matches,
++        context);
++  }
++  // Retry means matching archive entries were duplicated; targets must be sorted by hash and length.
++  SizeLookupResult fillUncompressedSizes(SizeTargets targets, size_t targetCount, SizeMatcher matches, void* context);
++  SizeLookupResult fillUncompressedSizes(SizeTarget* targets, size_t count, SizeMatcher matches, void* context) {
++    return fillUncompressedSizes(
++        {targets, [](void* p, size_t i) -> SizeTarget& { return static_cast<SizeTarget*>(p)[i]; }}, count, matches,
++        context);
++  }
+   // Due to the memory required to run each of these, it is recommended to not preopen the zip file for multiple
+   // These functions will open and close the zip as needed
+   uint8_t* readFileToMemory(const char* filename, size_t* size = nullptr, bool trailingNullByte = false);
+diff --git i/test/book_metadata_cache/BookMetadataCacheTest.cpp w/test/book_metadata_cache/BookMetadataCacheTest.cpp
+index df66a140..53fac138 100644
+--- i/test/book_metadata_cache/BookMetadataCacheTest.cpp
++++ w/test/book_metadata_cache/BookMetadataCacheTest.cpp
+@@ -1,3 +1,4 @@
++#include <HalMemory.h>
+ #include <HalStorage.h>
+ #include <gtest/gtest.h>
+ 
+@@ -17,6 +18,7 @@
+ namespace heap {
+ bool counting = false;
+ int failNothrowArrayAfter = -1;
++int failZipSlabAfter = -1;
+ bool failNextNothrowObject = false;
+ int failIndexIo = 0;
+ size_t live = 0;
+@@ -69,6 +71,9 @@ void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+   return heap::allocate(size);
+ }
+ void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
++  if (size == 64 * sizeof(ZipFile::SizeTarget) && heap::failZipSlabAfter >= 0) {
++    if (heap::failZipSlabAfter-- == 0) return nullptr;
++  }
+   if (heap::failNothrowArrayAfter == 0) {
+     heap::failNothrowArrayAfter = -1;
+     return nullptr;
+@@ -497,6 +502,149 @@ TEST(BookMetadataCacheWriter, SmallTocReadFailurePreventsPublication) {
+   EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+ }
+ 
++TEST(BookMetadataCacheWriter, BatchSizesPreserveEmptyAndRepeatedSpineEntries) {
++  const std::string dir = cacheDir();
++  std::filesystem::remove_all(dir);
++  std::filesystem::create_directories(dir);
++  zipEntrySizes.clear();
++  BookMetadataCache writer(dir);
++  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
++  for (int i = 0; i < 70; ++i) {
++    const std::string href = chapterHref(i == 69 ? 1 : i);
++    zipEntrySizes[href] = i == 1 || i == 69 ? 0 : 2;
++    writer.createSpineEntry(href);
++  }
++  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
++  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
++  zipMatchAllocations = 0;
++  heap::counting = true;
++  const bool built = writer.buildBookBin("book.epub", {});
++  heap::counting = false;
++  ASSERT_TRUE(built);
++  EXPECT_EQ(zipMatchAllocations, 0u);
++  BookMetadataCache reader(dir);
++  ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
++  uint32_t total = 0;
++  for (int i = 0; i < 70; ++i) {
++    total += i == 1 || i == 69 ? 0 : 2;
++    EXPECT_EQ(reader.getCumulativeSize(i), total);
++  }
++}
++
++TEST(BookMetadataCacheWriter, NonNormalizedPathsUseExistingLookup) {
++  for (const std::string href : {"/leading", "a//b", "a/../b", "trailing/", "../outside"}) {
++    const std::string dir = cacheDir();
++    std::filesystem::remove_all(dir);
++    std::filesystem::create_directories(dir);
++    zipEntrySizes.clear();
++    zipEntrySizes[href] = 42;  // The host FsHelpers stub leaves paths unchanged.
++    BookMetadataCache writer(dir);
++    ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
++    writer.createSpineEntry(href);
++    ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
++    ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
++    zipBatchCalls = 0;
++    ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
++    EXPECT_EQ(zipBatchCalls, 0u) << href;
++    BookMetadataCache reader(dir);
++    ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
++    EXPECT_EQ(reader.getCumulativeSize(0), 42u);
++  }
++}
++
++TEST(BookMetadataCacheWriter, BatchVerificationHandlesSpineBufferRefills) {
++  const std::string dir = cacheDir();
++  std::filesystem::remove_all(dir);
++  std::filesystem::create_directories(dir);
++  zipEntrySizes.clear();
++  BookMetadataCache writer(dir);
++  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
++  for (int i = 0; i < 64; ++i) {
++    const std::string href = std::string(120, 'x') + std::to_string(i);
++    zipEntrySizes[href] = i + 1;
++    writer.createSpineEntry(href);
++  }
++  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
++  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
++  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
++  BookMetadataCache reader(dir);
++  ASSERT_EQ(reader.load(), BookMetadataCache::LoadResult::Loaded);
++  uint32_t total = 0;
++  for (int i = 0; i < 64; ++i) {
++    total += i + 1;
++    EXPECT_EQ(reader.getCumulativeSize(i), total);
++  }
++}
++
++TEST(BookMetadataCacheWriter, BatchVerificationFailurePreservesExistingMetadataAndProgress) {
++  const std::string dir = cacheDir();
++  buildBook(dir, 3);
++  std::ofstream(dir + "/progress.bin") << "saved position";
++  const auto readFile = [](const std::string& path) {
++    std::ifstream in(path, std::ios::binary);
++    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++  };
++  const std::string original = readFile(dir + "/book.bin");
++  BookMetadataCache writer(dir);
++  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
++  for (int i = 0; i < 3; ++i) writer.createSpineEntry(chapterHref(i));
++  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
++  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
++  zipMatchFails = true;
++  EXPECT_FALSE(writer.buildBookBin("book.epub", {}));
++  EXPECT_FALSE(zipMatchFails);
++  EXPECT_EQ(readFile(dir + "/book.bin"), original);
++  EXPECT_EQ(readFile(dir + "/progress.bin"), "saved position");
++  EXPECT_TRUE(writer.buildBookBin("book.epub", {}));
++}
++
++TEST(BookMetadataCacheWriter, LargeScrambledSpineUsesBoundedBatchesAndSurvivesAllocationFailure) {
++  const std::string dir = cacheDir();
++  std::filesystem::remove_all(dir);
++  std::filesystem::create_directories(dir);
++  zipEntrySizes.clear();
++  BookMetadataCache writer(dir);
++  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
++  for (int i = 0; i < 5000; ++i) {
++    const auto href = chapterHref(4999 - i);
++    zipEntrySizes[href] = chapterBytes(i);
++    writer.createSpineEntry(href);
++  }
++  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
++  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
++  zipBatchCalls = 0;
++  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
++  EXPECT_EQ(zipBatchCalls, 3u);
++  const auto readFile = [&]() {
++    std::ifstream in(dir + "/book.bin", std::ios::binary);
++    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++  };
++  const auto original = readFile();
++  std::ofstream(dir + "/progress.bin") << "saved position";
++  heap::failZipSlabAfter = 1;
++  zipBatchCalls = 0;
++  const bool built = writer.buildBookBin("book.epub", {});
++  heap::failZipSlabAfter = -1;
++  ASSERT_TRUE(built);
++  EXPECT_EQ(zipBatchCalls, 79u);
++  EXPECT_EQ(readFile(), original);
++  zipBatchRetryOnce = true;
++  zipBatchCalls = 0;
++  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
++  EXPECT_FALSE(zipBatchRetryOnce);
++  EXPECT_EQ(zipBatchCalls, 3u);
++  EXPECT_EQ(readFile(), original);
++  zipTestFreeHeap = 16384;
++  zipBatchCalls = 0;
++  const bool builtWithoutHeadroom = writer.buildBookBin("book.epub", {});
++  zipTestFreeHeap = std::numeric_limits<size_t>::max();
++  ASSERT_TRUE(builtWithoutHeadroom);
++  EXPECT_EQ(zipBatchCalls, 0u);
++  EXPECT_EQ(readFile(), original);
++  std::ifstream progress(dir + "/progress.bin");
++  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(progress), std::istreambuf_iterator<char>()), "saved position");
++}
++
+ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedStrings) {
+   const std::string dir = cacheDir();
+   std::filesystem::remove_all(dir);
+diff --git i/test/book_metadata_cache/stubs/HalMemory.h w/test/book_metadata_cache/stubs/HalMemory.h
+new file mode 100644
+index 00000000..12266909
+--- /dev/null
++++ w/test/book_metadata_cache/stubs/HalMemory.h
+@@ -0,0 +1,17 @@
++#pragma once
++#include <cstddef>
++#include <limits>
++
++inline size_t zipTestFreeHeap = std::numeric_limits<size_t>::max();
++inline size_t zipTestLargestBlock = std::numeric_limits<size_t>::max();
++
++class HalMemory {
++ public:
++  struct HeapStats {
++    size_t freeBytes;
++    size_t totalBytes;
++    size_t minFreeBytes;
++    size_t largestBlockBytes;
++  };
++  static HeapStats getInternalHeap() { return {zipTestFreeHeap, 0, 0, zipTestLargestBlock}; }
++};
+diff --git i/test/book_metadata_cache/stubs/ZipFile.h w/test/book_metadata_cache/stubs/ZipFile.h
+index 30084ac8..bd8d988a 100644
+--- i/test/book_metadata_cache/stubs/ZipFile.h
++++ w/test/book_metadata_cache/stubs/ZipFile.h
+@@ -1,16 +1,26 @@
+ #pragma once
+ 
++#include <HalStorage.h>
++
+ #include <cstddef>
+ #include <cstdint>
+-#include <deque>
+ #include <map>
+ #include <string>
++#include <string_view>
++#include <unordered_map>
+ 
+-// Inflated sizes of the archive's entries, by path. The batch lookup finds nothing, so every size
+-// is looked up by path.
++namespace heap {
++extern size_t allocations;
++}
++
++// Inflated sizes of the archive's entries, by path.
+ inline std::map<std::string, uint32_t> zipEntrySizes;
+ inline bool zipCloseFails = false;
+ inline bool zipBatchFails = false;
++inline bool zipBatchRetryOnce = false;
++inline bool zipMatchFails = false;
++inline size_t zipMatchAllocations = 0;
++inline size_t zipBatchCalls = 0;
+ 
+ class ZipFile {
+  public:
+@@ -18,20 +28,70 @@ class ZipFile {
+     uint64_t hash;
+     uint16_t len;
+     uint16_t index;
++    uint32_t sourceOffset;
++    uint32_t size;
++    bool found;
+   };
+-
+-  static uint64_t fnvHash64(const char*, size_t) { return 0; }
++  enum class SizeMatch { Different, Match, Error };
++  enum class SizeLookupResult { Complete, Retry, Missing, Error };
++  using SizeMatcher = SizeMatch (*)(const SizeTarget&, std::string_view, void*);
++  struct SizeTargets {
++    void* context;
++    SizeTarget& (*at)(void*, size_t);
++    SizeTarget& operator[](size_t index) const { return at(context, index); }
++  };
++  static uint64_t fnvHash64(const char* data, size_t length) {
++    uint64_t hash = 14695981039346656037ull;
++    for (size_t i = 0; i < length; ++i) hash = (hash ^ static_cast<uint8_t>(data[i])) * 1099511628211ull;
++    return hash;
++  }
+   explicit ZipFile(const std::string&) {}
+-  bool open() { return true; }
++  bool open() {
++    for (const auto& item : zipEntrySizes) entries.emplace(fnvHash64(item.first.data(), item.first.size()), &item);
++    return true;
++  }
+   bool close() {
+     if (!zipCloseFails) return true;
+     zipCloseFails = false;
+     return false;
+   }
+-  int fillUncompressedSizes(std::deque<SizeTarget>&, std::deque<uint32_t>&) {
+-    if (!zipBatchFails) return 0;
+-    zipBatchFails = false;
+-    return -1;
++  SizeLookupResult trySequentialSizes(SizeTargets, size_t, SizeMatcher, void*) { return SizeLookupResult::Retry; }
++  SizeLookupResult fillUncompressedSizes(SizeTargets targets, size_t count, SizeMatcher match, void* context) {
++    ++zipBatchCalls;
++    if (zipBatchRetryOnce) {
++      zipBatchRetryOnce = false;
++      return SizeLookupResult::Retry;
++    }
++    if (zipBatchFails) {
++      zipBatchFails = false;
++      return SizeLookupResult::Error;
++    }
++    int matched = 0;
++    for (size_t i = 0; i < count; ++i) {
++      const auto range = entries.equal_range(targets[i].hash);
++      for (auto it = range.first; it != range.second; ++it) {
++        const auto& item = *it->second;
++        if (item.first.size() != targets[i].len) continue;
++        if (zipMatchFails) {
++          zipMatchFails = false;
++          return SizeLookupResult::Error;
++        }
++        const size_t before = heap::allocations;
++        const auto result = match(targets[i], item.first, context);
++        zipMatchAllocations += heap::allocations - before;
++        if (result == SizeMatch::Error) return SizeLookupResult::Error;
++        if (result == SizeMatch::Match) {
++          targets[i].found = true;
++          targets[i].size = item.second;
++          ++matched;
++          break;
++        }
++      }
++    }
++    if (matched != static_cast<int>(count)) return SizeLookupResult::Missing;
++    for (size_t i = 0; i < count; ++i)
++      while (targets[i].index != i) std::swap(targets[i], targets[targets[i].index]);
++    return SizeLookupResult::Complete;
+   }
+ 
+   bool getInflatedFileSize(const char* path, size_t* size) const {
+@@ -40,4 +100,7 @@ class ZipFile {
+     *size = it->second;
+     return true;
+   }
++
++ private:
++  std::unordered_multimap<uint64_t, const std::pair<const std::string, uint32_t>*> entries;
+ };
+diff --git i/test/zip_file/CMakeLists.txt w/test/zip_file/CMakeLists.txt
+index 5dfd816e..2bffcade 100644
+--- i/test/zip_file/CMakeLists.txt
++++ w/test/zip_file/CMakeLists.txt
+@@ -11,6 +11,7 @@ target_include_directories(ZipFileTest PRIVATE
+   ${REPO_ROOT}/lib/ZipFile
+   ${REPO_ROOT}/lib/Epub
+   ${REPO_ROOT}/lib/Memory
++  ${REPO_ROOT}/lib/Serialization
+   ${REPO_ROOT}/lib/hal
+   ${REPO_ROOT}/lib/miniz/src
+ )
+diff --git i/test/zip_file/ZipFileTest.cpp w/test/zip_file/ZipFileTest.cpp
+index 8d22af4f..25f5f3a7 100644
+--- i/test/zip_file/ZipFileTest.cpp
++++ w/test/zip_file/ZipFileTest.cpp
+@@ -291,26 +291,209 @@ TEST_F(ZipFileTest, ReportsCloseFailureAndRemainsReusable) {
+   EXPECT_TRUE(zip.close());
+ }
+ 
+-TEST_F(ZipFileTest, BatchSizeLookupRejectsFailedOrShortNameReads) {
++TEST_F(ZipFileTest, BatchSizeLookupHandlesFailedAndShortBufferedReads) {
+   ZipBuilder builder;
+   builder.addStored("alpha", "short").addStored("bravo", "a much longer payload");
+   for (const bool shortRead : {false, true}) {
+     install(builder);
+     ZipFile zip(path);
+     ASSERT_TRUE(zip.open());
+-    std::deque<ZipFile::SizeTarget> targets = {{ZipFile::fnvHash64("alpha", 5), 5, 0},
+-                                               {ZipFile::fnvHash64("bravo", 5), 5, 1}};
+-    std::sort(targets.begin(), targets.end(),
++    ZipFile::SizeTarget targets[] = {{ZipFile::fnvHash64("alpha", 5), 5, 0, 0, false},
++                                     {ZipFile::fnvHash64("bravo", 5), 5, 1, 0, 0, false}};
++    std::sort(std::begin(targets), std::end(targets),
+               [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
+-    std::deque<uint32_t> sizes(2, 0);
+-    const size_t secondName = centralDirOffset + 46 + 5 + 46;
+     if (shortRead)
+-      HalFile::shortReadOffset = secondName;
++      HalFile::shortReadOffset = centralDirOffset;
+     else
+-      HalFile::failReadOffset = secondName;
+-    EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), -1);
+-    EXPECT_EQ(sizes[0], 5u);
+-    EXPECT_EQ(sizes[1], 0u);
++      HalFile::failReadOffset = centralDirOffset;
++    const auto match = [](const ZipFile::SizeTarget&, std::string_view, void*) { return ZipFile::SizeMatch::Match; };
++    EXPECT_EQ(zip.fillUncompressedSizes(targets, 2, match, nullptr),
++              shortRead ? ZipFile::SizeLookupResult::Complete : ZipFile::SizeLookupResult::Error);
++  }
++}
++
++TEST_F(ZipFileTest, BatchSizesVerifyNamesAndRejectDuplicateEntries) {
++  ZipBuilder builder;
++  builder.addStored("alpha", "").addStored("alpha", "different").addStored("bravo", "123");
++  install(builder);
++  ZipFile zip(path);
++  ZipFile::SizeTarget targets[] = {{ZipFile::fnvHash64("alpha", 5), 5, 0, 0, false},
++                                   {ZipFile::fnvHash64("bravo", 5), 5, 1, 0, 0, false}};
++  std::sort(std::begin(targets), std::end(targets),
++            [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
++  const auto match = [](const ZipFile::SizeTarget& target, std::string_view name, void*) {
++    return name == (target.index == 0 ? "alpha" : "bravo") ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  };
++  EXPECT_EQ(zip.fillUncompressedSizes(targets, 2, match, nullptr), ZipFile::SizeLookupResult::Retry);
++  const auto alpha = std::find_if(std::begin(targets), std::end(targets), [](const auto& t) { return t.index == 0; });
++  ASSERT_NE(alpha, std::end(targets));
++  EXPECT_TRUE(alpha->found);
++  EXPECT_EQ(alpha->size, 0u);
++}
++
++TEST_F(ZipFileTest, BatchHashMatchRequiresExactName) {
++  ZipBuilder builder;
++  builder.addStored("alpha", "abc");
++  install(builder);
++  ZipFile zip(path);
++  const uint64_t hash = ZipFile::fnvHash64("alpha", 5);
++  ZipFile::SizeTarget targets[] = {{hash, 5, 0, 0, false}, {hash, 5, 1, 0, 0, false}};
++  const auto match = [](const ZipFile::SizeTarget& target, std::string_view name, void*) {
++    return name == (target.index == 0 ? "alpha" : "bravo") ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  };
++  EXPECT_EQ(zip.fillUncompressedSizes(targets, 2, match, nullptr), ZipFile::SizeLookupResult::Missing);
++  EXPECT_TRUE(targets[0].found);
++  EXPECT_EQ(targets[0].size, 3u);
++  EXPECT_FALSE(targets[1].found);
++}
++
++TEST_F(ZipFileTest, BatchRetainsCursorForLaterDuplicateLookup) {
++  ZipBuilder builder;
++  builder.addStored("alpha", "a").addStored("duplicate", "x").addStored("middle", "m").addStored("duplicate", "three");
++  install(builder);
++  ZipFile baseline(path);
++  ZipFile candidate(path);
++  ASSERT_TRUE(baseline.open());
++  ASSERT_TRUE(candidate.open());
++  size_t expected = 0;
++  ASSERT_TRUE(baseline.getInflatedFileSize("alpha", &expected));
++  ASSERT_TRUE(baseline.getInflatedFileSize("middle", &expected));
++  ZipFile::SizeTarget first[] = {{ZipFile::fnvHash64("alpha", 5), 5, 0, 0, false},
++                                 {ZipFile::fnvHash64("middle", 6), 6, 1, 0, 0, false}};
++  std::sort(std::begin(first), std::end(first),
++            [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
++  const auto match = [](const ZipFile::SizeTarget& target, std::string_view name, void*) {
++    const char* expectedName = target.index == 0 ? "alpha" : "middle";
++    return name == expectedName ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  };
++  ASSERT_EQ(candidate.fillUncompressedSizes(first, 2, match, nullptr), ZipFile::SizeLookupResult::Complete);
++  ZipFile::SizeTarget duplicate[] = {{ZipFile::fnvHash64("duplicate", 9), 9, 0, 0, false}};
++  const auto duplicateMatch = [](const ZipFile::SizeTarget&, std::string_view, void*) {
++    return ZipFile::SizeMatch::Match;
++  };
++  ASSERT_EQ(candidate.fillUncompressedSizes(duplicate, 1, duplicateMatch, nullptr), ZipFile::SizeLookupResult::Retry);
++  size_t actual = 0;
++  ASSERT_TRUE(baseline.getInflatedFileSize("duplicate", &expected));
++  ASSERT_TRUE(candidate.getInflatedFileSize("duplicate", &actual));
++  EXPECT_EQ(actual, expected);
++  EXPECT_EQ(actual, 5u);
++}
++
++TEST_F(ZipFileTest, SequentialProbeMatchesDuplicateCursorAndCachedName) {
++  ZipBuilder builder;
++  builder.addStored("alpha", "a")
++      .addStored("duplicate", "x")
++      .addStored("middle", "mm")
++      .addStored("duplicate", "three")
++      .addStored("bravo", "bbbb");
++  install(builder);
++  std::vector<std::string> names = {"alpha", "duplicate", "middle", "duplicate", "duplicate", "bravo"};
++  ZipFile baseline(path), candidate(path);
++  ASSERT_TRUE(baseline.open());
++  ASSERT_TRUE(candidate.open());
++  std::vector<size_t> expected;
++  std::vector<ZipFile::SizeTarget> targets;
++  for (size_t i = 0; i < names.size(); ++i) {
++    size_t size = 0;
++    ASSERT_TRUE(baseline.getInflatedFileSize(names[i].c_str(), &size));
++    expected.push_back(size);
++    targets.push_back({ZipFile::fnvHash64(names[i].data(), names[i].size()), static_cast<uint16_t>(names[i].size()),
++                       static_cast<uint16_t>(i), 0, 0, false});
++  }
++  const auto match = [](const ZipFile::SizeTarget& target, std::string_view value, void* context) {
++    const auto& paths = *static_cast<const std::vector<std::string>*>(context);
++    return value == paths[target.index] ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  };
++  ASSERT_EQ(candidate.trySequentialSizes(targets.data(), targets.size(), match, &names),
++            ZipFile::SizeLookupResult::Complete);
++  for (size_t i = 0; i < names.size(); ++i) EXPECT_EQ(targets[i].size, expected[i]);
++  size_t size = 0;
++  ASSERT_TRUE(candidate.getInflatedFileSize("bravo", &size));
++  EXPECT_EQ(size, expected.back());
++}
++
++TEST_F(ZipFileTest, AbandonedSequentialProbePreservesPreviousCursor) {
++  ZipBuilder builder;
++  builder.addStored("first", "1").addStored("duplicate", "a");
++  for (int i = 0; i < 150; ++i) builder.addStored("entry" + std::to_string(i), "z");
++  builder.addStored("duplicate", "other");
++  install(builder);
++  ZipFile candidate(path);
++  ASSERT_TRUE(candidate.open());
++  std::vector<std::string> names = {"first", "absent"};
++  ZipFile::SizeTarget targets[] = {{ZipFile::fnvHash64("first", 5), 5, 0, 0, false},
++                                   {ZipFile::fnvHash64("absent", 6), 6, 1, 0, 0, false}};
++  const auto match = [](const ZipFile::SizeTarget& target, std::string_view value, void* context) {
++    const auto& paths = *static_cast<const std::vector<std::string>*>(context);
++    return value == paths[target.index] ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++  };
++  EXPECT_EQ(candidate.trySequentialSizes(targets, 2, match, &names), ZipFile::SizeLookupResult::Retry);
++  size_t size = 0;
++  ASSERT_TRUE(candidate.getInflatedFileSize("duplicate", &size));
++  EXPECT_EQ(size, 1u);
++}
++
++TEST_F(ZipFileTest, SequentialProbeFailureLeavesCursorUnchanged) {
++  ZipBuilder builder;
++  builder.addStored("first", "1").addStored("duplicate", "a").addStored("duplicate", "other");
++  install(builder);
++  ZipFile candidate(path);
++  ASSERT_TRUE(candidate.open());
++  ZipFile::SizeTarget target{ZipFile::fnvHash64("first", 5), 5, 0, 0, false};
++  const auto fail = [](const ZipFile::SizeTarget&, std::string_view, void*) { return ZipFile::SizeMatch::Error; };
++  EXPECT_EQ(candidate.trySequentialSizes(&target, 1, fail, nullptr), ZipFile::SizeLookupResult::Error);
++  size_t size = 0;
++  ASSERT_TRUE(candidate.getInflatedFileSize("duplicate", &size));
++  EXPECT_EQ(size, 1u);
++}
++
++TEST_F(ZipFileTest, AdaptiveSizesMatchSequentialLookupAcrossDuplicateOrders) {
++  ZipBuilder builder;
++  for (int i = 0; i < 36; ++i) builder.addStored("chapter" + std::to_string(i % 12), std::string(i + 1, 'x'));
++  install(builder);
++  uint32_t random = 0x239ab4c1;
++  for (int trial = 0; trial < 80; ++trial) {
++    ZipFile baseline(path), candidate(path);
++    ASSERT_TRUE(baseline.open());
++    ASSERT_TRUE(candidate.open());
++    std::vector<std::string> names;
++    std::vector<size_t> expected;
++    std::vector<ZipFile::SizeTarget> targets;
++    for (int i = 0; i < 24; ++i) {
++      random = random * 1664525u + 1013904223u;
++      names.push_back("chapter" + std::to_string((random >> 8) % 12));
++      size_t size = 0;
++      ASSERT_TRUE(baseline.getInflatedFileSize(names.back().c_str(), &size));
++      expected.push_back(size);
++      targets.push_back({ZipFile::fnvHash64(names.back().data(), names.back().size()),
++                         static_cast<uint16_t>(names.back().size()), static_cast<uint16_t>(i), 0, 0, false});
++    }
++    const auto match = [](const ZipFile::SizeTarget& target, std::string_view value, void* context) {
++      const auto& paths = *static_cast<const std::vector<std::string>*>(context);
++      return value == paths[target.index] ? ZipFile::SizeMatch::Match : ZipFile::SizeMatch::Different;
++    };
++    auto result = candidate.trySequentialSizes(targets.data(), targets.size(), match, &names);
++    if (result == ZipFile::SizeLookupResult::Retry) {
++      for (auto& target : targets) target.found = false;
++      std::sort(targets.begin(), targets.end(),
++                [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
++      result = candidate.fillUncompressedSizes(targets.data(), targets.size(), match, &names);
++      std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
++    }
++    if (result == ZipFile::SizeLookupResult::Retry) {
++      for (size_t i = 0; i < names.size(); ++i) {
++        size_t size = 0;
++        ASSERT_TRUE(candidate.getInflatedFileSize(names[i].c_str(), &size));
++        EXPECT_EQ(size, expected[i]) << "trial " << trial << " target " << i;
++      }
++    } else {
++      ASSERT_EQ(result, ZipFile::SizeLookupResult::Complete);
++      for (size_t i = 0; i < names.size(); ++i) EXPECT_EQ(targets[i].size, expected[i]) << "trial " << trial;
++    }
++    size_t expectedNext = 0, actualNext = 0;
++    ASSERT_TRUE(baseline.getInflatedFileSize("chapter3", &expectedNext));
++    ASSERT_TRUE(candidate.getInflatedFileSize("chapter3", &actualNext));
++    EXPECT_EQ(actualNext, expectedNext) << "trial " << trial;
+   }
+ }
+ 

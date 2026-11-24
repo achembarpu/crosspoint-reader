@@ -1,0 +1,111 @@
+diff --git i/lib/Epub/Epub/BookMetadataCache.cpp w/lib/Epub/Epub/BookMetadataCache.cpp
+index dd2d2197..91adbebd 100644
+--- i/lib/Epub/Epub/BookMetadataCache.cpp
++++ w/lib/Epub/Epub/BookMetadataCache.cpp
+@@ -461,6 +461,10 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
+ /* ============= READING / LOADING FUNCTIONS ================ */
+ 
+ bool BookMetadataCache::load() {
++  loaded = false;
++  windowFirst = -1;
++  windowStarts.clear();
++  bookSize = 0;
+   if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
+     return false;
+   }
+@@ -490,10 +494,29 @@ bool BookMetadataCache::load() {
+   windowFirst = -1;
+   windowStarts.reserve((spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW);
+   const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
+-  bookFile.seek(lutOffset + lutSize);
++  const size_t fileSize = bookFile.size();
++  if (lutOffset > fileSize || lutSize > fileSize - lutOffset || !bookFile.seek(lutOffset + lutSize)) {
++    bookFile.close();
++    return false;
++  }
+   for (uint16_t i = 0; i < spineCount; i++) {
+     if (i % SIZE_WINDOW == 0) windowStarts.push_back(bookSize);
+-    bookSize = readSpineEntry(bookFile).cumulativeSize;
++    uint32_t hrefLength = 0;
++    if (bookFile.read(&hrefLength, sizeof(hrefLength)) != sizeof(hrefLength)) {
++      bookFile.close();
++      return false;
++    }
++    const size_t hrefStart = bookFile.position();
++    // The cumulative size and TOC index follow the href, in that order.
++    constexpr size_t trailingBytes = sizeof(uint32_t) + sizeof(int16_t);
++    uint8_t trailing[trailingBytes];
++    if (hrefStart > fileSize || fileSize - hrefStart < trailingBytes ||
++        hrefLength > fileSize - hrefStart - trailingBytes || !bookFile.seek(hrefStart + hrefLength) ||
++        bookFile.read(trailing, sizeof(trailing)) != sizeof(trailing)) {
++      bookFile.close();
++      return false;
++    }
++    memcpy(&bookSize, trailing, sizeof(bookSize));
+   }
+ 
+   loaded = true;
+diff --git i/test/book_metadata_cache/BookMetadataCacheTest.cpp w/test/book_metadata_cache/BookMetadataCacheTest.cpp
+index 2e7a2210..43e8a2cc 100644
+--- i/test/book_metadata_cache/BookMetadataCacheTest.cpp
++++ w/test/book_metadata_cache/BookMetadataCacheTest.cpp
+@@ -109,6 +109,54 @@ TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
+   EXPECT_LE(resident[1], resident[0] + 1024) << "30 chapters: " << resident[0] << " B";
+ }
+ 
++TEST(BookMetadataCacheReader, LoadingChapterSizesDoesNotAllocateEachHref) {
++  const auto sizes = buildBook(cacheDir(), 100);
++  BookMetadataCache cache(cacheDir());
++  HalFileTest::readBytes = 0;
++  heap::allocations = 0;
++  heap::counting = true;
++  const bool loaded = cache.load();
++  heap::counting = false;
++  const size_t bytes = HalFileTest::readBytes;
++  const size_t allocations = heap::allocations;
++  ASSERT_TRUE(loaded);
++  for (size_t i = 0; i < sizes.size(); ++i) EXPECT_EQ(cache.getCumulativeSize(i), sizes[i]);
++  std::printf("load chapter sizes: %zu bytes, %zu allocations\n", bytes, allocations);
++  EXPECT_LT(allocations, 10u);
++}
++
++TEST(BookMetadataCacheReader, FailedReloadDoesNotExposeStaleSizes) {
++  const std::string dir = cacheDir();
++  const auto sizes = buildBook(dir, 4);
++  BookMetadataCache cache(dir);
++  ASSERT_TRUE(cache.load());
++  EXPECT_EQ(cache.getCumulativeSize(1), sizes[1]);
++  HalFileTest::failNextSeek = true;
++  EXPECT_FALSE(cache.load());
++  EXPECT_FALSE(cache.isLoaded());
++  EXPECT_EQ(cache.getCumulativeSize(1), 0u);
++  ASSERT_TRUE(cache.load());
++  EXPECT_EQ(cache.getCumulativeSize(1), sizes[1]);
++
++  const std::string path = dir + "/book.bin";
++  std::ifstream in(path, std::ios::binary);
++  const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++  const size_t href = bytes.find(chapterHref(1));
++  ASSERT_NE(href, std::string::npos);
++  ASSERT_GE(href, sizeof(uint32_t));
++  in.close();
++  {
++    std::fstream out(path, std::ios::in | std::ios::out | std::ios::binary);
++    const uint32_t invalidLength = UINT32_MAX;
++    out.seekp(static_cast<std::streamoff>(href - sizeof(invalidLength)));
++    out.write(reinterpret_cast<const char*>(&invalidLength), sizeof(invalidLength));
++    ASSERT_TRUE(out);
++  }
++  EXPECT_FALSE(cache.load());
++  EXPECT_FALSE(cache.isLoaded());
++  EXPECT_EQ(cache.getCumulativeSize(1), 0u);
++}
++
+ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedStrings) {
+   const std::string dir = cacheDir();
+   std::filesystem::remove_all(dir);
+@@ -282,3 +330,4 @@ TEST(BookMetadataCacheSizes, SpineIndexForSizeMatchesLinearScan) {
+     }
+   }
+ }
++

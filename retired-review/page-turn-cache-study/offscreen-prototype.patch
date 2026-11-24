@@ -1,0 +1,52 @@
+--- baseline/EpubReaderActivity.cpp
++++ PROTOTYPE-do-not-ship/EpubReaderActivity.cpp
+@@ -2583,8 +2583,49 @@
+     renderer.clearScreen();
+   }
+ 
++  // PROTOTYPE - capture the live background before the B/W page body.
++  auto studyBackground = makeUniqueNoThrow<uint8_t[]>(renderer.getBufferSize());
++  if (studyBackground) memcpy(studyBackground.get(), renderer.getFrameBuffer(), renderer.getBufferSize());
+   drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
++  // PROTOTYPE - DO NOT SHIP: compare an offscreen render with the live page body.
++  {
++    const size_t bytes = renderer.getBufferSize();
++    auto offscreen = makeUniqueNoThrow<uint8_t[]>(bytes);
++    if (offscreen) {
++      const auto start = millis();
++      renderer.beginStripTarget(offscreen.get(), 0, renderer.getDisplayHeight());
++      if (studyBackground) memcpy(offscreen.get(), studyBackground.get(), bytes); else renderer.clearScreen();
++      drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
++      page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
++      renderer.endStripTarget();
++      size_t different=0, first=bytes, last=0;
++      for (size_t n=0; n<bytes; ++n) if (renderer.getFrameBuffer()[n]!=offscreen[n]) {++different; if (first==bytes) first=n; last=n;}
++      LOG_DBG("ERS", "STUDY offscreen bw different=%u first=%u last=%u images=%d ms=%lu", static_cast<unsigned>(different), static_cast<unsigned>(first), static_cast<unsigned>(last), page->hasImages(), millis()-start);
++      auto banded = makeUniqueNoThrow<uint8_t[]>(bytes);
++      if (banded && needsAnyGrayscale) {
++        for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
++          renderer.setRenderMode(mode);
++          const auto grayStart = millis();
++          renderer.beginStripTarget(offscreen.get(), 0, renderer.getDisplayHeight());
++          renderer.clearScreen(0x00);
++          renderGrayscalePass();
++          renderer.endStripTarget();
++          const auto fullMs = millis()-grayStart;
++          const auto bandStart = millis();
++          for (int y=0; y<renderer.getDisplayHeight(); y+=80) {
++            const int rows = std::min(80, renderer.getDisplayHeight()-y);
++            renderer.beginStripTarget(banded.get()+static_cast<size_t>(y)*renderer.getDisplayWidthBytes(), y, rows);
++            renderer.clearScreen(0x00);
++            renderGrayscalePass();
++            renderer.endStripTarget();
++          }
++          LOG_DBG("ERS", "STUDY offscreen gray different=%d images=%d full=%lu banded=%lu", memcmp(offscreen.get(),banded.get(),bytes)!=0, page->hasImages(), fullMs, millis()-bandStart);
++        }
++        renderer.setRenderMode(GfxRenderer::BW);
++      }
++    }
++  }
+   renderStatusBar(&chapterTitle);
+   const auto tBwRender = millis();
+   if (!absoluteImageGrayscale && !BoardConfig::isEegoA4()) chapterTitle.reset();
