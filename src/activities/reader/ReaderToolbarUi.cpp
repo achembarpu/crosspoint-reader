@@ -324,7 +324,7 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const int pageRows = nav_.pageRows();
   const int totalPages = pageRows > 0 ? (count + pageRows - 1) / pageRows : 0;
   if (totalPages > 1) {
-    char buf[16];
+    char buf[24];
     // The viewport stops at count - pageRows so the last page stays full; a
     // partly-advanced top is already the next page (7 rows, 5 per page: top 2
     // is page 2/2, not 1/2).
