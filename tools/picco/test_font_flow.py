@@ -7,6 +7,7 @@ Run after `mise run build-sim`: python3 /path/to/test_picco_font_flow.py \
 Artifacts are retained in a temporary directory printed on success and failure.
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -187,7 +188,8 @@ def main():
 
         catalog_url = 'http://opds.invalid/root'
         catalog_routes = {'unmatched': 'fail', 'routes': [{
-            'method': 'GET', 'url': catalog_url, 'headers': {'Content-Type': 'application/opds+json'},
+            'method': 'GET', 'url': catalog_url, 'request_headers': {'X-Catalog-Token': 'test-token'},
+            'headers': {'Content-Type': 'application/opds+json'},
             'body': {'metadata': {'title': 'Fixture Catalog'}, 'publications': [{
                 'metadata': {'title': 'Fixture Book', 'author': 'Fixture Author'},
                 'links': [{'rel': 'http://opds-spec.org/acquisition/open-access',
@@ -196,8 +198,13 @@ def main():
         }]}
 
         def seed_catalog(sd):
+            # The simulator's fixed MAC is the XOR key for stored header values.
+            key = bytes.fromhex('deadbeef0001')
+            value = b'test-token'
+            encoded = base64.b64encode(bytes(c ^ key[i % len(key)] for i, c in enumerate(value))).decode()
             (sd / '.crosspoint' / 'opds.json').write_text(json.dumps({
-                'servers': [{'name': 'Test Catalog', 'url': catalog_url}],
+                'servers': [{'name': 'Test Catalog', 'url': 'opds.invalid/root',
+                             'headers': [{'name': 'X-Catalog-Token', 'value_obf': encoded}]}],
             }))
 
         cross_tool = run(root, artifacts, 'opds-and-transfer', catalog_routes, [
