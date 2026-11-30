@@ -70,18 +70,23 @@ std::string KOReaderDocumentId::calculate(const std::string& filePath) {
 
     // Seek to offset
     if (!file.seekSet(offset)) {
-      LOG_DBG("KODoc", "Failed to seek to offset %zu", offset);
-      continue;
+      LOG_ERR("KODoc", "Failed to seek to offset %zu", offset);
+      return "";
     }
 
     // Read up to CHUNK_SIZE bytes
     const size_t bytesToRead = std::min(CHUNK_SIZE, fileSize - offset);
-    const size_t bytesRead = file.read(buffer, bytesToRead);
-
-    if (bytesRead > 0) {
-      md5.add(buffer, bytesRead);
-      totalBytesRead += bytesRead;
+    size_t readTotal = 0;
+    while (readTotal < bytesToRead) {
+      const int bytesRead = file.read(buffer + readTotal, bytesToRead - readTotal);
+      if (bytesRead <= 0 || static_cast<size_t>(bytesRead) > bytesToRead - readTotal) {
+        LOG_ERR("KODoc", "Read failed at offset %zu", offset + readTotal);
+        return "";
+      }
+      readTotal += static_cast<size_t>(bytesRead);
     }
+    md5.add(buffer, readTotal);
+    totalBytesRead += readTotal;
   }
 
   // Calculate final hash

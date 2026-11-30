@@ -353,6 +353,15 @@ void KOReaderSyncActivity::performSync() {
 }
 
 void KOReaderSyncActivity::performUpload() {
+  if (documentHash.empty()) {
+    {
+      RenderLock lock(*this);
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_HASH_FAILED);
+    }
+    requestUpdate(true);
+    return;
+  }
   {
     RenderLock lock(*this);
     state = UPLOADING;
