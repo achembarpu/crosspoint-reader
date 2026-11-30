@@ -233,6 +233,25 @@ def run(binary, repo, root):
             else:
                 raise RuntimeError(f"simulator HTTP did not start; see {log_path}")
 
+            # The old fixed-size response truncated oversized entries, making
+            # the entire array invalid. Secrets must remain omitted while the
+            # complete long entry and the following entry are streamed.
+            long_name = "Catalog " + "x" * 700
+            for entry in ({"name": long_name, "url": "https://example.invalid/feed", "username": "reader",
+                           "password": "private-password", "headers": [{"name": "X-Token", "value": "private-token"}]},
+                          {"name": "Second", "url": "https://example.invalid/other"}):
+                status, body = request("/api/opds", "POST", json.dumps(entry).encode(),
+                                       {"Content-Type": "application/json"})
+                check(status == 200, f"OPDS setup failed: {status} {body[:200]!r}")
+            status, body = request("/api/opds")
+            check(status == 200, f"OPDS list failed: {status}")
+            catalogs = json.loads(body)
+            check([entry["name"] for entry in catalogs] == [long_name, "Second"], "OPDS list lost an entry")
+            check(catalogs[0]["hasPassword"] and catalogs[0]["headers"][0]["hasValue"], "secret flags missing")
+            check(b"private-password" not in body and b"private-token" not in body, "OPDS secrets were exposed")
+            status, body = request("/api/wifi")
+            check(status == 200 and isinstance(json.loads(body), list), "Wi-Fi list is not a JSON array")
+
             data = dav.read_bytes()
             put_headers = {"Content-Type": "application/epub+zip"}
             status, body = request("/books/sample.epub", "PUT", dav.read_bytes(), put_headers)
