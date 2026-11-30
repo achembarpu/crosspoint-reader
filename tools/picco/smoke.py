@@ -131,6 +131,30 @@ def main() -> None:
         "1500:TAP:400,740", "0:WAIT:SCREEN:.*Return to previous position",
         "500:TAP:150,390", "0:WAIT:SCREEN:.*Test.*Link.*1/6", "500:QUIT",
     ], [r"Restoring position .*page 0"], [], link_fixture)
+    duplicate_links = root / "duplicate-link-names.epub"
+    with zipfile.ZipFile(duplicate_links, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        book.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" '
+                      'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+                      '<rootfile full-path="book.opf" media-type="application/oebps-package+xml"/>'
+                      '</rootfiles></container>')
+        book.writestr("book.opf", '<?xml version="1.0"?><package version="2.0" '
+                      'xmlns="http://www.idpf.org/2007/opf" unique-identifier="id">'
+                      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Link Test</dc:title>'
+                      '<dc:identifier id="id">link-test</dc:identifier><dc:language>en</dc:language></metadata>'
+                      '<manifest><item id="intro" href="intro.xhtml" media-type="application/xhtml+xml"/>'
+                      '<item id="a" href="A/chapter.xhtml" media-type="application/xhtml+xml"/>'
+                      '<item id="b" href="B/chapter.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                      '<spine><itemref idref="intro"/><itemref idref="a"/><itemref idref="b"/></spine></package>')
+        for path, body in (("intro.xhtml", '<a href="B/chapter.xhtml#target">Open target</a>'),
+                           ("A/chapter.xhtml", '<p id="target">WRONG CHAPTER</p>'),
+                           ("B/chapter.xhtml", '<p id="target">RIGHT CHAPTER</p>')):
+            book.writestr(path, f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>')
+    run_scenario(root, "reader-duplicate-link", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+        "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*Open.*target", "500:TAP:80,35", "0:WAIT:SCREEN:.*RIGHT.*CHAPTER", "500:QUIT",
+    ], [r"Navigated to spine 2"], [], duplicate_links)
     run_scenario(root, "reader-auto-turn-menu", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
