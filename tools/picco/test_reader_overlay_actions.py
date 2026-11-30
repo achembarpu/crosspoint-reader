@@ -2,6 +2,7 @@
 """Exercise reader overlay actions that replace the stored page snapshot."""
 
 import json
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -53,6 +54,21 @@ def main() -> None:
     smoke.run_scenario(root, "size", size_popup + ["500:TAP:230,454", "2500:QUIT"], [], [])
     settings = json.loads((root / "size/sd/.crosspoint/settings.json").read_text())
     assert settings["fontSize"] == 16
+
+    # Vector fonts offer fifteen sizes, more than fit in the dialog. Swipe to
+    # the last row and choose it while the reader's deferred callback is used.
+    sd = root / "size-scroll/sd"
+    (sd / ".crosspoint").mkdir(parents=True)
+    font_dir = sd / ".fonts/ScrollProbe"
+    font_dir.mkdir(parents=True)
+    for font in (smoke.ROOT / "lib/EpdFont/builtinFonts/source/NotoSans").glob("*.ttf"):
+        shutil.copyfile(font, font_dir / font.name)
+    (sd / ".crosspoint/settings.json").write_text(json.dumps({"sdFontFamilyName": "ScrollProbe", "fontSize": 14}))
+    smoke.run_scenario(root, "size-scroll", size_popup + [
+        "500:SWIPE:240,650,240,250,300", "0:WAIT:SCREEN:.*22 pt", "500:TAP:230,730", "2500:QUIT",
+    ], [], [])
+    settings = json.loads((sd / ".crosspoint/settings.json").read_text())
+    assert settings["fontSize"] == 22
 
     smoke.run_scenario(root, "size-cancel", size_popup + ["500:TAP:10,10", "2500:QUIT"], [], [])
     settings_file = root / "size-cancel/sd/.crosspoint/settings.json"
