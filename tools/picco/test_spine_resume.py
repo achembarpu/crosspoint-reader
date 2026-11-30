@@ -2,6 +2,7 @@
 """Verify first-open and saved-position behavior for an EPUB text reference."""
 
 import shutil
+import json
 import struct
 import tempfile
 import zipfile
@@ -136,6 +137,21 @@ def main() -> None:
         log = (root / label / "simulator.log").read_text()
         if log.index("Progress saved:") > log.index("Cache not found, building"):
             raise RuntimeError(f"{label}: old position was not saved before rebuilding")
+
+    # A thick status bar needs its own space in addition to the chosen margin.
+    # Compare section viewports so the check does not depend on glyph pixels.
+    heights = []
+    for label, bar in (("margin-no-bar", 2), ("margin-thick-bar", 1)):
+        sd = root / label / "sd"
+        (sd / ".crosspoint").mkdir(parents=True)
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "screenMargin": 40, "statusBarProgressBar": bar, "statusBarProgressBarThickness": 2}))
+        run_scenario(root, label, enter + ["0:WAIT:SCREEN:.*Short Chapter", "1000:QUIT"], [], [])
+        cache, = (sd / ".crosspoint").glob("epub_*")
+        header = published_section(cache, 0).read_bytes()[:44]
+        heights.append(struct.unpack_from("<H", header, 14)[0])
+    if heights[0] - heights[1] < 6:
+        raise RuntimeError(f"thick progress bar did not reserve space below the margin: {heights}")
 
 
 if __name__ == "__main__":
