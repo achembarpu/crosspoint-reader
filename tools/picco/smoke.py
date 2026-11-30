@@ -155,6 +155,27 @@ def main() -> None:
         "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*Open.*target", "500:TAP:80,35", "0:WAIT:SCREEN:.*RIGHT.*CHAPTER", "500:QUIT",
     ], [r"Navigated to spine 2"], [], duplicate_links)
+    # An unsupported combining mark must not stamp the replacement glyph over
+    # its base; compare actual page pixels against the unmarked text.
+    mark_images = []
+    for name, mark in (("plain", ""), ("missing-mark", "\u20dd")):
+        fixture = root / f"{name}.epub"
+        with zipfile.ZipFile(FIXTURE) as source, zipfile.ZipFile(fixture, "w") as target:
+            for entry in source.infolist():
+                data = source.read(entry.filename)
+                if entry.filename == "OEBPS/chapter0.xhtml":
+                    data = ('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Alpha' + mark +
+                            '</p></body></html>').encode()
+                target.writestr(entry, data)
+        run_scenario(root, name, [
+            "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+            "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+            "0:WAIT:SCREEN:.*Alpha", "700:SHOT:{output}/page.bmp", "1100:QUIT",
+        ], [], [], fixture)
+        with Image.open(root / name / "page.bmp") as page:
+            mark_images.append(page.convert("1"))
+    if ImageChops.difference(*mark_images).getbbox():
+        raise RuntimeError("unsupported combining mark changed the rendered page")
     run_scenario(root, "reader-auto-turn-menu", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
