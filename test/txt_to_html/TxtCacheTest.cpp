@@ -20,7 +20,7 @@ TEST(TxtCacheValidation, StorageFailuresDoNotInvalidateExistingReadingState) {
     std::ofstream(source) << "Book content";
   }
   {
-    std::ofstream(html) << "<!-- TXT_CACHE_VERSION: 1 -->\n<body>text</body>";
+    std::ofstream(html) << "<!-- TXT_CACHE_VERSION: 2 -->\n<body>text</body>";
   }
   {
     std::ofstream(cache + "/progress.bin") << "saved position";
@@ -54,7 +54,7 @@ TEST(TxtCacheValidation, StorageFailuresDoNotInvalidateExistingReadingState) {
   EXPECT_EQ(Txt::validateCache(source, cache, sourceSize + 1), Txt::CacheStatus::Invalid);
   EXPECT_EQ(contents(cache + "/sections/0.bin"), originalSection);
   {
-    std::ofstream(html, std::ios::trunc) << "old cache version";
+    std::ofstream(html, std::ios::trunc) << "<!-- TXT_CACHE_VERSION: 1 -->\n<body>text</body>";
   }
   HalFileTest::opensBeforeFailure = 1;
   EXPECT_EQ(Txt::validateCache(source, cache, sourceSize), Txt::CacheStatus::Unavailable);
