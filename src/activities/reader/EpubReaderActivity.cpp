@@ -298,7 +298,8 @@ bool EpubReaderActivity::loadBook() {
 
   bool restoredProgress = false;
   if (progressResult == ProgressFile::ReadResult::Loaded) {
-    if (dataSize <= sizeof(legacyProgress)) {
+    if (dataSize < sizeof(legacyProgress) ||
+        (dataSize == sizeof(legacyProgress) && data[10] == ProgressFile::EPUB_PAGE_PROGRESS_MARKER)) {
       std::memcpy(legacyProgress, data, dataSize);
       legacyProgressSize = dataSize;
     }
@@ -2203,6 +2204,20 @@ void EpubReaderActivity::renderBook() {
           const int previousCount = legacyProgress[4] | (legacyProgress[5] << 8);
           if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, nextPageNumber, previousCount,
                                              cachedVisibleTextOffset, cachedImagePosition)) {
+            pageReadFailed = true;
+            section.reset();
+            showBuildError(tr(STR_READING_PROGRESS_UNAVAILABLE));
+            return;
+          }
+          legacyProgressSize = 0;
+          legacyRebuildPending = false;
+        } else {
+          // Persist the source position before a successful rebuild can
+          // retire the old layout that gave meaning to the page number.
+          if (!cachedVisibleTextOffset) cachedVisibleTextOffset = oldPage->visibleTextOffset;
+          const int previousCount = legacyProgressSize >= 6 ? legacyProgress[4] | (legacyProgress[5] << 8) : 0;
+          if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, nextPageNumber, previousCount,
+                                             cachedVisibleTextOffset)) {
             pageReadFailed = true;
             section.reset();
             showBuildError(tr(STR_READING_PROGRESS_UNAVAILABLE));
