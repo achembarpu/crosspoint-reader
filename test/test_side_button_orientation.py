@@ -15,7 +15,7 @@ migration_start = settings.index('  if (doc["sideButtonFollowOrientation"].isNul
 migration = settings[migration_start:settings.index("\n  }", migration_start) + 4]
 
 reader = (ROOT / "src/activities/reader/ReaderUtils.h").read_text()
-detect_turn = reader[reader.index("struct PageTurnResult"):reader.index("struct TouchPageTurn")]
+detect_turn = reader[reader.index("struct FrontPageTurnButtons"):reader.index("struct TouchPageTurn")]
 
 stub = r"""
 #pragma once
