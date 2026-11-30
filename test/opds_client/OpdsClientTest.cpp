@@ -13,6 +13,7 @@ using namespace freeink::opds;
 struct Response {
   int status;
   std::string body;
+  std::string challenge;
 };
 
 class MockTransport : public OpdsTransport {
@@ -26,11 +27,11 @@ class MockTransport : public OpdsTransport {
     requests.push_back(auth);
     const auto& response = responses.at(index++);
     bool accepted = true;
-    if (!response.body.empty() && ((response.status >= 200 && response.status < 300) ||
-                                   (captureErrorBody && response.status == 401))) {
+    if (!response.body.empty() &&
+        ((response.status >= 200 && response.status < 300) || (captureErrorBody && response.status == 401))) {
       accepted = sink(reinterpret_cast<const uint8_t*>(response.body.data()), response.body.size());
     }
-    return {response.status >= 200 && response.status < 300 && accepted, response.status};
+    return {response.status >= 200 && response.status < 300 && accepted, response.status, response.challenge};
   }
   bool postForm(const std::string&, const std::string&, std::string&, int&) override { return false; }
   std::string resolveUrl(const std::string&, const std::string& ref) override { return ref; }
@@ -38,7 +39,7 @@ class MockTransport : public OpdsTransport {
 
 TEST(OpdsClient, ForbiddenAfterBasicChallengeIsFetchFailure) {
   MockTransport transport;
-  transport.responses = {{401, ""}, {401, R"({"error":"unauthorized"})"}, {403, ""}};
+  transport.responses = {{401, ""}, {401, R"({"error":"unauthorized"})", "Basic realm=\"catalog\""}, {403, ""}};
   OpdsClient client(transport);
   client.setServer("https://example.test/opds", "user", "password");
   OpdsFeedParser parser;
@@ -71,7 +72,8 @@ TEST(OpdsClient, RejectedMalformedChunkIsParseFailure) {
 
 TEST(OpdsClient, BasicChallengeCanLoadAtomFeed) {
   MockTransport transport;
-  transport.responses = {{401, ""}, {401, R"({"error":"unauthorized"})"},
+  transport.responses = {{401, ""},
+                         {401, R"({"error":"unauthorized"})", "Basic realm=\"catalog\""},
                          {200, "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Catalog</title></feed>"}};
   OpdsClient client(transport);
   client.setServer("https://example.test/opds", "user", "password");
@@ -79,7 +81,7 @@ TEST(OpdsClient, BasicChallengeCanLoadAtomFeed) {
   EXPECT_EQ(client.fetchFeed("https://example.test/opds", parser), OpdsClient::FetchStatus::Ok);
   EXPECT_EQ(parser.getFeedTitle(), "Catalog");
   ASSERT_EQ(transport.requests.size(), 3);
-  EXPECT_TRUE(transport.requests[0].username.empty());
+  EXPECT_EQ(transport.requests[0].username, "user");
   EXPECT_TRUE(transport.requests[1].username.empty());
   EXPECT_EQ(transport.requests[2].username, "user");
   EXPECT_EQ(transport.requests[2].password, "password");
