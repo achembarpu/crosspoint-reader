@@ -64,6 +64,19 @@ def main() -> None:
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="run-", dir=ARTIFACTS))
     print(f"Artifacts: {root}", flush=True)
+    long_title = root / "long-title.epub"
+    with zipfile.ZipFile(FIXTURE) as source, zipfile.ZipFile(long_title, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry.filename)
+            if entry.filename == "OEBPS/content.opf":
+                data = data.replace(b"Reader Menu Progress",
+                                    b"An unusually long and very distinctive book title with enough words to wrap")
+            target.writestr(entry, data)
+    run_scenario(root, "library-long-title", [
+        "0:WAIT:Entering activity: Home", "500:TAP:120,420",
+        "0:WAIT:SCREEN:.*An unusually long.*distinctive book title", "600:TAP:150,230",
+        "0:WAIT:SCREEN:.*Short Chapter.*1/5", "400:QUIT",
+    ], [], [], long_title)
     run_scenario(root, "reading", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
