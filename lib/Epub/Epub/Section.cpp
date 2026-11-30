@@ -200,7 +200,7 @@ struct SlotInspection {
 };
 
 SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec, bool ignoreLayout,
-                           bool checkAbsence = true) {
+                           bool checkAbsence = true, bool allowPrevious = false) {
   using sectionCache::LoadResult;
   SlotInspection slot;
   auto cached = Storage.open(path.c_str(), O_RDONLY);
@@ -215,6 +215,12 @@ SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec
   slot.result = !slot.hasData ? LoadResult::Rebuild
                               : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
                                                          SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout);
+  // Version 78 uses the same page encoding. Keep it readable only when
+  // recovering an old page-number position or protecting a build's input.
+  if (allowPrevious && ignoreLayout && slot.hasData && slot.result == LoadResult::Rebuild) {
+    slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 78, 204, slot.header, true)
+                                 : LoadResult::Unavailable;
+  }
   if (!cached.close()) slot.result = LoadResult::Unavailable;
   return slot;
 }
@@ -400,13 +406,13 @@ bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
   if (!hasPublishedCache_) {
     // Keep an older layout readable until the new layout closes, even when
     // rendering settings changed or this caller has not loaded the section.
-    const auto current = inspectSlot(filePath, spec, true);
+    const auto current = inspectSlot(filePath, spec, true, true, true);
     if (current.result == LoadResult::Unavailable) return false;
     if (current.result == LoadResult::Loaded) {
       hasPublishedCache_ = true;
     } else {
       auto other = otherSlotPath();
-      const auto peer = inspectSlot(other, spec, true);
+      const auto peer = inspectSlot(other, spec, true, true, true);
       if (peer.result == LoadResult::Unavailable) return false;
       if (peer.result == LoadResult::Loaded) {
         filePath.swap(other);
@@ -1125,9 +1131,9 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
 std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const {
   if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
   using sectionCache::LoadResult;
-  const auto known = inspectSlot(filePath, spec, true);
+  const auto known = inspectSlot(filePath, spec, true, true, true);
   const auto peerPath = otherSlotPath();
-  const auto peer = inspectSlot(peerPath, spec, true);
+  const auto peer = inspectSlot(peerPath, spec, true, true, true);
   if (known.result == LoadResult::Unavailable || peer.result == LoadResult::Unavailable) return nullptr;
   // An old page-number position does not identify its layout. If both
   // slots survived publication, never guess which layout owned that page.
