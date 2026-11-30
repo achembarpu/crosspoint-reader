@@ -709,11 +709,10 @@ void FontDownloadActivity::performFamilyDownload(ManifestFamily& family) {
       const ManifestFile* file;
     } validation{this, &file};
 
+    unsigned long lastProgressRepaintMs = millis();
     auto result = HttpDownloader::downloadToFile(
         downloadUrl_, destPath,
-        [this](size_t downloaded, size_t total) {
-          fileProgress_ = downloaded;
-          fileTotal_ = total;
+        [this, &lastProgressRepaintMs](size_t downloaded, size_t total) {
           mappedInput.update(true);
           if (mappedInput.isPressed(MappedInputManager::Button::Back) ||
               mappedInput.wasPressed(MappedInputManager::Button::Back)) {
@@ -725,10 +724,16 @@ void FontDownloadActivity::performFamilyDownload(ManifestFamily& family) {
             cancelRequested_ = true;
             goHomeRequested_ = true;
           }
-          // Progress arrives on every chunk, and each fast repaint drives the
-          // screen's black pixels again; repaint at most every 5 s.
-          if (millis() - lastProgressRepaintMs_ >= 5000) {
-            lastProgressRepaintMs_ = millis();
+          // Keep input responsive on every chunk, but avoid repeatedly driving
+          // the same e-ink pixels while a large font is downloading.
+          const unsigned long now = millis();
+          if (now - lastProgressRepaintMs >= 5000) {
+            {
+              RenderLock lock(*this);
+              fileProgress_ = downloaded;
+              fileTotal_ = total;
+            }
+            lastProgressRepaintMs = now;
             requestUpdate(true);
           }
         },
