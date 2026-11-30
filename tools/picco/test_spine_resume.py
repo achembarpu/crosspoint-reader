@@ -7,9 +7,11 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from PIL import Image, ImageChops
+
 from section_fixture import published_section
 
-from progress_fixture import seed_legacy_progress
+from progress_fixture import read_saved_progress, seed_legacy_progress
 
 from smoke import ARTIFACTS, run_scenario
 
@@ -101,6 +103,39 @@ def main() -> None:
     run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
     if progress.read_bytes() != b"\0\0\0":
         raise RuntimeError("invalid progress was overwritten")
+
+    # Version 78 has the same page encoding as 79. Seed it from a real
+    # section and exercise old page-only positions through the rebuild.
+    enter = ["0:WAIT:Entering activity: Home", "200:TAP:180,345",
+             "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
+             "0:WAIT:SCREEN:.*sample", "200:TAP:150,140"]
+    run_scenario(root, "upgrade-source", enter + ["0:WAIT:SCREEN:.*1/5", "400:DOWN",
+                 "0:WAIT:SCREEN:.*2/5", "600:SHOT:{output}/before.bmp", "1000:QUIT"], [], [])
+    source_sd = root / "upgrade-source/sd"
+    source_cache, = (source_sd / ".crosspoint").glob("epub_*")
+    saved = read_saved_progress(source_cache / "progress.bin")
+    section = published_section(source_cache, 0)
+    section_bytes = bytearray(section.read_bytes())
+    if section_bytes[0] != 79:
+        raise RuntimeError("expected a completed current section")
+    section_bytes[0] = 78
+    section.write_bytes(section_bytes)
+    before = Image.open(root / "upgrade-source/before.bmp").convert("1")
+    for label, old_position in (("six-byte", saved[:6]), ("page-only", saved[:10] + b"\x02")):
+        sd = root / label / "sd"
+        shutil.copytree(source_sd, sd)
+        cache, = (sd / ".crosspoint").glob("epub_*")
+        seed_legacy_progress(cache / "progress.bin", old_position)
+        run_scenario(root, label, enter + ["0:WAIT:SCREEN:.*2/5", "700:SHOT:{output}/after.bmp", "1200:QUIT"], [], [])
+        restored = read_saved_progress(cache / "progress.bin")
+        if restored[:4] != saved[:4] or restored[6:10] != saved[6:10]:
+            raise RuntimeError(f"{label}: old page position did not survive section upgrade")
+        after = Image.open(root / label / "after.bmp").convert("1")
+        if ImageChops.difference(before, after).getbbox():
+            raise RuntimeError(f"{label}: upgraded page differs")
+        log = (root / label / "simulator.log").read_text()
+        if log.index("Progress saved:") > log.index("Cache not found, building"):
+            raise RuntimeError(f"{label}: old position was not saved before rebuilding")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ class EpubReaderActivity final : public ReaderActivity {
   int verifiedLegacyHtmlSpineIndex = -1;
   bool currentPageUnanchoredImage = false;
   bool cachedUnanchoredImage = false;
-  uint8_t legacyProgress[10] = {};
+  uint8_t legacyProgress[11] = {};
   size_t legacyProgressSize = 0;
   bool legacyRebuildPending = false;
   std::optional<uint32_t> pendingOffsetJump;
