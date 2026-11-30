@@ -324,8 +324,10 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
   const int pageRows = nav_.pageRows();
   const int totalPages = pageRows > 0 ? (count + pageRows - 1) / pageRows : 0;
   if (totalPages > 1) {
-    char buf[16];
-    snprintf(buf, sizeof(buf), "<  %d/%d  >", nav_.top / pageRows + 1, totalPages);
+    char buf[24];
+    // The final viewport can advance less than a full page to stay full.
+    const int page = std::min(totalPages, (nav_.top + pageRows - 1) / pageRows + 1);
+    snprintf(buf, sizeof(buf), "<  %d/%d  >", page, totalPages);
     fui::TextStyle pageStyle = tokens.smallText;
     pageStyle.align = fui::TextAlign::Right;
     screen.target().text(pageIndicatorRect_, buf, pageStyle);
