@@ -115,6 +115,7 @@ popup_deferred_input = "  bool handleInputDeferred(" + popup_source.split("  boo
 )[0]
 popup_harness = r"""
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>
@@ -139,7 +140,9 @@ struct Popup {
   static constexpr int MAX_OPTIONS = 16;
 """ + popup_deferred + r"""
   bool active = true;
-  int selectedIndex = 0;
+  std::atomic<int> selectedIndex{0};
+  int pendingScroll = 0;
+  bool followSelection = false;
   std::vector<int> ownedStrings{0};
   std::function<void(int)> onSelectCallback;
   bool isActive() const { return active; }
