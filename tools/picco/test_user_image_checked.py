@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
+import smoke
 from smoke import PROGRAM, ROOT
 
 
@@ -62,6 +63,23 @@ def main() -> None:
         screenshot, = (sd / 'screenshots').glob('*.bmp')
         with Image.open(screenshot) as image:
             image.load()
+        for orientation in range(4):
+            name = f'screenshot-orientation-{orientation}'
+            config = root / name / 'sd/.crosspoint'
+            config.mkdir(parents=True)
+            (config / 'settings.json').write_text(json.dumps({
+                'orientation': orientation, 'textAntiAliasing': 0,
+            }))
+            steps = ['0:WAIT:Entering activity: Home', '200:TAP:180,345',
+                     '0:WAIT:SCREEN:.*SD card.*books', '200:TAP:150,140',
+                     '0:WAIT:SCREEN:.*sample', '200:TAP:150,140', '0:WAIT:Rendered page in',
+                     '1000:SHOT:{output}/reference.bmp', '2000:POWER:400', '2000:DOWN:400',
+                     '0:WAIT:Screenshot saved|Failed to save screenshot', '1000:QUIT']
+            smoke.run_scenario(root, name, steps, [r'Screenshot saved'], ['reference.bmp'])
+            saved, = (root / name / 'sd/screenshots').rglob('*.bmp')
+            with Image.open(root / name / 'reference.bmp') as reference, Image.open(saved) as actual:
+                reference, actual = reference.convert('1'), actual.convert('1')
+                assert reference.size == actual.size and ImageChops.difference(reference, actual).getbbox() is None
         for extension in ('bmp', 'jpg', 'png'):
             sd = run_case(root, extension, extension)
             destination = sd / ('sleep-overlay.png' if extension == 'png' else 'sleep.bmp')
