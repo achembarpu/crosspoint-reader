@@ -3,6 +3,7 @@
 
 import json
 import tempfile
+import zipfile
 from pathlib import Path
 
 from progress_fixture import progress_files, read_saved_progress
@@ -22,6 +23,25 @@ def main() -> None:
                                                    "1200:QUIT"], [], [])
     progress, = progress_files((root / "contents"))
     assert int.from_bytes(read_saved_progress(progress)[:2], "little") == 1
+
+    # Seven entries and five visible rows put the last page at top index two,
+    # rather than a full page boundary. All entries point at the current spine
+    # so opening Contents selects its last entry and exposes that viewport.
+    many_entries = root / "many-contents.epub"
+    with zipfile.ZipFile(smoke.FIXTURE) as source, zipfile.ZipFile(many_entries, "w") as dest:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "OEBPS/toc.ncx":
+                points = "".join(
+                    f'<navPoint id="n{i}" playOrder="{i}"><navLabel><text>Chapter {i}</text></navLabel>'
+                    f'<content src="chapter0.xhtml"/></navPoint>' for i in range(1, 8)
+                )
+                data = ('<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">'
+                        '<navMap>' + points + '</navMap></ncx>').encode()
+            dest.writestr(info, data)
+    smoke.run_scenario(root, "contents-last-page", enter + [
+        "500:TAP:80,740", "0:WAIT:SCREEN:.*Contents.*2/2.*Chapter 7", "400:QUIT",
+    ], [], [], many_entries)
 
     smoke.run_scenario(root, "focus", enter + ["500:TAP:240,740", "0:WAIT:SCREEN:.*Text.*Focus Reading",
                                                 "500:TAP:100,675", "2500:QUIT"], [], [])
