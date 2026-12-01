@@ -164,11 +164,18 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
       }
       return true;
     });
-    if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
       const std::string location = http.getHeader("location");
       if (location.empty() || !freeink::SecureHttpClient::resolveUrl(current, location, current)) break;
       continue;
+    }
+    if (status == 401 && options.wwwAuthenticateOut) {
+#if defined(SIMULATOR)
+      // The pinned simulator exposes one header value; the SDK combines repeated fields.
+      *options.wwwAuthenticateOut = http.getHeader("www-authenticate");
+#else
+      *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
+#endif
     }
     break;
   }
