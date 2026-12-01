@@ -1,5 +1,6 @@
 #include "CssParser.h"
 #include "CssCacheTransaction.h"
+#include "PublisherFontCache.h"
 
 #include <AsciiText.h>
 #include <BufferedFile.h>
@@ -1262,7 +1263,10 @@ void CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const 
 // Main parsing entry point
 
 CssParser::ParseResult CssParser::loadFromStream(HalFile& source, const std::string_view baseDir) {
-  if (!source) return ParseResult::Error;
+  if (!source) {
+    if (collectPublisherFonts_) publisherCollectionIncomplete_ = true;
+    return ParseResult::Error;
+  }
   return loadFromChunks(
       [](void* context, ChunkConsumer consume, void* consumerContext) {
         auto& file = *static_cast<HalFile*>(context);
@@ -1278,7 +1282,10 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source, const std::str
 
 CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* producerContext,
                                                  const std::string_view baseDir) {
-  if (!producer) return ParseResult::Error;
+  if (!producer) {
+    if (collectPublisherFonts_) publisherCollectionIncomplete_ = true;
+    return ParseResult::Error;
+  }
   // ZIP inflation now overlaps parsing. Keep these fixed buffers off the
   // nested inflater stack; their bounded allocation exists only for parsing.
   struct Scratch {
@@ -1286,7 +1293,10 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
     StackBuffer declarations;
   };
   auto scratch = makeUniqueNoThrow<Scratch>();
-  if (!scratch) return ParseResult::Error;
+  if (!scratch) {
+    if (collectPublisherFonts_) publisherCollectionIncomplete_ = true;
+    return ParseResult::Error;
+  }
   auto& selector = scratch->selector;
   auto& declBuffer = scratch->declarations;
   size_t totalRead = 0;
@@ -1455,7 +1465,10 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
         if (size && !bytes) return false;
         (*static_cast<Handler*>(context))(bytes, size);
         return true;
-      }, &handleBytes)) return ParseResult::Error;
+      }, &handleBytes)) {
+    if (collectPublisherFonts_) publisherCollectionIncomplete_ = true;
+    return ParseResult::Error;
+  }
 
   if (maybeSlash) {
     handleChar('/');
@@ -1466,7 +1479,9 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   }
   const bool incompleteInput = bodyDepth > 0 || inAtRule || inComment || !selector.empty();
   LOG_DBG("CSS", "Parsed %zu rules from %zu bytes", ruleCount(), totalRead);
-  return ruleGrowthStopped_ || inputTruncated || incompleteInput ? ParseResult::Partial : ParseResult::Complete;
+  const bool incomplete = ruleGrowthStopped_ || inputTruncated || incompleteInput;
+  if (collectPublisherFonts_ && incomplete) publisherCollectionIncomplete_ = true;
+  return incomplete ? ParseResult::Partial : ParseResult::Complete;
 }
 
 namespace {
@@ -1489,11 +1504,15 @@ std::string_view publisherFirstFamily(std::string_view value) {
     else if (!quote && c == ',')
       break;
   }
-  const auto name = publisherUnquote(value.substr(0, end));
+  const auto raw = trimAsciiWhitespace(value.substr(0, end));
+  const bool quoted = raw.size() >= 2 && (raw.front() == '\"' || raw.front() == '\'') && raw.back() == raw.front();
+  const auto name = publisherUnquote(raw);
   constexpr std::string_view generic[] = {"serif",   "sans-serif", "monospace", "cursive",  "fantasy",
                                           "inherit", "initial",    "unset",     "system-ui"};
-  for (const auto keyword : generic)
-    if (iequalsAscii(name, keyword)) return {};
+  if (!quoted) {
+    for (const auto keyword : generic)
+      if (iequalsAscii(name, keyword)) return {};
+  }
   return name;
 }
 }  // namespace
@@ -1711,7 +1730,10 @@ constexpr uint8_t PREVIOUS_CSS_CACHE_VERSION = 19;
 constexpr uint8_t COMPACT_LEGACY_CSS_CACHE_VERSION = 20;
 constexpr uint8_t CSS_CACHE_FLAG_PARTIAL = 1 << 0;
 constexpr uint8_t CSS_CACHE_FLAG_PENDING = 1 << 1;
-constexpr uint8_t CSS_CACHE_KNOWN_FLAGS = CSS_CACHE_FLAG_PARTIAL | CSS_CACHE_FLAG_PENDING;
+constexpr uint8_t CSS_CACHE_FLAG_PUBLISHER = 1 << 2;
+constexpr uint8_t CSS_CACHE_FLAG_PUBLISHER_FACES = 1 << 3;
+constexpr uint8_t CSS_CACHE_KNOWN_FLAGS =
+    CSS_CACHE_FLAG_PARTIAL | CSS_CACHE_FLAG_PENDING | CSS_CACHE_FLAG_PUBLISHER | CSS_CACHE_FLAG_PUBLISHER_FACES;
 
 // Current CSS caches bind their complete payload to a fresh 128-bit layout
 // generation. CRC catches torn or altered payload/header bytes; the random
@@ -1781,7 +1803,11 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   if ((flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 || ruleCount > MAX_RULES) return CacheStatus::Invalid;
   const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;
   const bool pending = (flags & CSS_CACHE_FLAG_PENDING) != 0;
-  if (pending && (!partial || version != CSS_CACHE_VERSION)) return CacheStatus::Invalid;
+  const bool publisher = (flags & CSS_CACHE_FLAG_PUBLISHER) != 0;
+  const bool hasFaces = (flags & CSS_CACHE_FLAG_PUBLISHER_FACES) != 0;
+  if ((hasFaces && !publisher) || (publisher && version != CSS_CACHE_VERSION) ||
+      (pending && (!partial || version != CSS_CACHE_VERSION)))
+    return CacheStatus::Invalid;
   CacheGeneration generation{};
   uint32_t expectedCrc = 0, crc = 0;
   if (version == CSS_CACHE_VERSION) {
@@ -1796,7 +1822,9 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   }
   if (version == PREVIOUS_CSS_CACHE_VERSION) {
     // Complete old caches are checked during the one-time upgrade.
-    if (!partial) return file.close() ? CacheStatus::LegacyComplete : CacheStatus::Unavailable;
+    if (!partial) return file.close() ? (collectPublisherFonts_ ? CacheStatus::NeedsPublisherSource
+                                                                : CacheStatus::LegacyComplete)
+                                      : CacheStatus::Unavailable;
     size_t selectorBytes = 0;
     for (uint16_t i = 0; i < ruleCount; ++i) {
       uint16_t length = 0;
@@ -1808,7 +1836,8 @@ CssParser::CacheStatus CssParser::inspectCache() const {
       if (!file.seekCur(length + STYLE_WIRE_BYTES)) return CacheStatus::Unavailable;
     }
     if (file.available() != 0) return CacheStatus::Invalid;
-    return file.close() ? CacheStatus::Partial : CacheStatus::Unavailable;
+    return file.close() ? (collectPublisherFonts_ ? CacheStatus::NeedsPublisherSource : CacheStatus::Partial)
+                        : CacheStatus::Unavailable;
   }
 
   struct Scratch {
@@ -1822,7 +1851,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   serialization::BufferedFileReader reader(file, 1024);
   const size_t checkedFileSize = file.size();
   bool truncated = false;
-  const auto read = [&reader, checkedFileSize, &crc, &truncated, version](void* dest, size_t size) {
+  auto read = [&reader, checkedFileSize, &crc, &truncated, version](void* dest, size_t size) {
     const size_t position = reader.position();
     const size_t fileSize = checkedFileSize;
     if (position > fileSize || size > fileSize - position) { truncated = true; return false; }
@@ -1831,12 +1860,30 @@ CssParser::CacheStatus CssParser::inspectCache() const {
       crc = esp_rom_crc32_le(crc, static_cast<const uint8_t*>(dest), static_cast<uint32_t>(size));
     return true;
   };
+  std::unique_ptr<PublisherFontTable> inspectedFonts;
+  if (hasFaces) {
+    const auto result = publisherFontCache::readOptional(
+        [](void* context, uint8_t* data, size_t size) {
+          return (*static_cast<decltype(read)*>(context))(data, size);
+        }, &read, inspectedFonts);
+    if (result == publisherFontCache::Result::OutOfMemory) return CacheStatus::LowMemory;
+    if (result == publisherFontCache::Result::Invalid) return CacheStatus::Invalid;
+    if (result == publisherFontCache::Result::Unavailable)
+      return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
+    if (!inspectedFonts || !inspectedFonts->faceCount()) return CacheStatus::Invalid;
+  }
+  const uint8_t familyCount = inspectedFonts ? inspectedFonts->familyCount() : 0;
   uint16_t styleCount = 0;
   if (!read(&styleCount, sizeof(styleCount))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
   if (styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount)) return CacheStatus::Invalid;
   for (uint16_t i = 0; i < styleCount; ++i) {
     if (!read(scratch->wire, sizeof(scratch->wire))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
     if (!decodeStyleWire(scratch->wire, scratch->style)) return CacheStatus::Invalid;
+    if (hasFaces) {
+      uint8_t family = 0;
+      if (!read(&family, 1)) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
+      if ((family & 0x7f) > familyCount || (!(family & 0x80) && family)) return CacheStatus::Invalid;
+    }
   }
   size_t selectorBytes = 0;
   uint16_t previousLength = 0;
@@ -1858,6 +1905,7 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   if (reader.position() != file.size()) return CacheStatus::Invalid;
   if (version == CSS_CACHE_VERSION && crc != expectedCrc) return CacheStatus::Invalid;
   if (!file.close()) return CacheStatus::Unavailable;
+  if (collectPublisherFonts_ && !publisher && !pending) return CacheStatus::NeedsPublisherSource;
   if (version == CSS_CACHE_VERSION) {
     validatedGeneration_ = generation;
     validatedGenerationValid_ = true;
@@ -1867,10 +1915,44 @@ CssParser::CacheStatus CssParser::inspectCache() const {
 }
 
 bool CssParser::saveToCache(const bool complete, const bool pending) const {
-  // Do not publish a rule-only cache while publisher metadata is collected.
-  if (collectPublisherFonts_) return false;
+  if (complete && publisherCollectionIncomplete_) return false;
   if (cachePath.empty() || (complete && pending)) {
     return false;
+  }
+
+  const bool publisher = collectPublisherFonts_ || hasPublisherPayload_;
+  const bool hasFaces = publisher && publisherFonts_ && publisherFonts_->faceCount();
+  bool compactFamilies = false;
+  if (publisher && !hasFaces) {
+    for (uint16_t i = 0; i < styleCount_; ++i) compactFamilies |= stylePool_[i].defined.fontFamily;
+  }
+  // Preserve the live parser on failure or if more stylesheets arrive later.
+  // Family-only rules cannot affect rendering when the complete table has no faces.
+  constexpr uint16_t dropped = UINT16_MAX;
+  std::unique_ptr<uint16_t[]> stylePlan;
+  uint16_t writtenStyles = styleCount_;
+  if (compactFamilies) {
+    stylePlan = makeUniqueNoThrow<uint16_t[]>(static_cast<size_t>(styleCount_) * 2);
+    if (!stylePlan) return false;
+    auto* const remap = stylePlan.get();
+    auto* const representatives = remap + styleCount_;
+    writtenStyles = 0;
+    for (uint16_t i = 0; i < styleCount_; ++i) {
+      CssStyle style = stylePool_[i];
+      style.fontFamily = 0;
+      style.defined.fontFamily = 0;
+      if (!style.defined.anySet()) { remap[i] = dropped; continue; }
+      uint8_t encoded[STYLE_WIRE_BYTES];
+      encodeStyleWire(style, encoded);
+      uint16_t match = writtenStyles;
+      for (uint16_t j = 0; j < writtenStyles; ++j) {
+        uint8_t candidate[STYLE_WIRE_BYTES];
+        encodeStyleWire(stylePool_[representatives[j]], candidate);
+        if (memcmp(encoded, candidate, sizeof(encoded)) == 0) { match = j; break; }
+      }
+      if (match == writtenStyles) representatives[writtenStyles++] = i;
+      remap[i] = match;
+    }
   }
 
   // Preserve source order on reload; the bounded index can exceed the task's stack budget.
@@ -1879,9 +1961,12 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
     LOG_ERR("CSS", "OOM sorting CSS cache rules");
     return false;
   }
-  if (entryCount_ > 0) {
-    for (uint16_t i = 0; i < entryCount_; ++i) sourceOrder[i] = i;
-    std::sort(sourceOrder.get(), sourceOrder.get() + entryCount_,
+  uint16_t writtenRules = 0;
+  for (uint16_t i = 0; i < entryCount_; ++i) {
+    if (!compactFamilies || stylePlan[entries_[i].styleIndex] != dropped) sourceOrder[writtenRules++] = i;
+  }
+  if (writtenRules > 1) {
+    std::sort(sourceOrder.get(), sourceOrder.get() + writtenRules,
               [this](const uint16_t a, const uint16_t b) { return entries_[a].offset < entries_[b].offset; });
   }
 
@@ -1908,8 +1993,9 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
   // prefix remains ambiguous; a full matching generation is recoverable.
   uint8_t prefix[CSS_PREFIX_BYTES]{};
   prefix[0] = CssParser::CSS_CACHE_VERSION;
-  prefix[1] = (complete ? 0 : CSS_CACHE_FLAG_PARTIAL) | (pending ? CSS_CACHE_FLAG_PENDING : 0);
-  const uint16_t ruleCount = entryCount_;
+  prefix[1] = (complete ? 0 : CSS_CACHE_FLAG_PARTIAL) | (pending ? CSS_CACHE_FLAG_PENDING : 0) |
+              (publisher ? CSS_CACHE_FLAG_PUBLISHER : 0) | (hasFaces ? CSS_CACHE_FLAG_PUBLISHER_FACES : 0);
+  const uint16_t ruleCount = writtenRules;
   memcpy(prefix + 2, &ruleCount, sizeof(ruleCount));
   memcpy(prefix + 4, generation.data(), generation.size());
   writeBytes(prefix, sizeof(prefix));
@@ -1917,20 +2003,39 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
   if (writeOk && file.write(&checksumPlaceholder, sizeof(checksumPlaceholder)) != sizeof(checksumPlaceholder))
     writeOk = false;
 
+  if (hasFaces) {
+    auto writePublisher = [&writeBytes, &writeOk](const uint8_t* data, size_t size) {
+      writeBytes(data, size);
+      return writeOk;
+    };
+    if (!publisherFontCache::write(*publisherFonts_, [](void* context, const uint8_t* data, size_t size) {
+          return (*static_cast<decltype(writePublisher)*>(context))(data, size);
+        }, &writePublisher)) writeOk = false;
+  }
   // Store each interned style once, then refer to it from source-ordered rules.
-  writeBytes(&styleCount_, sizeof(styleCount_));
-  for (uint16_t i = 0; i < styleCount_; ++i) {
-    uint8_t styleWire[STYLE_WIRE_BYTES];
-    encodeStyleWire(stylePool_[i], styleWire);
-    writeBytes(styleWire, sizeof(styleWire));
+  writeBytes(&writtenStyles, sizeof(writtenStyles));
+  for (uint16_t i = 0; i < writtenStyles; ++i) {
+    struct StylePayload { uint8_t wire[STYLE_WIRE_BYTES]; uint8_t family; } payload{};
+    static_assert(sizeof(StylePayload) == STYLE_WIRE_BYTES + 1);
+    const uint16_t index = compactFamilies ? stylePlan[styleCount_ + i] : i;
+    const auto& style = stylePool_[index];
+    encodeStyleWire(style, payload.wire);
+    if (hasFaces) {
+      const uint8_t count = publisherFonts_->familyCount();
+      if (style.fontFamily > count || (!style.defined.fontFamily && style.fontFamily)) writeOk = false;
+      payload.family = style.defined.fontFamily ? static_cast<uint8_t>(0x80 | style.fontFamily) : 0;
+    }
+    writeBytes(&payload, hasFaces ? sizeof(payload) : sizeof(payload.wire));
   }
 
   // Write each rule: selector string and style index.
-  for (uint16_t i = 0; i < entryCount_; ++i) {
+  for (uint16_t i = 0; i < writtenRules; ++i) {
     const uint16_t entryIndex = sourceOrder[i];
     const std::string_view selector = selectorAt(entryIndex);
     // Write selector string (length-prefixed)
-    const uint16_t header[] = {static_cast<uint16_t>(selector.size()), entries_[entryIndex].styleIndex};
+    const uint16_t styleIndex = entries_[entryIndex].styleIndex;
+    const uint16_t header[] = {static_cast<uint16_t>(selector.size()),
+                               compactFamilies ? stylePlan[styleIndex] : styleIndex};
     writeBytes(header, sizeof(header));
     writeBytes(selector.data(), selector.size());
     if (!writeOk) break;
@@ -1978,6 +2083,11 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   uint8_t flags = 0;
   if (file.read(&flags, sizeof(flags)) != sizeof(flags)) return CacheLoadResult::Unavailable;
   if ((flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 || (flags & CSS_CACHE_FLAG_PENDING)) return CacheLoadResult::Invalid;
+  const bool publisher = (flags & CSS_CACHE_FLAG_PUBLISHER) != 0;
+  const bool hasFaces = (flags & CSS_CACHE_FLAG_PUBLISHER_FACES) != 0;
+  if ((hasFaces && !publisher) || (publisher && version != CSS_CACHE_VERSION) ||
+      (collectPublisherFonts_ && !publisher))
+    return CacheLoadResult::Invalid;
 
   // Read rule count
   uint16_t ruleCount = 0;
@@ -1997,7 +2107,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   }
   const size_t checkedFileSize = file.size();
   bool truncated = false;
-  const auto readBody = [&file, checkedFileSize, &crc, &truncated, version](void* data, size_t size) {
+  auto readBody = [&file, checkedFileSize, &crc, &truncated, version](void* data, size_t size) {
     const size_t position = file.position();
     const size_t fileSize = checkedFileSize;
     if (position > fileSize || size > fileSize - position) { truncated = true; return false; }
@@ -2006,6 +2116,20 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
       crc = esp_rom_crc32_le(crc, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size));
     return true;
   };
+  std::unique_ptr<PublisherFontTable> loadedFonts;
+  if (hasFaces) {
+    const auto result = publisherFontCache::readOptional(
+        [](void* context, uint8_t* data, size_t size) {
+          return (*static_cast<decltype(readBody)*>(context))(data, size);
+        }, &readBody, loadedFonts);
+    if (result != publisherFontCache::Result::Ok) {
+      clear();
+      if (result == publisherFontCache::Result::OutOfMemory) return CacheLoadResult::LowMemory;
+      if (result == publisherFontCache::Result::Unavailable && !truncated) return CacheLoadResult::Unavailable;
+      return CacheLoadResult::Invalid;
+    }
+    if (!loadedFonts || !loadedFonts->faceCount()) return CacheLoadResult::Invalid;
+  }
   if (ruleCount > MAX_RULES) {
     LOG_DBG("CSS", "Invalid cache rule count (%u > %zu)", ruleCount, MAX_RULES);
     clear();
@@ -2087,14 +2211,25 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
       return capacity == PoolResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
     }
     for (uint16_t i = 0; i < styleCount; ++i) {
-      uint8_t wire[STYLE_WIRE_BYTES];
-      if (!readBody(wire, sizeof(wire))) {
+      struct StylePayload { uint8_t wire[STYLE_WIRE_BYTES]; uint8_t family; } payload{};
+      static_assert(sizeof(StylePayload) == STYLE_WIRE_BYTES + 1);
+      if (!readBody(&payload, hasFaces ? sizeof(payload) : sizeof(payload.wire))) {
         clear();
         return truncated ? CacheLoadResult::Invalid : CacheLoadResult::Unavailable;
       }
-      if (!decodeStyleWire(wire, stylePool_[i])) {
+      if (!decodeStyleWire(payload.wire, stylePool_[i])) {
         clear();
         return CacheLoadResult::Invalid;
+      }
+      if (hasFaces) {
+        const uint8_t family = payload.family;
+        const uint8_t count = loadedFonts ? loadedFonts->familyCount() : 0;
+        if ((family & 0x7f) > count || (!(family & 0x80) && family)) {
+          clear();
+          return CacheLoadResult::Invalid;
+        }
+        stylePool_[i].defined.fontFamily = (family & 0x80) != 0;
+        stylePool_[i].fontFamily = family & 0x7f;
       }
     }
     styleCount_ = styleCount;
@@ -2153,6 +2288,10 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   if (!file.close()) {
     clear();
     return CacheLoadResult::Unavailable;
+  }
+  if (publisher) {
+    publisherFonts_ = std::move(loadedFonts);
+    hasPublisherPayload_ = true;
   }
   if (version == CSS_CACHE_VERSION) {
     validatedGeneration_ = generation;

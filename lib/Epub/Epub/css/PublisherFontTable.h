@@ -32,8 +32,8 @@ class PublisherFontTable {
   size_t capacityBytes() const { return capacity_; }
   std::string_view family(uint8_t id) const {
     if (!id || id > familyCount_) return {};
-    const auto& item = families_[id - 1];
-    return {bytes_.get() + item.offset, item.length};
+    const auto offset = families_[id - 1];
+    return {bytes_.get() + offset + 1, static_cast<uint8_t>(bytes_[offset])};
   }
   const Face* face(size_t index) const { return index < faceCount_ ? &faces_[index] : nullptr; }
   std::string_view path(const Face& face) const {
@@ -60,9 +60,10 @@ class PublisherFontTable {
     if (name.empty() || name.size() > MAX_NAME || name.find('\0') != std::string_view::npos) return Result::Invalid;
     if ((id = findFamily(name)) != 0) return Result::Ok;
     if (familyCount_ == MAX_FAMILIES) return Result::Limit;
-    const auto result = reserve(name.size());
+    const auto result = reserve(name.size() + 1);
     if (result != Result::Ok) return result;
-    families_[familyCount_] = {static_cast<uint16_t>(used_), static_cast<uint8_t>(name.size())};
+    families_[familyCount_] = static_cast<uint16_t>(used_);
+    bytes_[used_++] = static_cast<char>(name.size());
     memcpy(bytes_.get() + used_, name.data(), name.size());
     used_ += name.size();
     id = ++familyCount_;
@@ -75,6 +76,8 @@ class PublisherFontTable {
     if (base.size() > MAX_PATH || source.size() > MAX_PATH - base.size() || faceCount_ == MAX_FACES)
       return Result::Limit;
     const size_t size = base.size() + source.size();
+    const auto faceResult = reserveFace();
+    if (faceResult != Result::Ok) return faceResult;
     const auto result = reserve(size);
     if (result != Result::Ok) return result;
     faces_[faceCount_] = {static_cast<uint16_t>(used_), static_cast<uint8_t>(size), familyId, style};
@@ -86,10 +89,6 @@ class PublisherFontTable {
   }
 
  private:
-  struct Name {
-    uint16_t offset = 0;
-    uint8_t length = 0;
-  };
   static char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; }
   Result reserve(size_t additional) {
     if (additional > MAX_BYTES - used_) return Result::Limit;
@@ -105,11 +104,23 @@ class PublisherFontTable {
     return Result::Ok;
   }
 
-  std::array<Name, MAX_FAMILIES> families_{};
-  std::array<Face, MAX_FACES> faces_{};
+  Result reserveFace() {
+    if (faceCount_ < faceCapacity_) return Result::Ok;
+    const uint8_t capacity = faceCapacity_ ? static_cast<uint8_t>(faceCapacity_ * 2) : 4;
+    auto next = std::unique_ptr<Face[]>(new (std::nothrow) Face[capacity]);
+    if (!next) return Result::OutOfMemory;
+    for (uint8_t i = 0; i < faceCount_; ++i) next[i] = faces_[i];
+    faces_ = std::move(next);
+    faceCapacity_ = capacity;
+    return Result::Ok;
+  }
+
+  std::array<uint16_t, MAX_FAMILIES> families_{};
+  std::unique_ptr<Face[]> faces_;
   std::unique_ptr<char[]> bytes_;
   size_t used_ = 0;
   size_t capacity_ = 0;
   uint8_t familyCount_ = 0;
   uint8_t faceCount_ = 0;
+  uint8_t faceCapacity_ = 0;
 };

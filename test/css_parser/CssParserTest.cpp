@@ -1289,6 +1289,7 @@ TEST_F(CssParserTest, PublisherCollectionIsOptInAndPreservesPreviousCache) {
             CssParser::ParseResult::Complete);
   ASSERT_NE(parser.publisherFonts(), nullptr);
   EXPECT_EQ(parser.publisherFonts()->faceCount(), 1);
+  HalFile::writesBeforeFailure = 0;
   EXPECT_FALSE(parser.saveToCache(true));
   EXPECT_EQ(readCache(), saved);
 }
@@ -1364,4 +1365,238 @@ TEST_F(CssParserTest, PublisherFaceUsesSupportedRelativeFallback) {
   ASSERT_NE(parser.publisherFonts(), nullptr);
   ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
   EXPECT_EQ(parser.publisherFonts()->path(*parser.publisherFonts()->face(0)), "font.ttf");
+}
+
+TEST_F(CssParserTest, PublisherPayloadRoundTripsWithTheSameCheckedGeneration) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    ".a { font-family: hzkvwrsji; } .b { font-family: vjpflhpsq; }"
+                    "@font-face { font-family: hzkvwrsji; src: url(a.ttf); }"
+                    "@font-face { font-family: vjpflhpsq; font-weight: bold; src: url(b.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  CssParser::CacheGeneration generation{};
+  ASSERT_TRUE(parser.getValidatedGeneration(generation));
+  const auto saved = readCache();
+  ASSERT_GE(saved.size(), kCacheHeaderBytes + 2);
+  EXPECT_EQ(saved[0], 23);
+  EXPECT_NE(saved[1] & 4, 0);
+  parser.clear();
+  ASSERT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  CssParser::CacheGeneration inspected{};
+  ASSERT_TRUE(parser.getValidatedGeneration(inspected));
+  EXPECT_EQ(generation, inspected);
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 2);
+  const auto a = parser.resolveStyle("p", "a");
+  const auto b = parser.resolveStyle("p", "b");
+  EXPECT_NE(a.fontFamily, b.fontFamily);
+  EXPECT_EQ(parser.publisherFonts()->findFamily("hzkvwrsji"), a.fontFamily);
+  EXPECT_EQ(parser.publisherFonts()->findFamily("vjpflhpsq"), b.fontFamily);
+  EXPECT_EQ(parser.publisherFonts()->path(*parser.publisherFonts()->face(1)), "b.ttf");
+  EXPECT_EQ(parser.publisherFonts()->face(1)->style, 1);
+}
+
+TEST_F(CssParserTest, PreviousV23RequiresSourceRescanForPublisherCollection) {
+  CssParser old(cachePath());
+  ASSERT_EQ(loadCss(old, ".a { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(old.saveToCache(true));
+  const auto saved = readCache();
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::NeedsPublisherSource);
+  CssParser::CacheGeneration generation{};
+  EXPECT_FALSE(parser.getValidatedGeneration(generation));
+  EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+  EXPECT_EQ(readCache(), saved);
+}
+
+TEST_F(CssParserTest, PreviousPartialV23AlsoRequiresPublisherSource) {
+  CssParser old(cachePath());
+  ASSERT_EQ(loadCss(old, ".a { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(old.saveToCache(false));
+  const auto saved = readCache();
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::NeedsPublisherSource);
+  CssParser::CacheGeneration generation{};
+  EXPECT_FALSE(parser.getValidatedGeneration(generation));
+  EXPECT_EQ(readCache(), saved);
+}
+
+TEST_F(CssParserTest, PublisherPayloadRejectsCorruptReferencesAfterChecksumRepair) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".a { font-family: A; } @font-face { font-family: A; src: url(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  auto damaged = original;
+  ASSERT_GT(damaged.size(), kCacheHeaderBytes + 6);
+  damaged[kCacheHeaderBytes] = 65;  // More than the maximum family count.
+  writeCache(damaged);
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Invalid);
+  EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+  writeCache(original);
+
+  damaged = original;
+  size_t offset = kCacheHeaderBytes;
+  ASSERT_EQ(damaged[offset++], 1);  // One family.
+  ASSERT_EQ(damaged[offset++], 1);  // One face.
+  offset += 1 + damaged[offset];  // Family length and bytes.
+  damaged[offset] = 0;  // A face cannot reference family zero.
+  writeCache(damaged);
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Invalid);
+  EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+}
+
+TEST_F(CssParserTest, PublisherReceiptRecoveryNeverMixesOldRulesAndNewFaces) {
+  for (int boundary = 0; boundary < 2; ++boundary) {
+    fs::remove_all(directory_);
+    fs::create_directories(directory_);
+    CssParser parser(cachePath());
+    parser.enablePublisherFontCollection();
+    ASSERT_EQ(loadCss(parser, ".old { font-family: Old; } @font-face { font-family: Old; src: url(old.ttf); }"),
+              CssParser::ParseResult::Complete);
+    ASSERT_TRUE(parser.saveToCache(true));
+    const auto old = readCache();
+    CssParser::CacheGeneration oldGeneration{};
+    ASSERT_TRUE(parser.getValidatedGeneration(oldGeneration));
+    parser.clear();
+    ASSERT_EQ(loadCss(parser, ".new { font-family: New; } @font-face { font-family: New; src: url(new.ttf); }"),
+              CssParser::ParseResult::Complete);
+    Storage.failNextRename(boundary ? stageFile().string() : cacheFile().string(),
+                           boundary ? cacheFile().string() : previousFile().string());
+    EXPECT_FALSE(parser.saveToCache(true));
+    if (!boundary) EXPECT_EQ(readCache(), old);
+    CssParser restarted(cachePath());
+    restarted.enablePublisherFontCollection();
+    ASSERT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Complete);
+    CssParser::CacheGeneration current{};
+    ASSERT_TRUE(restarted.getValidatedGeneration(current));
+    EXPECT_NE(current, oldGeneration);
+    ASSERT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Complete);
+    ASSERT_NE(restarted.publisherFonts(), nullptr);
+    EXPECT_EQ(restarted.publisherFonts()->findFamily("old"), 0);
+    const auto family = restarted.publisherFonts()->findFamily("new");
+    ASSERT_NE(family, 0);
+    EXPECT_EQ(restarted.resolveStyle("p", "new").fontFamily, family);
+    EXPECT_EQ(restarted.publisherFonts()->path(*restarted.publisherFonts()->face(0)), "new.ttf");
+  }
+}
+
+TEST_F(CssParserTest, CompactV20RequiresPublisherSourceRatherThanRulesOnlyUpgrade) {
+  CssParser old(cachePath());
+  ASSERT_EQ(loadCss(old, ".a { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(old.saveToCache(true));
+  auto compact = readCache();
+  ASSERT_GT(compact.size(), kCacheHeaderBytes);
+  compact[0] = 20;
+  compact.erase(compact.begin() + 4, compact.begin() + kCacheHeaderBytes);
+  writeCache(compact, false);
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::NeedsPublisherSource);
+  EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+  EXPECT_EQ(readCache(), compact);
+}
+
+TEST_F(CssParserTest, PublisherScanWithoutFacesKeepsTheCompactRulesOnlyPayload) {
+  const std::string css = ".a { font-family: Alpha; font-weight: bold; }"
+                          ".b { font-family: Beta; font-weight: bold; }"
+                          ".family-only { font-family: Other; }";
+  CssParser baseline(cachePath());
+  ASSERT_EQ(loadCss(baseline, css), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(baseline.saveToCache(true));
+  const auto original = readCache();
+  const auto rules = baseline.ruleCount();
+  CssParser scanned(cachePath());
+  scanned.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(scanned, css), CssParser::ParseResult::Complete);
+  ASSERT_NE(scanned.publisherFonts(), nullptr);
+  ASSERT_EQ(scanned.publisherFonts()->faceCount(), 0);
+  ASSERT_TRUE(scanned.saveToCache(true));
+  const auto result = readCache();
+  ASSERT_EQ(result.size(), original.size());
+  EXPECT_EQ(result[1] & 12, 4);  // Scanned, with no face payload.
+  EXPECT_TRUE(std::equal(result.begin() + kCacheHeaderBytes, result.end(), original.begin() + kCacheHeaderBytes));
+  EXPECT_GT(scanned.ruleCount(), rules);  // Live source rules remain available for later stylesheets.
+  ASSERT_NE(scanned.publisherFonts(), nullptr);
+  EXPECT_EQ(scanned.publisherFonts()->findFamily("Alpha"), 1);
+  CssParser reopened(cachePath());
+  reopened.enablePublisherFontCollection();
+  ASSERT_EQ(reopened.inspectCache(), CssParser::CacheStatus::Complete);
+  ASSERT_EQ(reopened.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(reopened.publisherFonts(), nullptr);
+  EXPECT_EQ(reopened.ruleCount(), rules);
+  EXPECT_EQ(reopened.resolveStyle("p", "a").fontWeight, CssFontWeight::Bold);
+}
+
+TEST_F(CssParserTest, NoFacePublicationKeepsLiveFamilyRulesForLaterStylesheets) {
+  for (bool failFirstSave : {false, true}) {
+    fs::remove_all(directory_);
+    fs::create_directories(directory_);
+    CssParser parser(cachePath());
+    parser.enablePublisherFontCollection();
+    ASSERT_EQ(loadCss(parser, ".named { font-family: A; }"), CssParser::ParseResult::Complete);
+    const auto family = parser.resolveStyle("p", "named").fontFamily;
+    ASSERT_NE(family, 0);
+    if (failFirstSave) HalFile::writesBeforeFailure = 0;
+    EXPECT_EQ(parser.saveToCache(true), !failFirstSave);
+    EXPECT_EQ(parser.resolveStyle("p", "named").fontFamily, family);
+    ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(font.ttf); }"),
+              CssParser::ParseResult::Complete);
+    ASSERT_TRUE(parser.saveToCache(true));
+    parser.clear();
+    ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+    ASSERT_NE(parser.publisherFonts(), nullptr);
+    EXPECT_EQ(parser.resolveStyle("p", "named").fontFamily, parser.publisherFonts()->findFamily("A"));
+    EXPECT_EQ(parser.publisherFonts()->path(*parser.publisherFonts()->face(0)), "font.ttf");
+  }
+}
+
+TEST_F(CssParserTest, PublisherInterruptedSourceCannotReplaceCompleteCache) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".saved { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  parser.clear();
+  parser.enablePublisherFontCollection();
+  const char css[] = "@font-face { font-family: A; src: url(font.ttf); }";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto* text = static_cast<const char*>(raw);
+    consume(context, reinterpret_cast<const uint8_t*>(text), 8);
+    return false;
+  };
+  EXPECT_EQ(parser.loadFromChunks(producer, const_cast<char*>(css)), CssParser::ParseResult::Error);
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), original);
+}
+
+TEST_F(CssParserTest, PublisherFaceFlagRequiresNonemptyValidTable) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".a { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  auto cache = readCache();
+  ASSERT_EQ(cache[1] & 12, 4);
+  cache[1] |= 8;
+  cache.insert(cache.begin() + kCacheHeaderBytes, {0, 0});
+  writeCache(cache);
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Invalid);
+  EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+}
+
+TEST_F(CssParserTest, QuotedGenericWordCanNameAnEmbeddedFamily) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".named { font-family: \"serif\"; } .generic { font-family: serif; }"
+                            "@font-face { font-family: \"serif\"; src: url(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  EXPECT_EQ(parser.resolveStyle("p", "named").fontFamily, parser.publisherFonts()->findFamily("serif"));
+  EXPECT_NE(parser.resolveStyle("p", "named").fontFamily, 0);
+  EXPECT_EQ(parser.resolveStyle("p", "generic").fontFamily, 0);
 }

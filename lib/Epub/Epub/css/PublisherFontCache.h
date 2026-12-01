@@ -31,7 +31,7 @@ inline bool write(const PublisherFontTable& table, Write output, void* context) 
   return true;
 }
 
-inline Result read(Read input, void* context, PublisherFontTable& output) {
+inline Result readOptional(Read input, void* context, std::unique_ptr<PublisherFontTable>& output) {
   if (!input) return Result::Invalid;
   uint8_t counts[2]{};
   if (!input(context, counts, sizeof(counts))) return Result::Unavailable;
@@ -39,7 +39,7 @@ inline Result read(Read input, void* context, PublisherFontTable& output) {
       (!counts[0] && counts[1]))
     return Result::Invalid;
   if (!counts[0]) {
-    output = PublisherFontTable{};
+    output.reset();
     return Result::Ok;
   }
   auto table = std::unique_ptr<PublisherFontTable>(new (std::nothrow) PublisherFontTable);
@@ -63,7 +63,14 @@ inline Result read(Read input, void* context, PublisherFontTable& output) {
     if (result == PublisherFontTable::Result::OutOfMemory) return Result::OutOfMemory;
     if (result != PublisherFontTable::Result::Ok) return Result::Invalid;
   }
-  output = std::move(*table);
+  output = std::move(table);
   return Result::Ok;
+}
+
+inline Result read(Read input, void* context, PublisherFontTable& output) {
+  std::unique_ptr<PublisherFontTable> table;
+  const auto result = readOptional(input, context, table);
+  if (result == Result::Ok) output = table ? std::move(*table) : PublisherFontTable{};
+  return result;
 }
 }  // namespace publisherFontCache

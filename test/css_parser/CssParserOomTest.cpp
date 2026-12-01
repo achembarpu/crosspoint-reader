@@ -9,6 +9,11 @@ void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
   try { return ::operator new(size); } catch (...) { return nullptr; }
 }
 void operator delete(void* ptr, const std::nothrow_t&) noexcept { ::operator delete(ptr); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  if (failNextNothrow) { failNextNothrow = false; return nullptr; }
+  try { return ::operator new[](size); } catch (...) { return nullptr; }
+}
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept { ::operator delete[](ptr); }
 
 TEST(CssParserStream, ScratchAllocationFailureStopsBeforeReading) {
   CssParser parser("unused");
@@ -43,4 +48,37 @@ TEST(CssParserStream, PublisherTableAllocationFailureIsRetryableAndNeverPublishe
   EXPECT_EQ(parser.loadFromChunks(producer, &source), CssParser::ParseResult::Complete);
   ASSERT_NE(parser.publisherFonts(), nullptr);
   EXPECT_EQ(parser.publisherFonts()->faceCount(), 1);
+}
+
+TEST(CssParserStream, NoFaceCompactionFailureKeepsTheCollectedRules) {
+  CssParser parser("unused");
+  parser.enablePublisherFontCollection();
+  const char css[] = ".a { font-family: Named; font-weight: bold; }";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto* text = static_cast<const char*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text), strlen(text));
+  };
+  ASSERT_EQ(parser.loadFromChunks(producer, const_cast<char*>(css)), CssParser::ParseResult::Complete);
+  ASSERT_EQ(parser.ruleCount(), 1);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  failNextNothrow = true;
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_FALSE(failNextNothrow);
+  EXPECT_EQ(parser.ruleCount(), 1);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  EXPECT_NE(parser.resolveStyle("p", "a").fontFamily, 0);
+}
+
+TEST(CssParserStream, PublisherScratchFailureCannotPublishACompleteScan) {
+  CssParser parser("unused");
+  parser.enablePublisherFontCollection();
+  bool called = false;
+  auto producer = [](void* context, CssParser::ChunkConsumer, void*) {
+    *static_cast<bool*>(context) = true;
+    return true;
+  };
+  failNextNothrow = true;
+  EXPECT_EQ(parser.loadFromChunks(producer, &called), CssParser::ParseResult::Error);
+  EXPECT_FALSE(called);
+  EXPECT_FALSE(parser.saveToCache(true));
 }

@@ -50,6 +50,7 @@ class CssParser {
     Missing,
     Complete,
     LegacyComplete,
+    NeedsPublisherSource,
     Partial,
     Pending,
     LowMemory,
@@ -154,6 +155,8 @@ class CssParser {
     ruleGrowthStopped_ = false;
     hasIdRules_ = hasCompoundRules_ = hasContextualRules_ = hasFirstLetterRules_ = false;
     publisherFonts_.reset();
+    hasPublisherPayload_ = false;
+    publisherCollectionIncomplete_ = false;
   }
 
   /**
@@ -236,6 +239,8 @@ class CssParser {
 
   std::string cachePath;
   bool collectPublisherFonts_ = false;
+  bool hasPublisherPayload_ = false;
+  bool publisherCollectionIncomplete_ = false;
   std::unique_ptr<PublisherFontTable> publisherFonts_;
   void parsePublisherDeclaration(std::string_view decl, CssStyle& style);
   void parsePublisherFace(std::string_view declarations, std::string_view baseDir);

@@ -1,0 +1,46 @@
+# Publisher-font integration candidate
+
+This isolated topic adapts upstream `c84f63ed` and its checked publisher-font
+candidate. It does not yet enable embedded fonts in the reader. Ordinary EPUB
+opening does not call the opt-in collector, and the renderer does not use this
+metadata yet.
+
+The candidate extends the fork's CSS v23 payload under the existing checked
+receipt, full 128-bit generation and CRC. Flag `0x04` identifies the publisher-aware
+source-scan format; the existing partial and pending flags still control completeness. Flag `0x08` additionally indicates a nonempty face
+table. With faces, the table precedes the compact style pool: two counts,
+length-prefixed exact family names, then family/style/length/path face records.
+Each style has one additional byte: bit 7 means the family property is defined,
+and bits 0–6 contain the generation-local family index, or zero for a generic
+family. Rules and the face table are published together. A reader must validate
+the entire payload and generation before trusting these indices.
+
+A scan with no supported faces sets only `0x04`. A temporary bounded plan omits
+family-only rules and deduplicates equivalent styles when serializing, so the
+cached rules have the same size and logical I/O as the previous compact cache.
+The live parser is unchanged by that plan, including on write failure; the
+caller may continue parsing additional stylesheets. The plan allocates at most
+`2 * 256 * sizeof(uint16_t)` bytes, in addition to the existing source-order
+array. A complete unflagged v23 or compact v20 cache cannot establish the face
+table and is reported as requiring a source rescan when collection is enabled.
+Pending and partial caches remain retryable. The EPUB opener still needs to use
+that status, preserve the previous generation on failed scans, and pass each
+stylesheet's base directory to the streaming collector.
+
+Family and path storage is bounded and fallible. Family indices compare complete
+ASCII-case-folded names rather than hashes. Source paths are stored as bytes and
+must be decoded, normalized and validated as EPUB-relative ZIP names before any
+lookup; the table does not authorize an SD filesystem path. Future reader work
+must prevent identity collisions with installed fonts, limit resident font data,
+handle protected-entry plaintext sizes and retry memory/I/O failures. Section
+and clipping layout identities must include the publisher-font mode and the CSS
+generation. Old v78/v79 and previous v80 layouts are retained for saved-position
+recovery. Future Indic shaping must not accept cached publisher glyphs until its
+cold resolver verifies and pins the exact generation-bound source face.
+
+Host tests cover exact-name hash collisions, bounded storage and allocation
+failure, source-relative paths, a checked v23 round trip, malformed references,
+old-cache rescan, and receipt rename failures. The scanner remains opt-in: these
+tests do not prove reader integration, protected-font behavior, actual SD I/O,
+on-device memory or display rendering. Synthetic and one-book operation counts
+are recorded in the workspace's `archived-logs/publisher-font-collection-2026-12-01.md`.

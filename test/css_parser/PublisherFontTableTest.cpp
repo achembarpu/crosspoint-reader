@@ -229,3 +229,16 @@ TEST(PublisherFontCache, AnyWriteFailureIsReportedAndCanRetry) {
   ASSERT_TRUE(publisherFontCache::write(table, Buffer::write, &retry));
   EXPECT_EQ(retry.bytes, complete.bytes);
 }
+
+TEST(PublisherFontTable, FaceRecordAllocationFailurePreservesNamesAndCanRetry) {
+  PublisherFontTable table;
+  uint8_t id = 0;
+  ASSERT_EQ(table.internFamily("Family", id), PublisherFontTable::Result::Ok);
+  const auto used = table.usedBytes();
+  failNextArena = true;
+  EXPECT_EQ(table.addFace(id, 0, {}, "font.ttf"), PublisherFontTable::Result::OutOfMemory);
+  EXPECT_EQ(table.faceCount(), 0);
+  EXPECT_EQ(table.usedBytes(), used);
+  EXPECT_EQ(table.findFamily("family"), id);
+  EXPECT_EQ(table.addFace(id, 0, {}, "font.ttf"), PublisherFontTable::Result::Ok);
+}
