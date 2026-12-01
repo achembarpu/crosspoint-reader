@@ -185,3 +185,62 @@ TEST(ShapedFontManifest, RejectsCountAndOffsetOverflow) {
   EXPECT_EQ(shapedFontManifest::validate(readManifest, &manifest, UINT64_MAX - 1, 3, resolveManifest, &manifest),
             shapedFontManifest::Result::Invalid);
 }
+
+TEST(ShapedFontManifest, SameMetadataReplacementInvalidatesAndUnreadableSourceBlocks) {
+  auto pattern = (std::filesystem::temp_directory_path() / "shape-manifest-XXXXXX").string();
+  std::vector<char> directory(pattern.begin(), pattern.end());
+  directory.push_back('\0');
+  ASSERT_NE(mkdtemp(directory.data()), nullptr);
+  const auto path = std::filesystem::path(directory.data()) / "font.bin";
+  const std::vector<uint8_t> original(4097, 0x52);
+  {
+    FILE* file = std::fopen(path.c_str(), "wb");
+    ASSERT_NE(file, nullptr);
+    ASSERT_EQ(std::fwrite(original.data(), 1, original.size(), file), original.size());
+    ASSERT_EQ(std::fclose(file), 0);
+  }
+  const auto originalTime = std::filesystem::last_write_time(path);
+  const auto readFile = [](void* context, uint64_t offset, uint8_t* out, size_t count) {
+    FILE* file = static_cast<FILE*>(context);
+    return offset <= LONG_MAX && std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 &&
+           std::fread(out, 1, count, file) == count;
+  };
+  const auto resolve = [](void* context, int32_t id, uint8_t style, shapedFontIdentity::Digest& out) {
+    if (id != 42 || style != 0) return false;
+    auto* filename = static_cast<const std::filesystem::path*>(context);
+    FILE* file = std::fopen(filename->c_str(), "rb");
+    if (!file) return false;
+    const auto read = [](void* ctx, uint64_t offset, uint8_t* bytes, size_t count) {
+      FILE* in = static_cast<FILE*>(ctx);
+      return offset <= LONG_MAX && std::fseek(in, static_cast<long>(offset), SEEK_SET) == 0 &&
+             std::fread(bytes, 1, count, in) == count;
+    };
+    const bool ok = shapedFontIdentity::calculate(read, file, 4097, out);
+    std::fclose(file);
+    return ok;
+  };
+  FILE* file = std::fopen(path.c_str(), "rb");
+  ASSERT_NE(file, nullptr);
+  shapedFontManifest::Entry saved{42, 0, {}};
+  ASSERT_TRUE(shapedFontIdentity::calculate(readFile, file, original.size(), saved.digest));
+  ASSERT_EQ(std::fclose(file), 0);
+  Manifest manifest{{shapedFontManifest::VERSION, 1, 0}};
+  addEntry(manifest, saved);
+  const auto validate = [&] {
+    return shapedFontManifest::validate(readManifest, &manifest, 0, manifest.bytes.size(), resolve,
+                                        const_cast<std::filesystem::path*>(&path));
+  };
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Valid);
+  file = std::fopen(path.c_str(), "r+b");
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(std::fseek(file, 2048, SEEK_SET), 0);
+  ASSERT_EQ(std::fputc(0x53, file), 0x53);
+  ASSERT_EQ(std::fclose(file), 0);
+  std::filesystem::last_write_time(path, originalTime);
+  EXPECT_EQ(std::filesystem::file_size(path), original.size());
+  EXPECT_EQ(std::filesystem::last_write_time(path), originalTime);
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Changed);
+  std::filesystem::remove(path);
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
+  std::filesystem::remove_all(directory.data());
+}
