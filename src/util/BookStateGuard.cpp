@@ -206,6 +206,14 @@ bool bookStateAbsent(const std::string& path, bool allowExistingBook, bool allow
     for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"})
       if (!isPathDefinitelyAbsent(bookmark + suffix)) return false;
   }
+  const auto ownedBookmarksDir = BookmarkUtil::getOwnedBookmarksDir();
+  if (!isPathDefinitelyAbsent(ownedBookmarksDir)) {
+    HalFile bookmarks = Storage.open(ownedBookmarksDir.c_str());
+    if (!bookmarks || !bookmarks.isDirectory() || !bookmarks.close()) return false;
+    const auto bookmark = BookmarkUtil::getOwnedBookmarkPath(path);
+    for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"})
+      if (!isPathDefinitelyAbsent(bookmark + suffix)) return false;
+  }
   const std::string clippingsDir = "/.crosspoint/clippings";
   if (isPathDefinitelyAbsent(clippingsDir)) return true;
   HalFile clippings = Storage.open(clippingsDir.c_str());

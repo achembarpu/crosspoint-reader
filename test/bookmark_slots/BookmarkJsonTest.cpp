@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "BookmarkJson.h"
+#include "BookmarkUtil.h"
 
 namespace {
 class FailingAllocator : public ArduinoJson::Allocator {
@@ -19,6 +20,20 @@ class FailingAllocator : public ArduinoJson::Allocator {
  private:
   int remaining;
 };
+
+TEST(BookmarkJson, CollidingLegacyPathsHaveIndependentOwnedNamesAndAreNeverAdopted) {
+  EXPECT_EQ(BookmarkUtil::getBookmarkPath("/a/b.epub"), BookmarkUtil::getBookmarkPath("/a_b.epub"));
+  EXPECT_NE(BookmarkUtil::getOwnedBookmarkPath("/a/b.epub"), BookmarkUtil::getOwnedBookmarkPath("/a_b.epub"));
+  std::vector<BookmarkEntry> records(2);
+  records[0].summary = "unverified legacy";
+  records[0].unverifiedOwnership = true;
+  records[1].summary = "owned new bookmark";
+  JsonDocument doc;
+  ASSERT_TRUE(populateBookmarkJson(doc, records));
+  const auto entries = doc["bookmarks"].as<JsonArrayConst>();
+  ASSERT_EQ(entries.size(), 1u);
+  EXPECT_STREQ(entries[0]["summary"], "owned new bookmark");
+}
 
 TEST(BookmarkJson, AllocationFailureRejectsTruncatedDocuments) {
   std::vector<BookmarkEntry> bookmarks(80);

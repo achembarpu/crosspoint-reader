@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <string>
 
 std::string BookmarkUtil::getBookmarksDir() { return "/.crosspoint/bookmarks/"; }
@@ -22,6 +23,23 @@ std::string BookmarkUtil::getBookmarkPath(const std::string& bookPath) {
   }
   bookName += ".json";
   return getBookmarksDir() + bookName;
+}
+
+std::string BookmarkUtil::getOwnedBookmarksDir() { return "/.crosspoint/bookmarks-owned"; }
+
+std::string BookmarkUtil::getOwnedBookmarkPath(const std::string& bookPath) {
+  // A hash is only a bounded filename. The checked owner marker contains the
+  // entire book path; a hash collision makes the slot unavailable, never owned.
+  uint64_t hash = 14695981039346656037ULL;
+  for (const unsigned char byte : bookPath) {
+    hash ^= byte;
+    hash *= 1099511628211ULL;
+  }
+  char suffix[17];
+  constexpr char hex[] = "0123456789abcdef";
+  for (int i = 15; i >= 0; --i) { suffix[i] = hex[hash & 15]; hash >>= 4; }
+  suffix[16] = '\0';
+  return getOwnedBookmarksDir() + "/" + suffix + ".json";
 }
 
 std::string BookmarkUtil::sanitizeBookmarkSummary(std::string summary) {

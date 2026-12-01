@@ -19,6 +19,9 @@ struct BookmarkEntry {
   // Exact visible-codepoint offset of the bookmarked page within its spine. Unlike the page
   // number above it is immune to re-pagination, so it lands on the right page under any
   // font/margin/orientation. Absent (hasVisibleTextOffset == false) for pre-offset bookmarks.
+  // Legacy flat filenames do not prove which book owns the record.
+  // These rows are displayed read-only and are never copied into snapshots.
+  bool unverifiedOwnership = false;
   bool hasVisibleTextOffset = false;
   uint32_t visibleTextOffset = 0;
 

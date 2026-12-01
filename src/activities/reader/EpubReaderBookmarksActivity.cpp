@@ -37,6 +37,14 @@ void EpubReaderBookmarksActivity::onEnter() {
   LOG_DBG("EPB", "Loaded %d bookmarks for book: %s", static_cast<int>(bookmarks.size()), epubPath.c_str());
   rebuildBookmarkRowItems();
   if (status == BookmarkFile::LoadResult::Unavailable) showStorageUnavailable();
+  if (status == BookmarkFile::LoadResult::LoadedWithWarning || status == BookmarkFile::LoadResult::Recovered) {
+    const char* options[] = {tr(STR_OK_BUTTON)};
+    confirmPopup.showMessage(tr(STR_BOOKMARKS),
+                             status == BookmarkFile::LoadResult::Recovered ? tr(STR_BOOKMARK_RECOVERED)
+                                                                           : tr(STR_BOOKMARK_RECOVERED_READONLY),
+                             options, 1, 0, [](int) {});
+    requestUpdate();
+  }
 }
 
 // Derives bookmarkSubtitles/bookmarkRowItems from `bookmarks`. Called
@@ -54,7 +62,8 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
   for (const auto& bookmark : bookmarks) {
     const auto tocIndex = epub->getTocIndexForSpineIndex(bookmark.computedSpineIndex);
     const auto tocTitle = (tocIndex >= 0) ? epub->getTocTitle(tocIndex) : tr(STR_UNNAMED);
-    std::string subtitle = std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "% - ";
+    std::string subtitle = bookmark.unverifiedOwnership ? std::string(tr(STR_BOOKMARK_LEGACY_UNVERIFIED)) + " - " : "";
+    subtitle += std::to_string((int)(std::clamp(bookmark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "% - ";
     if (bookmark.computedChapterPageCount > 0) {
       subtitle += std::to_string(bookmark.computedChapterProgress + 1) + "/" +
                   std::to_string(bookmark.computedChapterPageCount) + " - ";
@@ -76,7 +85,7 @@ void EpubReaderBookmarksActivity::openSelectedBookmark() {
     return;
   }
   const auto& bookmark = bookmarks.at(nav.selected);
-  if (bookmark.malformedImagePosition ||
+  if (bookmark.unverifiedOwnership || bookmark.malformedImagePosition ||
       (!bookmark.hasImagePosition && (!bookmark.hasVisibleTextOffset || !bookmark.verifiedTextPosition))) {
     // Older offsets can refer to an image-only page, so even an offset and
     // matching page count cannot prove its image occurrence after reflow.
@@ -208,6 +217,10 @@ void EpubReaderBookmarksActivity::showBookmarkActions() {
   if (bookmarks.empty() || confirmPopup.isActive()) {
     return;
   }
+  if (nav.selected < 0 || nav.selected >= listCount() || bookmarks[nav.selected].unverifiedOwnership) {
+    openSelectedBookmark();
+    return;
+  }
   const StrId options[] = {StrId::STR_OPEN, StrId::STR_RENAME, StrId::STR_DELETE};
   confirmPopup.show(StrId::STR_BOOKMARKS, options, 3, 0, [this](const int idx) {
     if (idx == 0) {
@@ -223,6 +236,10 @@ void EpubReaderBookmarksActivity::showBookmarkActions() {
 
 void EpubReaderBookmarksActivity::showDeleteConfirmation() {
   if (bookmarks.empty() || confirmPopup.isActive()) {
+    return;
+  }
+  if (nav.selected < 0 || nav.selected >= listCount() || bookmarks[nav.selected].unverifiedOwnership) {
+    openSelectedBookmark();
     return;
   }
   confirmingDelete = true;

@@ -122,9 +122,28 @@ TEST_F(BookmarkSlotsTest, InterruptedWriteRetainsTheLastCommittedSnapshot) {
   ASSERT_TRUE(fs::exists(base + ".1"));
   HalFile file;
   size_t size = 0;
-  EXPECT_EQ(bookmarkSlots::open(base, "/books/book.epub", file, size), bookmarkSlots::ReadResult::Unavailable);
-  EXPECT_FALSE(write("third"));
+  ASSERT_EQ(bookmarkSlots::open(base, "/books/book.epub", file, size), bookmarkSlots::ReadResult::Recovered);
+  std::string recovered(size, '\0');
+  ASSERT_EQ(file.read(recovered.data(), size), static_cast<int>(size));
+  EXPECT_TRUE(file.close());
+  EXPECT_EQ(recovered, "first");
+  EXPECT_TRUE(write("third"));
   EXPECT_EQ(contents(base + ".0"), committed);
+}
+
+TEST_F(BookmarkSlotsTest, PendingSlotAliasedToLegacyOrForeignArtifactIsNeverRetired) {
+  ASSERT_TRUE(write("previous"));
+  BookmarkSlotTest::writesBeforeFailure = 1;
+  ASSERT_FALSE(write("replacement"));
+  fs::create_hard_link(base + ".1", base);
+  const auto pending = contents(base + ".1");
+  HalFile file;
+  size_t size = 0;
+  EXPECT_EQ(bookmarkSlots::open(base, "/books/book.epub", file, size), bookmarkSlots::ReadResult::LoadedWithWarning);
+  EXPECT_TRUE(file.close());
+  EXPECT_EQ(contents(base), pending);
+  EXPECT_EQ(contents(base + ".1"), pending);
+  EXPECT_FALSE(write("another"));
 }
 
 TEST_F(BookmarkSlotsTest, EveryMarkerWriteFailurePreservesTheLegacyFile) {
@@ -141,7 +160,7 @@ TEST_F(BookmarkSlotsTest, EveryMarkerWriteFailurePreservesTheLegacyFile) {
 }
 
 TEST_F(BookmarkSlotsTest, EverySlotWriteAndSyncFailurePreservesThePreviousSnapshot) {
-  for (int boundary = 0; boundary < 6; ++boundary) {
+  for (int boundary = 0; boundary < 7; ++boundary) {
     fs::remove_all(directory);
     fs::create_directories(directory);
     BookmarkSlotTest::writesBeforeFailure = -1;
@@ -158,11 +177,13 @@ TEST_F(BookmarkSlotsTest, EverySlotWriteAndSyncFailurePreservesThePreviousSnapsh
     HalFile file;
     size_t size = 0;
     const auto status = bookmarkSlots::open(base, "/books/book.epub", file, size);
-    if (status == bookmarkSlots::ReadResult::Loaded) {
+    if (status == bookmarkSlots::ReadResult::Loaded || status == bookmarkSlots::ReadResult::Recovered ||
+        status == bookmarkSlots::ReadResult::LoadedWithWarning) {
       std::string data(size, '\0');
       ASSERT_EQ(file.read(data.data(), size), static_cast<int>(size));
       EXPECT_TRUE(file.close());
       EXPECT_TRUE(data == "previous" || data == "replacement") << boundary;
+      if (status == bookmarkSlots::ReadResult::LoadedWithWarning) EXPECT_EQ(data, "previous");
     } else {
       EXPECT_EQ(status, bookmarkSlots::ReadResult::Unavailable) << boundary;
     }
@@ -182,7 +203,8 @@ TEST_F(BookmarkSlotsTest, ShortWritesNeverPublishTruncatedSnapshots) {
     HalFile file;
     size_t size = 0;
     const auto status = bookmarkSlots::open(base, "/books/book.epub", file, size);
-    if (status == bookmarkSlots::ReadResult::Loaded) {
+    if (status == bookmarkSlots::ReadResult::Loaded || status == bookmarkSlots::ReadResult::Recovered ||
+        status == bookmarkSlots::ReadResult::LoadedWithWarning) {
       std::string data(size, '\0');
       ASSERT_EQ(file.read(data.data(), size), static_cast<int>(size));
       EXPECT_TRUE(file.close());

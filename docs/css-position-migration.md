@@ -26,12 +26,19 @@ page. Legacy clipping text and records remain available in Clippings, but their
 page highlights are not painted or deleted when their source location is
 unverifiable. New clippings require source anchors.
 
-Bookmarks use checked, path-bound owner markers and two snapshots. Their old JSON
-remains intact. A damaged or incomplete snapshot with no provable ownership is
-reported unavailable, even if a previous snapshot exists; the previous bytes are
-preserved. Unknown CSS or section backup/partial files also block the relevant
-rebuild and are preserved. A recovery tool or manual inspection is needed to
-resolve such ambiguous artifacts. CSS extraction itself streams directly from
+New bookmarks use a separate path-derived namespace, checked full-path owner
+markers, and two snapshots. Hash collisions are rejected by comparing the full
+stored book path. The old flattened JSON remains untouched: it is displayed as
+an explicitly unverified, read-only record because its name could belong to
+another book. It is never navigated, deleted, renamed, or copied into a new
+snapshot. A book move is refused while the old or destination flattened name
+has unverified legacy artifacts. A checked pending snapshot header allows an
+interrupted owned slot to be retired after alias checks and the previous valid
+snapshot to reopen with a recovery notice. A torn or unrecognized header is
+left untouched; the previous valid snapshot is available read-only with a
+warning, and further bookmark writes are refused. Unknown CSS or section
+backup/partial files also block the relevant rebuild and are preserved. A
+recovery tool or manual inspection is needed to resolve such ambiguous artifacts. CSS extraction itself streams directly from
 the book, creates no scratch file and retries automatically after interruption;
 a pre-existing legacy `.tmp.css` is left untouched, including by cache clearing.
 Managed replacement invalidates book metadata and CSS; an external modification
@@ -74,3 +81,12 @@ foreign scratch and slot artifacts, v78/v79 complete/partial 4/6/10/11-byte
 positions, 27-byte image progress, image bookmarks, legacy clipping, and TXT
 and Markdown rebuilds. Simulator results do not establish physical-device
 memory, SD behavior, rendering quality or power-loss durability.
+
+Bookmark JSON document allocation failures are detected before publication,
+and short writes cannot publish a valid truncated snapshot. The firmware is
+built with exceptions disabled: ordinary `std::vector` and `std::string`
+allocations in bookmark loading, editing, and UI row construction can still
+abort on allocation failure. No successful truncated snapshot is intentionally
+published, but graceful low-memory handling is not guaranteed. A termination
+while writing a snapshot leaves the prior committed bytes intact; recovery
+behavior depends on whether the interrupted slot's checked header is complete.

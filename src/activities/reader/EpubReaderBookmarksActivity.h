@@ -38,7 +38,9 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override {
+    return index >= 0 && index < listCount() && !bookmarks[index].unverifiedOwnership;
+  }
   void swipeDelete(int index) override;
 #endif
   // Popup handling runs before everything else each pass.

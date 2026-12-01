@@ -423,9 +423,11 @@ bool stageBookmarkOwner(HalFile& plan, const std::string& directory, const std::
   if (ownerPresence != Presence::File || presence(newBookmark + ".owner") != Presence::Absent) return false;
   HalFile slot;
   size_t size = 0;
-  const auto status = bookmarkSlots::open(oldBookmark, source, slot, size);
+  const auto status = bookmarkSlots::open(oldBookmark, source, slot, size, false);
+  if (status == bookmarkSlots::ReadResult::LoadedWithWarning) { slot.close(); return false; }
   if (status == bookmarkSlots::ReadResult::Unavailable ||
-      (status == bookmarkSlots::ReadResult::Loaded && !slot.close())) return false;
+      ((status == bookmarkSlots::ReadResult::Loaded || status == bookmarkSlots::ReadResult::Recovered) &&
+       !slot.close())) return false;
   const auto staged = directory + "/BMARK.NEW";
   Digest previous{};
   return digestFile(owner.c_str(), previous, work) &&
@@ -470,9 +472,19 @@ bool buildPlan(const std::string& source, const std::string& destination, const 
       return false;
   }
   if (!xtc) {
-    if (!stageBookmarkOwner(plan, directory, source, destination, oldBookmark, newBookmark, work)) return false;
-    for (const char* suffix : {"", ".tmp", ".bak", ".0", ".1"})
-      if (!addOptional(plan, oldBookmark + suffix, newBookmark + suffix, work)) return false;
+    // Legacy flattened names cannot prove which book owns them. Moving or
+    // deleting one would silently attribute a potentially unrelated record.
+    for (const auto* legacy : {&oldBookmark, &newBookmark})
+      for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"})
+        if (presence(*legacy + suffix) != Presence::Absent) return false;
+    const auto oldOwned = BookmarkUtil::getOwnedBookmarkPath(source);
+    const auto newOwned = BookmarkUtil::getOwnedBookmarkPath(destination);
+    for (const auto* base : {&oldOwned, &newOwned})
+      for (const char* suffix : {"", ".tmp", ".bak"})
+        if (presence(*base + suffix) != Presence::Absent) return false;
+    if (!stageBookmarkOwner(plan, directory, source, destination, oldOwned, newOwned, work)) return false;
+    for (const char* suffix : {".0", ".1"})
+      if (!addOptional(plan, oldOwned + suffix, newOwned + suffix, work)) return false;
     const auto oldClip = "/.crosspoint/clippings/epub_" + std::to_string(from) + ".bin";
     const auto newClip = "/.crosspoint/clippings/epub_" + std::to_string(to) + ".bin";
     for (const char* suffix : CLIPPING_SUFFIXES)
@@ -546,7 +558,7 @@ bool processItem(Step step, const std::string& privatePath, Work& work, HalFile&
     case Step::RetireDirs: {
       if (directory != (step == Step::RetireDirs)) return true;
       if (entry.kind == Kind::BookmarkOwner) {
-        const auto oldOwner = BookmarkUtil::getBookmarkPath(work.record.source) + ".owner";
+        const auto oldOwner = BookmarkUtil::getOwnedBookmarkPath(work.record.source) + ".owner";
         const auto oldState = presence(oldOwner);
         if (oldState == Presence::Absent) return true;
         return oldState == Presence::File && matches(oldOwner.c_str(), entry.previous, work) &&

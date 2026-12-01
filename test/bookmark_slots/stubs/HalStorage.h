@@ -69,6 +69,7 @@ class HalStorage {
   bool isPathDefinitelyAbsent(const std::string& path) const {
     std::error_code error;
     auto p = std::filesystem::path(path);
+    if (path == "/.crosspoint/bookmarks" && !std::filesystem::exists("/.crosspoint")) return true;
     if (!std::filesystem::is_directory(p.parent_path(), error) || error) return false;
     return !std::filesystem::exists(p, error) && !error;
   }
