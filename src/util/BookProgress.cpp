@@ -25,9 +25,9 @@ int loadBookProgress(const std::string& path) {
       LOG_ERR("HOME", "OOM: progress metadata");
       return -1;
     }
-    if (!epub->load(false, true)) return -1;
     uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE]{};
     if (ProgressFile::read(epub->getCachePath(), data, size) != ProgressFile::ReadResult::Loaded) return -1;
+    if (!epub->load(false, true)) return -1;
     const int spine = data[0] | (data[1] << 8);
     const int page = data[2] | (data[3] << 8);
     const int total = size >= 6 ? data[4] | (data[5] << 8) : 0;
@@ -43,9 +43,9 @@ int loadBookProgress(const std::string& path) {
       LOG_ERR("HOME", "OOM: XTC progress metadata");
       return -1;
     }
-    if (!xtc->load()) return -1;
     uint8_t data[10]{};
     if (ProgressFile::read(xtc->getCachePath(), data, size) != ProgressFile::ReadResult::Loaded) return -1;
+    if (!xtc->load()) return -1;
     const uint32_t page = readLe32(data);
     if (xtc->getPageCount() == 0) return -1;
     if (page >= xtc->getPageCount()) return 100;

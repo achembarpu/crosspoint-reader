@@ -93,6 +93,7 @@ add_subdirectory(bmp_to_bmp)
 
 add_subdirectory(sd_card_font)
 add_subdirectory(sd_font_registry)
+add_subdirectory(lyra_home)
 add_subdirectory(clipping_preview)
 add_subdirectory(glyph_bitmap)
 
@@ -112,6 +113,7 @@ add_subdirectory(transfer_replace)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME GitBranchVersion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_git_branch_version.py)
+add_test(NAME LyraProgressDraw COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_lyra_progress_draw.py)
 add_test(NAME EegoDisplayIdle COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_display_idle.py)
 add_test(NAME EegoImageFullTone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_image_full_tone.py)
 add_test(NAME transfer_callbacks COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_transfer_callbacks.py)
