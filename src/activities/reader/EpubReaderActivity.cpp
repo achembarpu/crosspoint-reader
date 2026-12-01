@@ -2940,12 +2940,23 @@ void EpubReaderActivity::renderContents(const Page& page, const int orientedMarg
   } ditherScope{renderer};
   renderer.setDitherImagesInBw(!imageGrayscale);
   const bool pageHasImages = imageGrayscale && page.hasImages();
+#if FREEINK_DEVICE_EEGO_A4
+  // Image pages use both gray levels; later text-only pages return to Gray3.
+  struct FullToneScope {
+    ~FullToneScope() { display.setOverlayFullTone(false); }
+  } fullToneScope;
+  display.setOverlayFullTone(pageHasImages);
+#endif
   const bool pageHasImagesNeedingDecode = pageHasImages && page.hasImagesNeedingDecode();
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
+#if FREEINK_DEVICE_EEGO_A4
+  const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
+#else
   const bool needsAnyGrayscale = needsTextGrayscale || (pageHasImages && !BoardConfig::isEegoA4());
+#endif
   const bool absoluteImageGrayscale = pageHasImages && !gpio.deviceIsX3() &&
                                       display.getController() == HalDisplay::Controller::UC8279 &&
                                       renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();

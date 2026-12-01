@@ -79,6 +79,7 @@ class HalDisplay {
 #if FREEINK_DEVICE_EEGO_A4
   // The caller holds RenderLock. The driver enforces the post-refresh delay.
   void controllerIdle() { einkDisplay.controllerIdle(); }
+  void setOverlayFullTone(bool enabled) { einkDisplay.setOverlayFullTone(enabled); }
 #endif
 
   // Access to frame buffer
