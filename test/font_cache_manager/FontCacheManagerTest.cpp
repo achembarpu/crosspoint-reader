@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <map>
 #include <new>
+#include <set>
 
 #include "FontCacheManager.h"
 #include "FontDecompressor.h"
@@ -241,4 +242,77 @@ TEST(FontCacheManagerTest, InterruptedIdlePrewarmConsumesItsScanAndKeepsWarmedGl
   }
   EXPECT_EQ(ttf.prewarms, 2U);
   EXPECT_EQ(ttf.warmedGlyphs, 2U);
+}
+
+#include "PublisherFontRegistry.h"
+
+TEST(PublisherFontRegistry, KeepsExactGenerationAndRefusesOccupiedIds) {
+  PublisherFontRegistry::Generation generation{};
+  generation[0] = 1;
+  PublisherFontRegistry registry(generation);
+  EpdFontFamily family;
+  TtfEpdFont first, second;
+  const int id = publisherFontIds::make(1, 24);
+  ASSERT_NE(id, 0);
+  EXPECT_EQ(registry.insert(id, &first, family, true), PublisherFontRegistry::Result::Occupied);
+  EXPECT_EQ(registry.find(generation, id), nullptr);
+  EXPECT_EQ(registry.insert(id, &first, family, false), PublisherFontRegistry::Result::Inserted);
+  EXPECT_EQ(registry.insert(id, &second, family, false), PublisherFontRegistry::Result::Occupied);
+  EXPECT_EQ(registry.insert(id, &first, family, false), PublisherFontRegistry::Result::AlreadyOwned);
+  EXPECT_EQ(registry.insert(id, &first, family, true), PublisherFontRegistry::Result::Occupied);
+  auto other = generation;
+  other[15] = 1;
+  EXPECT_EQ(registry.find(other, id), nullptr);
+  ASSERT_NE(registry.find(generation, id), nullptr);
+  EXPECT_EQ(registry.find(generation, id)->owner, &first);
+  EXPECT_FALSE(registry.remove(id, &second));
+  EXPECT_TRUE(registry.remove(id, &first));
+  EXPECT_EQ(registry.find(generation, id), nullptr);
+}
+
+TEST(PublisherFontRegistry, IsBoundedAndDoesNotEvictOrAllocate) {
+  PublisherFontRegistry::Generation generation{};
+  generation[15] = 1;
+  PublisherFontRegistry registry(generation);
+  EpdFontFamily family;
+  TtfEpdFont fonts[PublisherFontRegistry::CAPACITY + 1];
+  struct ResetHeapCounter { ~ResetHeapCounter() { countHeapAllocations = false; } } reset;
+  countHeapAllocations = true;
+  heapAllocationCount = 0;
+  for (size_t i = 0; i < PublisherFontRegistry::CAPACITY; ++i) {
+    ASSERT_EQ(registry.insert(publisherFontIds::make(i + 1, 24), &fonts[i], family, false),
+              PublisherFontRegistry::Result::Inserted);
+  }
+  EXPECT_EQ(registry.insert(publisherFontIds::make(PublisherFontRegistry::CAPACITY + 1, 24),
+                            &fonts[PublisherFontRegistry::CAPACITY], family, false), PublisherFontRegistry::Result::Full);
+  EXPECT_NE(registry.find(generation, publisherFontIds::make(1, 24)), nullptr);
+  EXPECT_EQ(heapAllocationCount, 0u);
+}
+
+TEST(PublisherFontRegistry, RejectsInvalidIdsAndUnboundGeneration) {
+  PublisherFontRegistry::Generation generation{};
+  PublisherFontRegistry registry(generation);
+  EpdFontFamily family;
+  TtfEpdFont font;
+  EXPECT_EQ(registry.insert(publisherFontIds::make(1, 24), &font, family, false), PublisherFontRegistry::Result::Invalid);
+  generation[0] = 1;
+  PublisherFontRegistry bound(generation);
+  EXPECT_EQ(bound.insert(publisherFontIds::make(1, 24), nullptr, family, false), PublisherFontRegistry::Result::Invalid);
+  EXPECT_EQ(bound.insert(publisherFontIds::PREFIX | 0x007f, &font, family, false), PublisherFontRegistry::Result::Invalid);
+  EXPECT_EQ(publisherFontIds::make(0, 24), 0);
+  EXPECT_EQ(publisherFontIds::make(1, 73), 0);
+}
+
+TEST(PublisherFontRegistry, AllSupportedFamilySizeIdsRemainDistinct) {
+  std::set<int> ids;
+  for (uint8_t family = 1; family <= 64; ++family) {
+    for (uint8_t size = 6; size <= 72; ++size) {
+      const int id = publisherFontIds::make(family, size);
+      EXPECT_TRUE(publisherFontIds::valid(id));
+      EXPECT_EQ(publisherFontIds::family(id), family);
+      EXPECT_EQ(publisherFontIds::pointSize(id), size);
+      EXPECT_TRUE(ids.insert(id).second);
+    }
+  }
+  EXPECT_EQ(ids.size(), 64u * 67u);
 }
