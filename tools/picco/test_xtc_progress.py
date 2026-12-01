@@ -15,23 +15,27 @@ import time
 from smoke import ARTIFACTS, PROGRAM, ROOT
 
 
-def make_book(path: Path, with_chapters: bool = False) -> None:
-    # Two complete, uncompressed 16x16 monochrome XTG pages in an XTC file.
+def make_book(path: Path, with_chapters: bool = False,
+              page_magics: tuple[int, int] = (0x00475458, 0x00475458)) -> None:
+    # Two complete 16x16 pages in an XTC container. XTH has two bit planes.
     page_count = 2
     table_offset = 56 + (96 if with_chapters else 0)
     first_page = table_offset + page_count * 16
     pages = []
-    for byte in (0xFF, 0xAA):
-        bitmap = bytes([byte]) * 32
-        pages.append(struct.pack("<IHHBBIQ", 0x00475458, 16, 16, 0, 0, len(bitmap), 0) + bitmap)
+    for magic, byte in zip(page_magics, (0xFF, 0xAA)):
+        bitmap = bytes([byte]) * (64 if magic == 0x00485458 else 32)
+        pages.append(struct.pack("<IHHBBIQ", magic, 16, 16, 0, 0, len(bitmap), 0) + bitmap)
     header = struct.pack("<IBBHBBBBIQQQQII", 0x00435458, 1, 0, page_count, 0, 0, 0, int(with_chapters),
                          0, 0, table_offset, first_page, 0, 56 if with_chapters else 0, 0)
     chapter = bytearray(96) if with_chapters else bytearray()
     if with_chapters:
         chapter[:5] = b"Start"
         struct.pack_into("<HH", chapter, 80, 1, page_count)
-    table = b"".join(struct.pack("<QIHH", first_page + i * len(page), len(page), 16, 16)
-                     for i, page in enumerate(pages))
+    table = bytearray()
+    offset = first_page
+    for page in pages:
+        table.extend(struct.pack("<QIHH", offset, len(page), 16, 16))
+        offset += len(page)
     path.write_bytes(header + chapter + table + b"".join(pages))
 
 
@@ -160,6 +164,22 @@ def main() -> None:
     run("retry", [r"Loaded progress: page 2/2", r"Rendered page 2/2"], r"Rendered page 2/2")
     if read_saved_progress(progress) != saved:
         raise RuntimeError("retry changed the saved XTC page")
+
+    # Some converters wrap 2-bit pages in an XTC (1-bit) container. Resume
+    # the saved second page; detecting its depth must not reset progress.
+    make_book(book, page_magics=(0x00485458, 0x00485458))
+    run("mismatched-depth-resume", [r"Loaded progress: page 2/2", r"Rendered page 2/2 \(2-bit\)"],
+        r"Rendered page 2/2")
+    if read_saved_progress(progress) != saved:
+        raise RuntimeError("mismatched XTC depth changed the saved page")
+
+    # A later mixed-depth page must fail rather than decode or save a new page.
+    make_book(book, page_magics=(0x00485458, 0x00475458))
+    run("mixed-depth-protected-progress", [r"Loaded progress: page 2/2", r"Failed to load page 1:"],
+        r"Failed to load page 1:")
+    if read_saved_progress(progress) != saved:
+        raise RuntimeError("mixed-depth page changed the saved progress")
+    make_book(book)
 
     # Strand a temp only after the reader has opened and drawn page two.
     marker = root / "save-warning.bmp"
