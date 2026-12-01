@@ -11,6 +11,7 @@
 #include "SectionPath.h"
 #include "SectionReplacement.h"
 #include "SectionTableWriter.h"
+#include "SectionPublisherIdentityWriter.h"
 
 namespace {
 struct File {
@@ -19,7 +20,9 @@ struct File {
   size_t limit = SIZE_MAX;
   bool failSeek = false;
   int failReadAt = -1, failSeekAt = -1;
-  unsigned reads = 0, seeks = 0;
+  unsigned reads = 0, seeks = 0, writes = 0;
+  int failWriteAt = -1;
+  size_t writeLimit = SIZE_MAX;
   int read(void* dst, size_t size) {
     if (static_cast<int>(reads++) == failReadAt) return -1;
     const size_t n = std::min({size, data.size() - pos, limit});
@@ -32,6 +35,14 @@ struct File {
     if (static_cast<int>(seeks++) == failSeekAt || failSeek || offset > data.size()) return false;
     pos = offset;
     return true;
+  }
+  size_t write(const uint8_t* src, size_t count) {
+    if (static_cast<int>(writes++) == failWriteAt) return 0;
+    count = std::min(count, writeLimit);
+    if (pos + count > data.size()) data.resize(pos + count);
+    std::memcpy(data.data() + pos, src, count);
+    pos += count;
+    return count;
   }
   size_t size() const { return data.size(); }
   size_t position() const { return pos; }
@@ -166,11 +177,13 @@ File publisherFixture(const ReaderRenderSpec& spec, bool partial) {
 struct IdentityResolver {
   bool changed = false;
   bool unavailable = false;
+  unsigned calls = 0, changeAt = 0;
   static publisherFontManifest::ResolveResult resolve(void* ctx, uint8_t family, uint8_t style, uint8_t& face,
                                                        publisherFontManifest::Digest& digest) {
     auto& self = *static_cast<IdentityResolver*>(ctx);
     if (self.unavailable || family != 1 || style != 0) return publisherFontManifest::ResolveResult::Unavailable;
-    face = self.changed ? 1 : 0;
+    ++self.calls;
+    face = self.changed || (self.changeAt && self.calls >= self.changeAt) ? 1 : 0;
     digest.fill(0x5a);
     return publisherFontManifest::ResolveResult::Available;
   }
@@ -258,6 +271,76 @@ TEST(SectionCacheHeader, PublisherIdentityRejectsMalformedBoundsAndReadFailures)
   file = publisherFixture(spec, false);
   file.failReadAt = 1;
   EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()), sectionCache::LoadResult::Unavailable);
+}
+
+TEST(SectionCacheHeader, PublisherIdentityWriterStagesUntilVersionIsPublished) {
+  ReaderRenderSpec spec;
+  IdentityResolver resolver;
+  publisherFontManifest::Collector entries;
+  publisherFontManifest::Entry item{1, 0, 0, {}};
+  item.digest.fill(0x5a);
+  ASSERT_TRUE(entries.record(item));
+  const auto old = fixture(spec, false).data;
+  for (bool partial : {false, true}) {
+    auto file = fixture(spec, partial);
+    file.data[0] = 0;
+    ASSERT_TRUE(file.seek(file.size()));
+    EXPECT_EQ(sectionCache::writePublisherIdentity(file, entries, IdentityResolver::resolve, &resolver),
+              publisherFontManifest::Result::Valid);
+    EXPECT_EQ(file.data[0], 0);
+    sectionCache::Header header;
+    ASSERT_TRUE(file.seek(0));
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Rebuild);
+    file.data[0] = partial ? 202 : 80; // The real caller syncs and stamps this last.
+    ASSERT_TRUE(file.seek(0));
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Loaded);
+    EXPECT_EQ(header.partial, partial);
+    if (partial) EXPECT_EQ(header.partialBytesConsumed, 120u);
+  }
+  auto published = fixture(spec, false);
+  ASSERT_TRUE(published.seek(published.size()));
+  EXPECT_EQ(sectionCache::writePublisherIdentity(published, entries, IdentityResolver::resolve, &resolver),
+            publisherFontManifest::Result::Unavailable);
+  EXPECT_EQ(published.data, old);
+}
+
+TEST(SectionCacheHeader, PublisherIdentityWriterNeverStampsOnFailureOrChangedSource) {
+  ReaderRenderSpec spec;
+  publisherFontManifest::Collector entries;
+  publisherFontManifest::Entry item{1, 0, 0, {}};
+  item.digest.fill(0x5a);
+  ASSERT_TRUE(entries.record(item));
+  const auto previous = fixture(spec, false);
+  const auto old = previous.data;
+  for (int fail = 0; fail < 4; ++fail) {
+    auto file = fixture(spec, false);
+    file.data[0] = 0;
+    file.failWriteAt = fail;
+    ASSERT_TRUE(file.seek(file.size()));
+    IdentityResolver resolver;
+    EXPECT_EQ(sectionCache::writePublisherIdentity(file, entries, IdentityResolver::resolve, &resolver),
+              publisherFontManifest::Result::Unavailable) << fail;
+    EXPECT_EQ(file.data[0], 0) << fail;
+    EXPECT_EQ(previous.data, old);
+  }
+  auto file = fixture(spec, false);
+  file.data[0] = 0;
+  file.writeLimit = 1;
+  ASSERT_TRUE(file.seek(file.size()));
+  IdentityResolver resolver;
+  EXPECT_EQ(sectionCache::writePublisherIdentity(file, entries, IdentityResolver::resolve, &resolver),
+            publisherFontManifest::Result::Unavailable);
+  EXPECT_EQ(file.data[0], 0);
+  file = fixture(spec, false);
+  file.data[0] = 0;
+  ASSERT_TRUE(file.seek(file.size()));
+  resolver.changeAt = 2;
+  EXPECT_EQ(sectionCache::writePublisherIdentity(file, entries, IdentityResolver::resolve, &resolver),
+            publisherFontManifest::Result::Changed);
+  EXPECT_EQ(file.data[0], 0);
+  EXPECT_EQ(file.data[sectionCache::IDENTITY_HEADER_OFFSET], 0);
 }
 
 TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {

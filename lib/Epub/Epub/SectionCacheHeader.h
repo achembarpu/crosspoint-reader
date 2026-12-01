@@ -14,11 +14,14 @@ constexpr size_t LEGACY_HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(flo
                                       sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 + sizeof(int8_t) +
                                       sizeof(uint8_t) + sizeof(uint8_t);
 constexpr size_t GENERATION_BYTES = 16;
+constexpr size_t IDENTITY_HEADER_OFFSET = LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) +
+                                          GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION);
 // Reserve the shaped-font identity flag, offset and length in v80 now, even
 // when the renderer cannot yet produce or validate shaped-cache manifests.
 constexpr size_t SHAPED_IDENTITY_BYTES = sizeof(uint8_t) + 2 * sizeof(uint32_t);
 constexpr size_t HEADER_SIZE = LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) +
                                SHAPED_IDENTITY_BYTES;
+static_assert(IDENTITY_HEADER_OFFSET + SHAPED_IDENTITY_BYTES == HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t));
 
 // v80 and its partial sentinel are the first generation-bound headers.
 constexpr size_t headerSize(uint8_t version) {
