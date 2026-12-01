@@ -366,7 +366,7 @@ def main() -> None:
     developer_steps = [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
-        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,385",
+        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,445",
         "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Page-turn tracing.*Restart",
     ]
     run_scenario(root, "developer", developer_steps + [
