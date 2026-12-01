@@ -701,6 +701,9 @@ bool EpubReaderActivity::backgroundBuildTick() {
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   const ReaderIdleSlice slice;
+#if FREEINK_DEVICE_EEGO_A4
+  display.controllerIdle();
+#endif
   const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &ReaderIdleSlice::shouldYield, &slice);
   if (renderer.frameBufferLoanCount() != loansBefore) {
     pageBufferStale = true;
@@ -2596,6 +2599,9 @@ void EpubReaderActivity::renderBook() {
       return;
     }
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+#if FREEINK_DEVICE_EEGO_A4
+      display.controllerIdle();
+#endif
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
@@ -2606,6 +2612,9 @@ void EpubReaderActivity::renderBook() {
   }
   if (section->isBuilding()) {
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+#if FREEINK_DEVICE_EEGO_A4
+      display.controllerIdle();
+#endif
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
