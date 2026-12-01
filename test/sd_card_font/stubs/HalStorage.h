@@ -7,6 +7,7 @@
 
 inline std::vector<uint8_t> sdFontTestFile;
 inline size_t sdFontTestReads = 0;
+inline bool sdFontFailNextRead = false;
 
 struct SdFontTestEsp {
   size_t largestBlock = 200 * 1024;
@@ -23,6 +24,10 @@ class HalFile {
     return opened_ && position <= sdFontTestFile.size();
   }
   int read(void* output, size_t count) {
+    if (sdFontFailNextRead) {
+      sdFontFailNextRead = false;
+      return 0;
+    }
     if (!opened_ || position_ > sdFontTestFile.size()) return 0;
     count = std::min(count, sdFontTestFile.size() - position_);
     std::memcpy(output, sdFontTestFile.data() + position_, count);

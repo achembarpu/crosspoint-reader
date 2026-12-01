@@ -859,3 +859,18 @@ TEST(SdCardFontTest, ACorruptGlyphEntryDrawsAsMissing) {
     }
   }
 }
+
+TEST(SdCardFontTest, ShapedFaceIdentityDetectsReplacementAndReadFailure) {
+  makeShapingIdentityFont(true);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  shapedFontIdentity::Digest before{}, after{};
+  ASSERT_TRUE(font.shapedFaceIdentity(before));
+  sdFontTestFile.back() ^= 1;
+  ASSERT_TRUE(font.shapedFaceIdentity(after));
+  EXPECT_NE(before, after);
+  sdFontFailNextRead = true;
+  const auto unchanged = after;
+  EXPECT_FALSE(font.shapedFaceIdentity(after));
+  EXPECT_EQ(after, unchanged);
+}

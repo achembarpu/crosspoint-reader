@@ -1,5 +1,6 @@
 #pragma once
 #include "ShapingTokens.h"
+#include "ShapedFontIdentity.h"
 
 #include <atomic>
 #include <cstdint>
@@ -149,6 +150,8 @@ class SdCardFont {
   // Content hash of the file header + style TOC entries + shaping blobs (computed during load).
   // Used to generate deterministic font IDs for section cache invalidation.
   uint32_t contentHash() const { return contentHash_; }
+  // Called only for a font whose shaped glyph IDs are about to be cached.
+  bool shapedFaceIdentity(shapedFontIdentity::Digest& out) const;
 
  private:
   // Per-style metadata (parsed from file header/TOC)

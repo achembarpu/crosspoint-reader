@@ -3,6 +3,7 @@ add_executable(SdCardFontTest
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
+  ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
   ${OT_SHAPER_SOURCES}
   ${REPO_ROOT}/lib/Utf8/Utf8.cpp
 )
@@ -14,6 +15,7 @@ target_include_directories(SdCardFontTest PRIVATE
   ${REPO_ROOT}/lib/Memory
 )
 target_link_libraries(SdCardFontTest PRIVATE crosspoint_test_common GTest::gtest_main)
+target_compile_definitions(SdCardFontTest PRIVATE SIMULATOR=1)
 target_compile_options(SdCardFontTest PRIVATE -fno-exceptions)
 gtest_discover_tests(SdCardFontTest)
 
@@ -23,6 +25,7 @@ add_executable(SdCardFontPsramTest
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
+  ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
   ${OT_SHAPER_SOURCES}
   ${REPO_ROOT}/lib/Utf8/Utf8.cpp
 )
@@ -33,7 +36,13 @@ target_include_directories(SdCardFontPsramTest PRIVATE
   ${REPO_ROOT}/lib/Utf8
   ${REPO_ROOT}/lib/Memory
 )
-target_compile_definitions(SdCardFontPsramTest PRIVATE BOARD_HAS_PSRAM)
+target_compile_definitions(SdCardFontPsramTest PRIVATE BOARD_HAS_PSRAM SIMULATOR=1)
 target_compile_options(SdCardFontPsramTest PRIVATE -fno-exceptions)
 target_link_libraries(SdCardFontPsramTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(SdCardFontPsramTest TEST_PREFIX "Psram.")
+
+if(NOT APPLE)
+  find_package(OpenSSL REQUIRED)
+  target_link_libraries(SdCardFontTest PRIVATE OpenSSL::Crypto)
+  target_link_libraries(SdCardFontPsramTest PRIVATE OpenSSL::Crypto)
+endif()

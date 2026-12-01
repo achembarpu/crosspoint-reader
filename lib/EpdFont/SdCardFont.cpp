@@ -715,6 +715,19 @@ bool SdCardFont::onShape(void* ctx, const char* utf8, TextBuffer* out) {
   return shaper->shape(utf8, *out);
 }
 
+bool SdCardFont::shapedFaceIdentity(shapedFontIdentity::Digest& out) const {
+  if (!loaded_) return false;
+  HalFile file;
+  if (!Storage.openFileForRead("SDCF", filePath_, file)) return false;
+  const uint64_t length = file.fileSize();
+  const auto read = [](void* ctx, uint64_t offset, uint8_t* bytes, size_t count) {
+    if (offset > SIZE_MAX) return false;
+    auto& input = *static_cast<HalFile*>(ctx);
+    return input.seekSet(static_cast<size_t>(offset)) && input.read(bytes, count) == static_cast<int>(count);
+  };
+  return shapedFontIdentity::calculate(read, &file, length, out);
+}
+
 // --- Compute per-style file offsets from a base data offset ---
 
 void SdCardFont::computeStyleFileOffsets(PerStyle& s, uint32_t baseOffset) {
