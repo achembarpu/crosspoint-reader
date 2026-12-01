@@ -1905,7 +1905,7 @@ TEST_F(CssParserTest, PublisherPrepassSkipsNoFaceBooksWithoutReadingOrAllocating
   CssParser parser(cachePath());
   parser.enablePublisherFontCollection();
   ASSERT_EQ(loadCss(parser, "p { font-family: Reader; }"), CssParser::ParseResult::Complete);
-  PublisherFontPrepass discovery(parser);
+  PublisherFontPrepass discovery(parser, false);
   EXPECT_EQ(discovery.status(), PublisherFontPrepass::Status::Skipped);
   EXPECT_EQ(discovery.expatPeakBytes(), 0u);
   EXPECT_EQ(discovery.families(), 0u);
@@ -1925,7 +1925,7 @@ TEST_F(CssParserTest, PublisherPrepassDiscoversStylesAndInlineFallbackWithoutInt
   const auto b = parser.publisherFonts()->findFamily("B");
   const auto c = parser.publisherFonts()->findFamily("C");
   const std::string html = "<html><body><div><p class='target' style='font-family: C, serif, B'>x</p></div></body></html>";
-  PublisherFontPrepass discovery(parser);
+  PublisherFontPrepass discovery(parser, false);
   ASSERT_EQ(discovery.status(), PublisherFontPrepass::Status::Active);
   for (size_t i = 0; i < html.size(); ++i)
     ASSERT_NE(discovery.feed(reinterpret_cast<const uint8_t*>(html.data() + i), 1, i + 1 == html.size()),
@@ -1937,13 +1937,39 @@ TEST_F(CssParserTest, PublisherPrepassDiscoversStylesAndInlineFallbackWithoutInt
   EXPECT_EQ(discovery.expatLiveBytes(), 0u);
 }
 
+TEST_F(CssParserTest, PublisherPrepassConservativelyDiscoversRequestedStyles) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(a.ttf); } p { font-family: A; } "
+                            ".emph { font-style: italic; } .drop::first-letter { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  const auto discover = [&](const std::string& html) {
+    PublisherFontPrepass pass(parser, false);
+    EXPECT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+              PublisherFontPrepass::Status::Complete);
+    return pass.styles();
+  };
+  EXPECT_EQ(discover("<p>Text</p>"), 0x1);
+  EXPECT_EQ(discover("<p><b>Text</b></p>"), 0x3);
+  EXPECT_EQ(discover("<p class='emph'>Text</p>"), 0x5);
+  EXPECT_EQ(discover("<p class='drop'>Text</p>"), 0x3);
+  EXPECT_EQ(discover("<table><tr><th>Title</th></tr></table>"), 0x3);
+  EXPECT_EQ(discover("<p><strong>A</strong><em>B</em></p>"), 0xf);
+  EXPECT_EQ(discover("<div><h1>Heading</h1><img alt='fallback'/></div>"), 0xf);
+  EXPECT_EQ(discover(R"(<p style="font-family: &quot;A;B&quot;; font-weight: bold">Text</p>)"), 0x3);
+  PublisherFontPrepass focus(parser, true);
+  const std::string html = "<p class='emph'>Text</p>";
+  ASSERT_EQ(focus.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+            PublisherFontPrepass::Status::Complete);
+  EXPECT_EQ(focus.styles(), 0xf);
+}
+
 TEST_F(CssParserTest, PublisherPrepassMemoryFailureDiscardsPartialResultsAndCanRetry) {
   CssParser parser(cachePath());
   parser.enablePublisherFontCollection();
   ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(a.ttf); } p { font-family: A; }"),
             CssParser::ParseResult::Complete);
   const auto choices = parser.publisherFonts()->choiceCount();
-  PublisherFontPrepass failed(parser);
+  PublisherFontPrepass failed(parser, false);
   std::string prefix = "<html><body><p>visible</p><p class='";
   ASSERT_EQ(failed.feed(reinterpret_cast<const uint8_t*>(prefix.data()), prefix.size(), false),
             PublisherFontPrepass::Status::Active);
@@ -1955,7 +1981,7 @@ TEST_F(CssParserTest, PublisherPrepassMemoryFailureDiscardsPartialResultsAndCanR
   EXPECT_LE(failed.expatPeakBytes(), PublisherFontPrepass::EXPAT_BUDGET);
   EXPECT_EQ(failed.expatLiveBytes(), 0u);
   EXPECT_EQ(parser.publisherFonts()->choiceCount(), choices);
-  PublisherFontPrepass retry(parser);
+  PublisherFontPrepass retry(parser, false);
   const std::string good = "<html><body><p>visible</p></body></html>";
   EXPECT_EQ(retry.feed(reinterpret_cast<const uint8_t*>(good.data()), good.size(), true),
             PublisherFontPrepass::Status::Complete);
@@ -1968,7 +1994,7 @@ TEST_F(CssParserTest, PublisherPrepassInterleavesIndependentParserBudgets) {
   parser.enablePublisherFontCollection();
   ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(a.ttf); } p { font-family: A; }"),
             CssParser::ParseResult::Complete);
-  PublisherFontPrepass first(parser), second(parser);
+  PublisherFontPrepass first(parser, false), second(parser, false);
   const std::string start = "<html><body><p>", end = "text</p></body></html>";
   EXPECT_EQ(first.feed(reinterpret_cast<const uint8_t*>(start.data()), start.size(), false), PublisherFontPrepass::Status::Active);
   EXPECT_EQ(second.feed(reinterpret_cast<const uint8_t*>(start.data()), start.size(), false), PublisherFontPrepass::Status::Active);
@@ -1984,7 +2010,7 @@ TEST_F(CssParserTest, PublisherPrepassSeparateThreadsDoNotShareAllocationBudgets
   parser.enablePublisherFontCollection();
   ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(a.ttf); } p { font-family: A; }"),
             CssParser::ParseResult::Complete);
-  PublisherFontPrepass first(parser), second(parser);
+  PublisherFontPrepass first(parser, false), second(parser, false);
   std::string html = "<html><body>";
   for (int i = 0; i < 1000; ++i) html += "<p>Text</p>";
   html += "</body></html>";

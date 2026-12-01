@@ -1762,7 +1762,7 @@ TEST_F(ZipFileTest, PublisherBatchFallsThroughMissingFamilyAndReadsRealFontOnce)
   ZipFile zip(path);
   size_t yields = 0;
   const auto yield = [](void* raw) { ++*static_cast<size_t*>(raw); };
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0, ops.operations(), batch, yield, &yields),
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0x0f, 0, ops.operations(), batch, yield, &yields),
             publisherFontBatch::Status::Ready);
   ASSERT_NE(batch, nullptr);
   EXPECT_GE(yields, font.size() / ZipFile::MAX_PROBED_CHUNK_BYTES);
@@ -1801,7 +1801,7 @@ TEST_F(ZipFileTest, PublisherBatchSkipsMalformedFaceAndKeepsOldBytesOnTransientF
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> old;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0, ops.operations(), old), publisherFontBatch::Status::Ready);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0x0f, 0, ops.operations(), old), publisherFontBatch::Status::Ready);
   ASSERT_NE(old->faceBytes(1), nullptr);
   EXPECT_EQ(ops.inspections, 2u);
   EXPECT_EQ(ops.hashes, 1u);
@@ -1809,14 +1809,14 @@ TEST_F(ZipFileTest, PublisherBatchSkipsMalformedFaceAndKeepsOldBytesOnTransientF
   EXPECT_EQ(old->manifest()[0].face, publisherFontManifest::NO_FACE);
   std::unique_ptr<publisherFontBatch::Batch> replacement;
   ops.unavailable = true;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, old->residentBytes(), ops.operations(), replacement),
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0x0f, old->residentBytes(), ops.operations(), replacement),
             publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(replacement, nullptr);
   ASSERT_NE(old->faceBytes(1), nullptr);
   EXPECT_EQ(std::memcmp(old->faceBytes(1)->bytes.get(), font.data(), font.size()), 0);
   ops.unavailable = false;
   zipTestHeapFree = publisherFontBytes::PSRAM_HEADROOM;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, old->residentBytes(), ops.operations(), replacement),
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 3, 0x0f, old->residentBytes(), ops.operations(), replacement),
             publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(replacement, nullptr);
   ASSERT_NE(old->faceBytes(1), nullptr);
@@ -1836,7 +1836,7 @@ TEST_F(ZipFileTest, PublisherBatchDiscardsStagedFontOnArchiveCloseFailure) {
   ops.failClose = true;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 0, ops.operations(), batch), publisherFontBatch::Status::Unavailable);
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 0x0f, 0, ops.operations(), batch), publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(batch, nullptr);
   EXPECT_FALSE(zip.isOpen());
 }
@@ -1849,10 +1849,44 @@ TEST_F(ZipFileTest, PublisherBatchWithNoRequestedFamiliesSkipsArchiveAndAllocati
   Storage.setFile(path, {});
   ZipFile zip(path);
   std::unique_ptr<publisherFontBatch::Batch> batch;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 0, 0, {}, batch), publisherFontBatch::Status::NoFaces);
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, 0, 0, 0, {}, batch), publisherFontBatch::Status::NoFaces);
   EXPECT_EQ(batch, nullptr);
   EXPECT_EQ(Storage.openCount, 0);
   EXPECT_EQ(HalFile::readCalls, 0u);
+}
+
+TEST_F(ZipFileTest, PublisherBatchLoadsOnlyRequestedChapterStyles) {
+  RestoreZipHeap restore;
+  zipTestHeapFree = zipTestLargestBlock = 8 * 1024 * 1024;
+  const auto font = realFontFixture();
+  ASSERT_GT(font.size(), 1000u);
+  Storage.setFile(path, batchArchive({{"regular.ttf", font}, {"bold.ttf", font}, {"italic.ttf", font}}));
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("A", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 0, {}, "regular.ttf", 400), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 1, {}, "bold.ttf", 700), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 2, {}, "italic.ttf", 400), PublisherFontTable::Result::Ok);
+  BatchTestOps ops;
+  std::unique_ptr<publisherFontBatch::Batch> batch;
+  ZipFile zip(path);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 1, 0, ops.operations(), batch),
+            publisherFontBatch::Status::Ready);
+  ASSERT_EQ(batch->manifest().size(), 1u);
+  EXPECT_EQ(batch->manifest()[0].style, 0);
+  EXPECT_EQ(batch->manifest()[0].face, 0);
+  EXPECT_EQ(batch->residentBytes(), font.size());
+  EXPECT_EQ(ops.inspections, 1u);
+  EXPECT_EQ(ops.hashes, 1u);
+  EXPECT_EQ(batch->faceBytes(1), nullptr);
+  EXPECT_EQ(batch->faceBytes(2), nullptr);
+  batch.reset();
+  BatchTestOps allOps;
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 0x0f, 0, allOps.operations(), batch),
+            publisherFontBatch::Status::Ready);
+  EXPECT_EQ(batch->residentBytes(), 3 * font.size());
+  EXPECT_EQ(allOps.inspections, 3u);
+  EXPECT_EQ(allOps.hashes, 3u);
 }
 
 TEST_F(ZipFileTest, PublisherBatchTriesNextWeightAfterUnsupportedFaceInSameFamily) {
@@ -1869,7 +1903,7 @@ TEST_F(ZipFileTest, PublisherBatchTriesNextWeightAfterUnsupportedFaceInSameFamil
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 0, ops.operations(), batch), publisherFontBatch::Status::Ready);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, 1, 0x0f, 0, ops.operations(), batch), publisherFontBatch::Status::Ready);
   ASSERT_NE(batch, nullptr);
   ASSERT_EQ(batch->manifest().size(), 4u);
   EXPECT_EQ(batch->manifest()[0].face, 1);

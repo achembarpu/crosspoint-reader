@@ -30,17 +30,17 @@ class Batch {
  public:
   Batch(const Batch&) = delete;
   Batch& operator=(const Batch&) = delete;
-  static Status prepare(ZipFile& zip, const PublisherFontTable& table, uint64_t families,
+  static Status prepare(ZipFile& zip, const PublisherFontTable& table, uint64_t families, uint8_t styles,
                         size_t otherResidentBytes, const Operations& ops, std::unique_ptr<Batch>& output,
                         void (*yield)(void*) = nullptr, void* yieldContext = nullptr) {
     if (output || otherResidentBytes > publisherFontBytes::MAX_RESIDENT_BYTES ||
         (table.familyCount() < 64 && (families >> table.familyCount()))) return Status::Invalid;
     if (!families) return Status::NoFaces;
-    if (!ops.inspect || !ops.sha256) return Status::Invalid;
+    if (!styles || (styles & ~0x0f) || !ops.inspect || !ops.sha256) return Status::Invalid;
     auto next = std::unique_ptr<Batch>(new (std::nothrow) Batch);
     if (!next) return Status::Unavailable;
     if (next->paths_.build(table) != PublisherFontSources::Result::Ok) return Status::Unavailable;
-    Context context{*next, table, families, otherResidentBytes, ops, yield, yieldContext};
+    Context context{*next, table, families, styles, otherResidentBytes, ops, yield, yieldContext};
     if (next->paths_.count()) {
       const auto result = zip.withProbedMembers(next->paths_.paths(), next->paths_.count(), visit, &context, yield, yieldContext);
       if (result != ZipFile::ProbeStatus::Complete) return Status::Unavailable;
@@ -70,6 +70,7 @@ class Batch {
     Batch& batch;
     const PublisherFontTable& table;
     uint64_t families;
+    uint8_t styles;
     size_t otherResidentBytes;
     const Operations& ops;
     void (*yield)(void*);
@@ -84,6 +85,7 @@ class Batch {
       if (!(context.families & (uint64_t(1) << (family - 1)))) continue;
       if (!context.table.selectFamily(family)) return false;
       for (uint8_t style = 0; style < 4; ++style) {
+        if (!(context.styles & (uint8_t(1) << style))) continue;
         if (context.yield) context.yield(context.yieldContext);
         const auto selected = publisherFontSelection::selectFace(context.table, family, style, [&](uint8_t face) {
           const uint8_t source = context.batch.paths_.sourceForFace(face);

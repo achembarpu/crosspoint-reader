@@ -60,14 +60,20 @@ void* boundedRealloc(void* data, size_t size) {
 }  // namespace
 
 struct PublisherFontPrepass::Impl {
-  explicit Impl(CssParser& css) : css(css) {}
+  Impl(CssParser& css, bool focusReadingEnabled) : css(css), bold(focusReadingEnabled) {}
   CssParser& css;
   Budget budget;
   XML_Parser parser = nullptr;
   std::array<CssAncestor, 16> ancestors{};
   size_t depth = 0;
   uint64_t found = 0;
+  bool bold = false, italic = false;
   bool valid = true;
+
+  void addVisual(const CssStyle& style) {
+    bold |= style.hasFontWeight() && style.fontWeight == CssFontWeight::Bold;
+    italic |= style.hasFontStyle() && style.fontStyle == CssFontStyle::Italic;
+  }
 
   void addStyle(const CssStyle& style) {
     const auto* table = css.publisherFonts();
@@ -91,14 +97,29 @@ struct PublisherFontPrepass::Impl {
       else if (!std::strcmp(attributes[i], "style")) inlineStyle = attributes[i + 1];
     }
     const size_t count = self.depth <= self.ancestors.size() ? self.depth : 0;
-    self.addStyle(self.css.resolveStyle(name, classes, id, self.ancestors.data(), count));
-    if (self.css.hasFirstLetterRules())
-      self.addStyle(self.css.resolveStyle(name, classes, id, self.ancestors.data(), count, true));
-    if (!inlineStyle.empty() && !self.css.collectInlinePublisherFamilies(inlineStyle, self.found)) {
-      self.valid = false;
-      XML_StopParser(self.parser, XML_FALSE);
-      return;
+    const CssStyle resolved = self.css.resolveStyle(name, classes, id, self.ancestors.data(), count);
+    self.addStyle(resolved);
+    self.addVisual(resolved);
+    if (self.css.hasFirstLetterRules()) {
+      const CssStyle first = self.css.resolveStyle(name, classes, id, self.ancestors.data(), count, true);
+      self.addStyle(first);
+      self.addVisual(first);
     }
+    if (!inlineStyle.empty()) {
+      CssStyle visual;
+      if (!self.css.collectInlinePublisherFamilies(inlineStyle, self.found, &visual)) {
+        self.valid = false;
+        XML_StopParser(self.parser, XML_FALSE);
+        return;
+      }
+      self.addVisual(visual);
+    }
+    // Match the reader's synthetic and semantic bold/italic requests. Image
+    // fallback text is italic even when the image normally decodes.
+    self.bold |= !std::strcmp(name, "b") || !std::strcmp(name, "strong") || !std::strcmp(name, "th") ||
+                 (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && name[2] == 0);
+    self.italic |= !std::strcmp(name, "i") || !std::strcmp(name, "em") ||
+                   !std::strcmp(name, "img") || !std::strcmp(name, "image");
     if (self.depth < self.ancestors.size())
       self.ancestors[self.depth] = CssParser::makeAncestor(name, classes, id);
     ++self.depth;
@@ -110,12 +131,12 @@ struct PublisherFontPrepass::Impl {
   static void XMLCALL defaultHandler(void*, const XML_Char*, int) {}
 };
 
-PublisherFontPrepass::PublisherFontPrepass(CssParser& css) {
+PublisherFontPrepass::PublisherFontPrepass(CssParser& css, bool focusReadingEnabled) {
   if (!css.publisherFonts() || !css.publisherFonts()->faceCount()) {
     status_ = Status::Skipped;
     return;
   }
-  impl_.reset(new (std::nothrow) Impl(css));
+  impl_.reset(new (std::nothrow) Impl(css, focusReadingEnabled));
   if (!impl_) return;
   AllocatorScope scope(impl_->budget);
   const XML_Memory_Handling_Suite allocator{boundedMalloc, boundedRealloc, boundedFree};
@@ -154,6 +175,11 @@ PublisherFontPrepass::Status PublisherFontPrepass::feed(const uint8_t* bytes, si
 
 uint64_t PublisherFontPrepass::families() const {
   return status_ == Status::Complete && impl_ ? impl_->found : 0;
+}
+uint8_t PublisherFontPrepass::styles() const {
+  if (status_ != Status::Complete || !impl_) return 0;
+  return uint8_t(1 | (impl_->bold ? 2 : 0) | (impl_->italic ? 4 : 0) |
+                 (impl_->bold && impl_->italic ? 8 : 0));
 }
 size_t PublisherFontPrepass::expatPeakBytes() const { return impl_ ? impl_->budget.peak : 0; }
 size_t PublisherFontPrepass::expatLiveBytes() const { return impl_ ? impl_->budget.live : 0; }

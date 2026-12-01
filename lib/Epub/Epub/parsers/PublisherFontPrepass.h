@@ -15,7 +15,7 @@ class PublisherFontPrepass {
   static constexpr size_t EXPAT_BUDGET = 64 * 1024;
   enum class Status : uint8_t { Skipped, Active, Complete, Unavailable };
 
-  explicit PublisherFontPrepass(CssParser& css);
+  PublisherFontPrepass(CssParser& css, bool focusReadingEnabled);
   ~PublisherFontPrepass();
   PublisherFontPrepass(const PublisherFontPrepass&) = delete;
   PublisherFontPrepass& operator=(const PublisherFontPrepass&) = delete;
@@ -24,6 +24,9 @@ class PublisherFontPrepass {
   Status feed(const uint8_t* bytes, size_t count, bool final);
   // Valid only after Complete. Bit n represents family index n+1.
   uint64_t families() const;
+  // Conservative chapter-wide cross-product of regular, bold and italic.
+  // The actual renderer must reject a style absent from this mask.
+  uint8_t styles() const;
   size_t expatPeakBytes() const;
   size_t expatLiveBytes() const;
 

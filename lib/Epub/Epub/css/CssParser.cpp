@@ -1990,15 +1990,19 @@ CssStyle CssParser::parseInlineStyle(std::string_view styleValue, CssParser* fam
   return style;
 }
 
-bool CssParser::collectInlinePublisherFamilies(std::string_view value, uint64_t& mask) const {
+bool CssParser::collectInlinePublisherFamilies(std::string_view value, uint64_t& mask, CssStyle* visual) const {
   if (!publisherFonts_ || !publisherFonts_->faceCount()) return true;
   uint64_t collected = mask;
+  CssStyle collectedVisual;
   bool valid = true;
   const bool declarationsValid = forEachPublisherDeclaration(value, [&](std::string_view decl) {
     if (!valid) return;
     const auto colon = decl.find(':');
-    if (colon == std::string_view::npos || !iequalsAscii(trimAsciiWhitespace(decl.substr(0, colon)), "font-family"))
-      return;
+    if (colon == std::string_view::npos) return;
+    const auto property = trimAsciiWhitespace(decl.substr(0, colon));
+    if (visual && (iequalsAscii(property, "font-weight") || iequalsAscii(property, "font-style")))
+      parseDeclarationIntoStyle(decl, collectedVisual);
+    if (!iequalsAscii(property, "font-family")) return;
     const auto familyList = stripTrailingImportant(trimAsciiWhitespace(decl.substr(colon + 1)));
     if (familyList.empty()) return;
     bool stopped = false;
@@ -2017,6 +2021,7 @@ bool CssParser::collectInlinePublisherFamilies(std::string_view value, uint64_t&
   });
   if (!declarationsValid || !valid) return false;
   mask = collected;
+  if (visual) *visual = collectedVisual;
   return true;
 }
 

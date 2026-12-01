@@ -136,7 +136,7 @@ class CssParser {
                                                  bool* complete = nullptr);
   // Conservatively collect existing embedded-family references without
   // interning transient inline choices. On malformed input, mask is untouched.
-  [[nodiscard]] bool collectInlinePublisherFamilies(std::string_view styleValue, uint64_t& mask) const;
+  [[nodiscard]] bool collectInlinePublisherFamilies(std::string_view styleValue, uint64_t& mask, CssStyle* visual = nullptr) const;
 
   /**
    * Check if any rules have been loaded
