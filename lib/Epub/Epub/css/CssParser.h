@@ -109,6 +109,11 @@ class CssParser {
    */
   ParseResult loadFromStream(HalFile& source, std::string_view baseDir = {});
 
+  using ChunkConsumer = bool (*)(void* context, const uint8_t* bytes, size_t size);
+  using ChunkProducer = bool (*)(void* context, ChunkConsumer consume, void* consumerContext);
+  // Producer failure is an error even if some complete rules were parsed.
+  ParseResult loadFromChunks(ChunkProducer producer, void* producerContext, std::string_view baseDir = {});
+
   /** @font-face rules collected by loadFromStream, in source order. */
   [[nodiscard]] const std::vector<CssFontFace>& fontFaces() const { return fontFaces_; }
 

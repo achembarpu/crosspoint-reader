@@ -180,6 +180,9 @@ bool bookmarkSync::run(SyncRequest& sync, const std::string& bookPath, const std
     LOG_ERR("BKS", "Bookmark file unreadable; sync skipped");
     return false;
   }
+  bookmarks.erase(std::remove_if(bookmarks.begin(), bookmarks.end(),
+                                 [](const BookmarkEntry& entry) { return entry.unverifiedOwnership; }),
+                  bookmarks.end());
   bool changed = !state.deleted.empty();
   if (state.account != account) {
     // The flags describe another account or document: this one must receive every bookmark and none of the deletions.

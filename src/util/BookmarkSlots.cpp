@@ -11,20 +11,23 @@
 #include <cstring>
 #include <limits>
 
+#include "BookmarkUtil.h"
+
 namespace bookmarkSlots {
 namespace {
 constexpr uint8_t MARKER_MAGIC[] = {'B', 'K', 'M', '1'};
-constexpr uint8_t SLOT_MAGIC[] = {'B', 'K', 'S', '1'};
+constexpr uint8_t SLOT_MAGIC[] = {'B', 'K', 'S', '2'};
+constexpr uint8_t PENDING_MAGIC[] = {'B', 'K', 'P', '2'};
 constexpr size_t TOKEN_SIZE = 16;
 constexpr size_t MARKER_PREFIX = 4 + TOKEN_SIZE + 2;
 constexpr size_t MAX_BOOK_PATH_BYTES = 768;
 constexpr size_t SLOT_PREFIX = 4 + TOKEN_SIZE + 4 + 4;
-constexpr size_t SLOT_HEADER = SLOT_PREFIX + 4;
+constexpr size_t SLOT_HEADER = SLOT_PREFIX + 8;
 constexpr const char* MARKER_SUFFIX = ".owner";
 constexpr const char* SLOT_SUFFIXES[] = {".0", ".1"};
 using Token = std::array<uint8_t, TOKEN_SIZE>;
 using Header = std::array<uint8_t, SLOT_HEADER>;
-enum class State { Missing, Valid, Unavailable };
+enum class State { Missing, Valid, Pending, Unavailable };
 struct Slot {
   State state = State::Missing;
   uint32_t sequence = 0;
@@ -76,12 +79,17 @@ State readSlot(const std::string& path, const Token& token, Slot& out) {
   Header header{};
   if (file.isDirectory() || file.size() < header.size() ||
       file.read(header.data(), header.size()) != static_cast<int>(header.size())) return State::Unavailable;
-  if (memcmp(header.data(), SLOT_MAGIC, sizeof(SLOT_MAGIC)) ||
-      memcmp(header.data() + 4, token.data(), token.size())) return State::Unavailable;
+  const bool pending = !memcmp(header.data(), PENDING_MAGIC, sizeof(PENDING_MAGIC));
+  if ((!pending && memcmp(header.data(), SLOT_MAGIC, sizeof(SLOT_MAGIC))) ||
+      memcmp(header.data() + 4, token.data(), token.size()) ||
+      read32(header.data() + SLOT_PREFIX) != esp_rom_crc32_le(0, header.data() + 4, SLOT_PREFIX - 4))
+    return State::Unavailable;
   out.sequence = read32(header.data() + 4 + TOKEN_SIZE);
   out.length = read32(header.data() + 4 + TOKEN_SIZE + 4);
-  if (out.length > MAX_JSON_BYTES || static_cast<uint64_t>(file.size()) != header.size() + uint64_t(out.length))
-    return State::Unavailable;
+  const uint64_t end = header.size() + uint64_t(out.length);
+  if (out.length > MAX_JSON_BYTES || static_cast<uint64_t>(file.size()) > end) return State::Unavailable;
+  if (pending) return file.close() ? State::Pending : State::Unavailable;
+  if (static_cast<uint64_t>(file.size()) != end) return State::Unavailable;
   uint32_t crc = esp_rom_crc32_le(0, header.data(), SLOT_PREFIX);
   uint8_t buffer[256];
   size_t remaining = out.length;
@@ -92,33 +100,39 @@ State readSlot(const std::string& path, const Token& token, Slot& out) {
     crc = esp_rom_crc32_le(crc, buffer, static_cast<uint32_t>(got));
     remaining -= static_cast<size_t>(got);
   }
-  if (!file.close() || crc != read32(header.data() + SLOT_PREFIX)) return State::Unavailable;
+  if (!file.close() || crc != read32(header.data() + SLOT_PREFIX + 4)) return State::Unavailable;
   return State::Valid;
 }
 
 bool inspect(const std::string& base, const std::string& bookPath, Token& token, Slot (&slots)[2], int& newest,
-             bool& hasMarker) {
-  // These names predate this format. Never adopt or overwrite an unknown
-  // interrupted legacy replacement.
-  if (!Storage.isPathDefinitelyAbsent(base + ".tmp") || !Storage.isPathDefinitelyAbsent(base + ".bak")) return false;
+             bool& hasMarker, bool allowWarning, bool& warning) {
+  // Unknown artifacts may coexist with a verified old slot. Reads can return
+  // that slot with a warning; publication must refuse and preserve artifacts.
+  warning = !Storage.isPathDefinitelyAbsent(base + ".tmp") || !Storage.isPathDefinitelyAbsent(base + ".bak");
+  if (warning && !allowWarning) return false;
   const auto marker = readMarker(base + MARKER_SUFFIX, bookPath, token);
   if (marker == State::Unavailable) return false;
   hasMarker = marker == State::Valid;
   if (!hasMarker) {
+    if (warning) return false;
     return Storage.isPathDefinitelyAbsent(base + SLOT_SUFFIXES[0]) &&
            Storage.isPathDefinitelyAbsent(base + SLOT_SUFFIXES[1]);
   }
   newest = -1;
   for (int i = 0; i < 2; ++i) {
     slots[i].state = readSlot(base + SLOT_SUFFIXES[i], token, slots[i]);
-    if (slots[i].state == State::Unavailable) return false;
+    if (slots[i].state == State::Unavailable) {
+      if (!allowWarning) return false;
+      warning = true;
+      continue;
+    }
     if (slots[i].state != State::Valid) continue;
     if (newest < 0) { newest = i; continue; }
     const uint32_t delta = slots[i].sequence - slots[newest].sequence;
     if (delta == 0 || delta == 0x80000000U) return false;
     if (delta < 0x80000000U) newest = i;
   }
-  return true;
+  return newest >= 0 || !warning;
 }
 
 bool differentFiles(const std::string& first, const std::string& second) {
@@ -130,6 +144,23 @@ bool differentFiles(const std::string& first, const std::string& second) {
   if (!b || b.isDirectory()) return false;
   const uint32_t clusterB = b.firstCluster();
   return b.close() && clusterB && clusterA != clusterB;
+}
+
+// A checked pending header contains the marker token and immutable fields.
+// Delete only after proving its clusters differ from every retained peer.
+bool retirePending(const std::string& base, const std::string& bookPath, int newest, int index) {
+  const auto path = base + SLOT_SUFFIXES[index];
+  if (!differentFiles(path, base + MARKER_SUFFIX)) return false;
+  const auto peer = base + SLOT_SUFFIXES[1 - index];
+  if (!Storage.isPathDefinitelyAbsent(peer) && !differentFiles(path, peer)) return false;
+  if (newest >= 0 && newest != 1 - index) return false;
+  if (!Storage.isPathDefinitelyAbsent(base) && !differentFiles(path, base)) return false;
+  const std::string legacyDir = "/.crosspoint/bookmarks";
+  if (!Storage.isPathDefinitelyAbsent(legacyDir)) {
+    const auto legacy = BookmarkUtil::getBookmarkPath(bookPath);
+    if (!Storage.isPathDefinitelyAbsent(legacy) && !differentFiles(path, legacy)) return false;
+  }
+  return Storage.remove(path.c_str());
 }
 
 bool writeMarker(const std::string& path, const std::string& bookPath, const Token& token) {
@@ -162,20 +193,27 @@ bool createMarker(const std::string& path, const std::string& bookPath, Token& t
 }
 }  // namespace
 
-ReadResult open(const std::string& basePath, const std::string& bookPath, HalFile& out, size_t& size) {
+ReadResult open(const std::string& basePath, const std::string& bookPath, HalFile& out, size_t& size,
+                bool repairPending) {
   HalStorage::ExclusiveStorage lock;
   Token token{};
   Slot slots[2];
   int newest = -1;
-  bool hasMarker = false;
-  if (!inspect(basePath, bookPath, token, slots, newest, hasMarker)) return ReadResult::Unavailable;
-  if (newest < 0) return ReadResult::Missing;
+  bool hasMarker = false, warning = false;
+  if (!inspect(basePath, bookPath, token, slots, newest, hasMarker, true, warning)) return ReadResult::Unavailable;
+  bool recovered = false;
+  for (int i = 0; i < 2; ++i) {
+    if (slots[i].state != State::Pending) continue;
+    if (warning || !repairPending || !retirePending(basePath, bookPath, newest, i)) warning = true;
+    else recovered = true;
+  }
+  if (newest < 0) return warning ? ReadResult::Unavailable : ReadResult::Missing;
   const auto path = basePath + SLOT_SUFFIXES[newest];
   HalFile file = Storage.open(path.c_str(), O_RDONLY);
   if (!file || !file.seek(SLOT_HEADER)) return ReadResult::Unavailable;
   size = slots[newest].length;
   out = std::move(file);
-  return ReadResult::Loaded;
+  return warning ? ReadResult::LoadedWithWarning : recovered ? ReadResult::Recovered : ReadResult::Loaded;
 }
 
 bool write(const std::string& basePath, const std::string& bookPath, size_t size, WritePayload writer, void* context) {
@@ -184,8 +222,13 @@ bool write(const std::string& basePath, const std::string& bookPath, size_t size
   Token token{};
   Slot slots[2];
   int newest = -1;
-  bool hasMarker = false;
-  if (!inspect(basePath, bookPath, token, slots, newest, hasMarker)) return false;
+  bool hasMarker = false, warning = false;
+  if (!inspect(basePath, bookPath, token, slots, newest, hasMarker, false, warning)) return false;
+  for (int i = 0; i < 2; ++i) {
+    if (slots[i].state != State::Pending) continue;
+    if (!retirePending(basePath, bookPath, newest, i)) return false;
+    slots[i].state = State::Missing;
+  }
   if (!hasMarker && !createMarker(basePath + MARKER_SUFFIX, bookPath, token)) return false;
   const int target = newest < 0 ? 0 : 1 - newest;
   const auto path = basePath + SLOT_SUFFIXES[target];
@@ -199,24 +242,26 @@ bool write(const std::string& basePath, const std::string& bookPath, size_t size
     return false;
   }
   Header header{};
-  memcpy(header.data(), SLOT_MAGIC, sizeof(SLOT_MAGIC));
+  memcpy(header.data(), PENDING_MAGIC, sizeof(PENDING_MAGIC));
   memcpy(header.data() + 4, token.data(), token.size());
   put32(header.data() + 4 + TOKEN_SIZE, newest < 0 ? 1 : slots[newest].sequence + 1);
   put32(header.data() + 4 + TOKEN_SIZE + 4, static_cast<uint32_t>(size));
-  uint32_t crc = esp_rom_crc32_le(0, header.data(), SLOT_PREFIX);
-  // The magic is committed only after the payload and patched checksum sync.
-  memset(header.data(), 0, sizeof(SLOT_MAGIC));
+  put32(header.data() + SLOT_PREFIX, esp_rom_crc32_le(0, header.data() + 4, SLOT_PREFIX - 4));
+  // The payload CRC is computed with the final magic, which is stamped last.
+  uint32_t crc = esp_rom_crc32_le(0, SLOT_MAGIC, sizeof(SLOT_MAGIC));
+  crc = esp_rom_crc32_le(crc, header.data() + 4, SLOT_PREFIX - 4);
   HalFile file = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_EXCL);
   if (!file) return false;
   uint8_t stored[4];
-  bool written = file.write(header.data(), header.size()) == header.size() && writer(context, file, crc) &&
+  bool written = file.write(header.data(), header.size()) == header.size() && file.sync() &&
+                 writer(context, file, crc) &&
                  static_cast<uint64_t>(file.position()) == SLOT_HEADER + uint64_t(size);
   put32(stored, crc);
-  written = written && file.seek(SLOT_PREFIX) && file.write(stored, sizeof(stored)) == sizeof(stored) && file.sync() &&
+  written = written && file.seek(SLOT_PREFIX + 4) && file.write(stored, sizeof(stored)) == sizeof(stored) && file.sync() &&
             file.seek(0) && file.write(SLOT_MAGIC, sizeof(SLOT_MAGIC)) == sizeof(SLOT_MAGIC) && file.sync();
   const bool closed = file.close();
-  // Never delete a partially written slot: after an I/O failure its identity
-  // and allocation may be uncertain. The previous slot remains untouched.
+  // A complete checked pending header permits safe retirement on restart.
+  // An incomplete or unrecognized header is retained and reported read-only.
   return written && closed;
 }
 bool stageReboundOwner(const std::string& sourceOwner, const std::string& oldBookPath,
