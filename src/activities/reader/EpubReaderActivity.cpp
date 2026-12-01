@@ -141,7 +141,7 @@ ProgressRange getPageProgressRange(const std::shared_ptr<Epub>& epub, const int 
 bool bookmarkMatchesProgress(const BookmarkEntry& bookmark, const int spineIndex, const int page, const int pageCount,
                              const ProgressRange& pageRange, const std::optional<ProgressFile::ImagePosition>& image,
                              const std::optional<uint16_t>& anchoredPage) {
-  if (bookmark.malformedImagePosition) return false;
+  if (bookmark.unverifiedOwnership || bookmark.malformedImagePosition) return false;
   if (bookmark.hasImagePosition) {
     return image && bookmark.computedSpineIndex == spineIndex && bookmark.imageSourceOffset == image->sourceOffset &&
            bookmark.imageOccurrence == image->occurrence && bookmark.imageChapterCrc == image->chapterCrc &&
@@ -985,6 +985,16 @@ void EpubReaderActivity::loop() {
     {
       RenderLock lock;
       loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0, [](int) {});
+    }
+    requestUpdate();
+    return;
+  }
+  if (bookmarkRecoveredNoticePending) {
+    bookmarkRecoveredNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_RECOVERED), options, 1, 0, [](int) {});
     }
     requestUpdate();
     return;
@@ -4601,8 +4611,10 @@ void EpubReaderActivity::loadCachedBookmarks() {
     return;
   }
 
-  bookmarkLoadUnavailable =
-      BookmarkFile::load(epub->getPath(), cachedBookmarks) == BookmarkFile::LoadResult::Unavailable;
+  const auto status = BookmarkFile::load(epub->getPath(), cachedBookmarks);
+  bookmarkLoadUnavailable = status == BookmarkFile::LoadResult::Unavailable ||
+                            status == BookmarkFile::LoadResult::LoadedWithWarning;
+  if (status == BookmarkFile::LoadResult::Recovered) bookmarkRecoveredNoticePending = true;
   updateBookmarkFlag();
 }
 
@@ -4634,9 +4646,8 @@ void EpubReaderActivity::addBookmark() {
   // Legacy page numbers have no layout identity. A matching page or
   // percentage is insufficient evidence to delete a particular bookmark.
   if (std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
-        return !b.hasImagePosition && !b.verifiedTextPosition &&
-               bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount, pageRange, currentImage,
-                                       std::nullopt);
+        return !b.unverifiedOwnership && !b.hasImagePosition && !b.verifiedTextPosition &&
+               bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount, pageRange, currentImage, std::nullopt);
       })) {
     bookmarkUnavailable = true;
     return;

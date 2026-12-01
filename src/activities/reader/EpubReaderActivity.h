@@ -69,6 +69,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool bookmarkUnavailable = false;
   bool bookmarkLoadUnavailable = false;
   bool bookmarkStorageNoticePending = false;
+  bool bookmarkRecoveredNoticePending = false;
   bool showDictionaryMessage = false;
   unsigned long dictionaryMessageTime = 0UL;
   bool showFontDamagedMessage = false;
