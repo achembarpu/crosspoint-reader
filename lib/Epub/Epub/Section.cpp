@@ -1210,7 +1210,10 @@ bool Section::isSectionDefinitelyAbsent() const {
   };
   const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
   const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
-  return noPublishedLayout(legacyPath) && noPublishedLayout(legacyPeer);
+  // A prior v80 slot can still contain the only context for page-only
+  // progress even when its CSS generation or renderer revision is stale.
+  return noPublishedLayout(legacyPath) && noPublishedLayout(legacyPeer) &&
+         noPublishedLayout(filePath) && noPublishedLayout(otherSlotPath());
 }
 
 std::string Section::getTextFromSectionFile() {
