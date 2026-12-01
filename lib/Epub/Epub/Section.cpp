@@ -1378,36 +1378,28 @@ std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex,
   return result;
 }
 
-std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) const {
+std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page, bool* readFailure) const {
+  if (readFailure) *readFailure = false;
   if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
+  const auto fail = [&]() -> std::optional<uint16_t> {
+    if (readFailure) *readFailure = true;
+    return std::nullopt;
+  };
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
-    return std::nullopt;
-  }
-
+  if (!Storage.openFileForRead("SCT", filePath, f) || !validateShapedLookup(f)) return fail();
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
-    return std::nullopt;
-  }
-
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0 || page >= count) {
-    return std::nullopt;
-  }
-
-  const uint32_t entryEnd = paragraphLutOffset + sizeof(uint16_t) + (page + 1) * sizeof(uint16_t);
-  if (entryEnd > fileSize) {
-    return std::nullopt;
-  }
-
-  f.seek(paragraphLutOffset + sizeof(uint16_t) + page * sizeof(uint16_t));
-  uint16_t pIdx;
-  serialization::readPod(f, pIdx);
+  uint32_t paragraphLutOffset = 0;
+  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) || !serialization::tryReadPod(f, paragraphLutOffset) ||
+      paragraphLutOffset == 0 || paragraphLutOffset >= fileSize || !f.seek(paragraphLutOffset))
+    return fail();
+  uint16_t count = 0;
+  if (!serialization::tryReadPod(f, count)) return fail();
+  if (count == 0 || page >= count) return std::nullopt;
+  const uint64_t entryEnd = static_cast<uint64_t>(paragraphLutOffset) + sizeof(uint16_t) +
+                            (static_cast<uint64_t>(page) + 1) * sizeof(uint16_t);
+  if (entryEnd > fileSize || !f.seek(paragraphLutOffset + sizeof(uint16_t) + page * sizeof(uint16_t))) return fail();
+  uint16_t pIdx = 0;
+  if (!serialization::tryReadPod(f, pIdx)) return fail();
   return pIdx;
 }
 
@@ -1443,18 +1435,23 @@ std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex,
   return result;
 }
 
-std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page) const {
+std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page, bool* readFailure) const {
+  if (readFailure) *readFailure = false;
   if (build_ && page < build_->lut.size()) {
     return build_->lut[page].visibleTextOffset;
   }
 
   if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
+  if (!Storage.openFileForRead("SCT", filePath, f)) {
+    if (readFailure) *readFailure = true;
+    return std::nullopt;
+  }
   uint32_t result;
   if (!sectionCache::readVisibleTextOffset(f, page, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, result,
                                            validateManifestForSelection, &renderer)) {
     LOG_ERR("SCT", "Failed to read visible-text offset for page %u", page);
+    if (readFailure) *readFailure = true;
     return std::nullopt;
   }
   return result;

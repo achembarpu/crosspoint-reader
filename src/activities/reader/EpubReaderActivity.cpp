@@ -4750,10 +4750,12 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   const int currentPage = section ? section->currentPage : nextPageNumber;
   const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
   std::optional<uint16_t> paragraphIndex;
+  bool paragraphReadFailure = false;
+  bool offsetReadFailure = false;
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     const uint16_t paragraphPage =
         currentPage > 0 ? static_cast<uint16_t>(currentPage - 1) : static_cast<uint16_t>(currentPage);
-    if (const auto pIdx = section->getParagraphIndexForPage(paragraphPage)) {
+    if (const auto pIdx = section->getParagraphIndexForPage(paragraphPage, &paragraphReadFailure)) {
       paragraphIndex = *pIdx;
     }
   }
@@ -4766,11 +4768,12 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
       currentPageUnanchoredImage ||
       (!section && currentSpineIndex == cachedSpineIndex && (cachedImagePosition.has_value() || cachedUnanchoredImage));
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
-    if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))) {
+    if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage), &offsetReadFailure)) {
       localPos.visibleTextOffset = *offset;
       localPos.hasVisibleTextOffset = true;
     }
   }
+  localPos.mappingUnavailable = paragraphReadFailure || offsetReadFailure;
   if (paragraphIndex.has_value()) {
     localPos.paragraphIndex = *paragraphIndex;
     localPos.hasParagraphIndex = true;

@@ -1,0 +1,63 @@
+"""Exercise the reader's actual position mapping and sync guard on failed reads."""
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+source = (root / "src/activities/reader/EpubReaderActivity.cpp").read_text()
+signature = "CrossPointPosition EpubReaderActivity::getCurrentPosition() const {"
+start = source.index(signature)
+end = source.index("\n}\n", start) + len("\n}")
+method = source[start:end].replace("EpubReaderActivity::", "Reader::")
+harness = r'''
+#include <SyncPositionGuard.h>
+#include <cassert>
+#include <optional>
+struct Section {
+  int currentPage = 2, pageCount = 10;
+  bool paragraphFails = false, offsetFails = false;
+  int estimatedTotalPages() const { return 10; }
+  std::optional<uint16_t> getParagraphIndexForPage(uint16_t, bool* failed) const {
+    *failed = paragraphFails;
+    return paragraphFails ? std::nullopt : std::optional<uint16_t>(3);
+  }
+  std::optional<uint32_t> getVisibleTextOffsetForPage(uint16_t, bool* failed) const {
+    *failed = offsetFails;
+    return offsetFails ? std::nullopt : std::optional<uint32_t>(22);
+  }
+};
+struct Reader {
+  Section* section;
+  int currentSpineIndex = 0, nextPageNumber = 0, cachedChapterTotalPageCount = 0;
+  int currentImageSpineIndex = -1, cachedSpineIndex = -1;
+  bool currentPageUnanchoredImage = false, cachedUnanchoredImage = false;
+  std::optional<int> currentPageImagePosition, cachedImagePosition;
+  CrossPointPosition getCurrentPosition() const;
+};
+''' + method + r'''
+int main() {
+  Section section;
+  Reader reader{&section};
+  auto position = reader.getCurrentPosition();
+  assert(!position.mappingUnavailable && position.hasVisibleTextOffset && position.hasParagraphIndex);
+  assert(canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
+  section.paragraphFails = true;
+  position = reader.getCurrentPosition();
+  assert(position.mappingUnavailable && position.hasVisibleTextOffset);
+  assert(!canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
+  section.paragraphFails = false; section.offsetFails = true;
+  position = reader.getCurrentPosition();
+  assert(position.mappingUnavailable && !position.hasVisibleTextOffset);
+  assert(!canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
+  assert(!canUseSyncPosition(position, sectionCache::LoadResult::Rebuild));
+}
+'''
+with tempfile.TemporaryDirectory(prefix="sync-position-failure-") as directory:
+    cpp = Path(directory) / "test.cpp"
+    binary = Path(directory) / "test"
+    cpp.write_text(harness)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(root / "lib/KOReaderSync"),
+                    "-I", str(root / "lib/Epub"), str(cpp), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+print("Reader position read failures reject sync writes")

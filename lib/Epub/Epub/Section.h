@@ -178,11 +178,11 @@ class Section {
   std::optional<uint16_t> getPageForListItemIndex(uint16_t liIndex, bool* readFailure = nullptr) const;
 
   // Look up the synthetic paragraph index for the given rendered page.
-  std::optional<uint16_t> getParagraphIndexForPage(uint16_t page) const;
+  std::optional<uint16_t> getParagraphIndexForPage(uint16_t page, bool* readFailure = nullptr) const;
 
   // Exact zero-based visible Unicode-codepoint offset where a rendered page
   // starts. Available from both an active build and finalized/partial caches.
-  std::optional<uint32_t> getVisibleTextOffsetForPage(uint16_t page) const;
+  std::optional<uint32_t> getVisibleTextOffsetForPage(uint16_t page, bool* readFailure = nullptr) const;
 
   // Derive the local page containing an exact visible-text offset. When
   // preferFirstAtOffset is true, ties caused by zero-width content such as an
