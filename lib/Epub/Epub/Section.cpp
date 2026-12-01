@@ -1166,17 +1166,28 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
 std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const {
   if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
   using sectionCache::LoadResult;
-  const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
-  const std::string peerPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
-  const auto known = inspectSlot(legacyPath, spec, true, true, true, true);
-  const auto peer = inspectSlot(peerPath, spec, true, true, true, true);
-  if (known.result == LoadResult::Unavailable || peer.result == LoadResult::Unavailable) return nullptr;
-  // An old page-number position does not identify its layout. If both
-  // slots survived publication, never guess which layout owned that page.
-  if (known.result == LoadResult::Loaded && peer.result == LoadResult::Loaded) return nullptr;
-  if (known.result == LoadResult::Loaded && page < known.header.pageCount) return loadPageAt(legacyPath, page, true);
-  if (peer.result == LoadResult::Loaded && page < peer.header.pageCount) return loadPageAt(peerPath, page, true);
-  return nullptr;
+  const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const std::string paths[] = {legacy,
+                               epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX,
+                               primarySlotPath(), otherSlotPath()};
+  const std::string* selected = nullptr;
+  bool selectedLegacy = false;
+  for (size_t i = 0; i < 4; ++i) {
+    const bool legacySlot = i < 2;
+    const auto slot = inspectSlot(paths[i], spec, true, true, true, legacySlot);
+    // A nonempty unrecognized slot may own the saved page; do not guess.
+    if (slot.result == LoadResult::Unavailable || (slot.present && slot.hasData && slot.result != LoadResult::Loaded))
+      return nullptr;
+    if (slot.result != LoadResult::Loaded) continue;
+    if (!legacySlot && slot.header.version != SECTION_FILE_VERSION &&
+        slot.header.version != SECTION_FILE_PARTIAL_VERSION)
+      return nullptr;
+    if (selected) return nullptr;
+    selected = &paths[i];
+    selectedLegacy = legacySlot;
+    if (page >= slot.header.pageCount) return nullptr;
+  }
+  return selected ? loadPageAt(*selected, page, selectedLegacy) : nullptr;
 }
 
 bool Section::hasUnresolvedBuildFile() const {
