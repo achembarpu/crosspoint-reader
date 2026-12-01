@@ -2614,7 +2614,7 @@ void CrossPointWebServer::handleFetch() {
   sink.rewind = [&] {
     // A server ignoring Range cannot advance a bounded segment without
     // rereading more than its limit. Keep the stage for an explicit retry.
-    if (!range.allowsRestart()) {
+    if (!range.allowsRestart(!pluginFetchValidator.empty())) {
       rangeUnsupported = true;
       return false;
     }

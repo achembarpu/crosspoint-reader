@@ -86,7 +86,7 @@ struct Request {
       return true;
     };
     sink.rewind = [&] {
-      if (!range.allowsRestart()) {
+      if (!range.allowsRestart(!currentValidator.empty())) {
         rangeUnsupported = true;
         return false;
       }
@@ -247,9 +247,51 @@ TEST(PluginFetchRange, ValidPartialContentStillStopsAtRequestedBoundary) {
   EXPECT_EQ(request.stage.destination, "user file");
 }
 
+TEST(PluginFetchRange, InterruptedUnvalidatedBodyCanRestartWithoutRange) {
+  for (const char* tag : {"", "ETag: W/\"v1\"\r\n"}) {
+    const std::string first = std::string("HTTP/1.1 200 OK\r\n") + tag + "Content-Length: 10\r\n\r\n01234";
+    const std::string second = std::string("HTTP/1.1 200 OK\r\n") + tag + "Content-Length: 10\r\n\r\nabcdefghij";
+    Request request(32, 0);
+    const auto result = request.run({first.c_str(), second.c_str()});
+    ASSERT_TRUE(result.complete);
+    EXPECT_FALSE(request.rangeUnsupported);
+    EXPECT_EQ(request.stage.destination, "abcdefghij");
+    ASSERT_EQ(FakeNet::requests().size(), 2u);
+    EXPECT_EQ(FakeNet::requests()[1].find("Range:"), std::string::npos);
+  }
+}
+
+TEST(PluginFetchRange, UnvalidatedRetryCanBecomeBoundedWhenValidatorAppears) {
+  Request request(3, 0);
+  const auto result = request.run({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
+                                   "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 10\r\n\r\nabcdefghij"});
+  EXPECT_FALSE(result.complete);
+  EXPECT_TRUE(request.segmentBoundary);
+  EXPECT_FALSE(request.rangeUnsupported);
+  EXPECT_EQ(request.stage.bytes, "abc");
+  EXPECT_EQ(request.stage.destination, "user file");
+  ASSERT_EQ(FakeNet::requests().size(), 2u);
+  EXPECT_EQ(FakeNet::requests()[1].find("Range:"), std::string::npos);
+}
+
+TEST(PluginFetchRange, UnvalidatedRetryRejectsChangedResourceBeforeRewind) {
+  Request request(32, 0);
+  const auto result = request.run({"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234",
+                                   "HTTP/1.1 302 Found\r\nLocation: http://b/f\r\nContent-Length: 0\r\n\r\n",
+                                   "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcdefghij"});
+  EXPECT_FALSE(result.complete);
+  EXPECT_EQ(request.stage.bytes, "01234");
+  EXPECT_EQ(request.stage.destination, "user file");
+  ASSERT_EQ(FakeNet::requests().size(), 3u);
+}
+
 TEST(PluginFetchRange, InitialBoundedRestartRequiresOptIn) {
   PluginFetchRange bounded(0, 3);
-  EXPECT_FALSE(bounded.allowsRestart());
+  EXPECT_FALSE(bounded.allowsRestart(true));
+  EXPECT_TRUE(bounded.allowsRestart(false));
+  PluginFetchRange resumed(4, 3);
+  EXPECT_FALSE(resumed.allowsRestart(false));
+  EXPECT_FALSE(resumed.allowsRestart(true));
   PluginFetchRange unbounded(0, 0);
-  EXPECT_TRUE(unbounded.allowsRestart());
+  EXPECT_TRUE(unbounded.allowsRestart(true));
 }
