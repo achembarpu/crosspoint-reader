@@ -661,7 +661,11 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Keep size lookups and reads on the same open archive. Protected
   // entries still go through the content decryptor.
   ZipFile zip(filepath);
-  ZipFile* sharedZip = !decryptor && zip.open() ? &zip : nullptr;
+  ZipFile* sharedZip = nullptr;
+  if (!decryptor) {
+    if (!zip.open()) return false;
+    sharedZip = &zip;
+  }
 
   // OPF Pass
   const uint32_t opfStart = millis();
@@ -711,7 +715,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "Could not end writing toc pass");
     return false;
   }
-  if (sharedZip) zip.close();
+  if (sharedZip && !zip.close()) {
+    LOG_ERR("EBP", "Failed to close EPUB after indexing");
+    return false;
+  }
   LOG_DBG("EBP", "TOC pass completed in %lu ms", millis() - tocStart);
 
   // Close the cache files
