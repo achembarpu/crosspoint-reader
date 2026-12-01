@@ -50,14 +50,14 @@ class Epub {
 
   bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
   bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
-                       bool metadataOnly = false, ZipFile* sharedZip = nullptr);
+                       bool metadataOnly = false, ZipFile* sharedZip = nullptr, bool normalizeLookup = false);
   bool generateThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray = false) const;
   bool generateCheckedThumbBmpForCover(int height, const std::string& coverImageHref, bool includeGray) const;
   bool generateGrayThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool openProtection();
-  bool parseTocNcxFile() const;
-  bool parseTocNavFile() const;
-  void discoverCssFilesFromZip();
+  bool parseTocNcxFile(ZipFile* sharedZip) const;
+  bool parseTocNavFile(ZipFile* sharedZip) const;
+  void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
 
  public:
@@ -120,6 +120,8 @@ class Epub {
 
   size_t getBookSize() const;
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
+  // Read Home progress without scanning all spine entries or rebuilding caches.
+  bool readCachedProgress(int spineIndex, float chapterProgress, int& percent);
   CssParser* getCssParser() const { return cssParser.get(); }
   int resolveHrefToSpineIndex(const std::string& href) const;
 };

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <utility>
 
 #include "FsHelpers.h"
 
@@ -23,6 +24,26 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
+
+// Old v10 caches can contain discretionary hyphens in titles. Normalize on
+// read as well as write so existing books do not need to be reindexed.
+std::string normalizeTocTitle(std::string title, bool composeAlways = false) {
+  if (title.find("\xC2\xAD") == std::string::npos) {
+    if (composeAlways) return utf8ComposeNfc(std::move(title));
+    return title;
+  }
+  size_t out = 0;
+  for (size_t in = 0; in < title.size();) {
+    if (static_cast<unsigned char>(title[in]) == 0xC2 && in + 1 < title.size() &&
+        static_cast<unsigned char>(title[in + 1]) == 0xAD) {
+      in += 2;
+    } else {
+      title[out++] = title[in++];
+    }
+  }
+  title.resize(out);
+  return utf8ComposeNfc(std::move(title));
+}
 
 // Chunked so book indexing does not require a single large contiguous block.
 class TocSpineMap {
@@ -82,6 +103,7 @@ template <typename F>
 BookMetadataCache::TocEntry readTocEntryFrom(F& file) {
   BookMetadataCache::TocEntry entry;
   serialization::readString(file, entry.title);
+  entry.title = normalizeTocTitle(std::move(entry.title));
   serialization::readString(file, entry.href);
   serialization::readString(file, entry.anchor);
   serialization::readPod(file, entry.level);
@@ -680,7 +702,7 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
   // Compose the title to NFC at index time so the cache stores precomposed glyphs;
   // device fonts have no combining-mark positioning, so NFD titles render broken.
-  const TocEntry entry(utf8ComposeNfc(title), href, anchor, level, spineIndex);
+  const TocEntry entry(normalizeTocTitle(title, true), href, anchor, level, spineIndex);
   if (passOut) {
     writeTocEntryTo(*passOut, entry);
   } else {
@@ -690,6 +712,73 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 }
 
 /* ============= READING / LOADING FUNCTIONS ================ */
+
+bool BookMetadataCache::readProgressSnapshot(const std::string& cachePath, const int spineIndex,
+                                             ProgressSnapshot& out) {
+  HalStorage::ExclusiveStorage storage;
+  HalFile file;
+  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, file)) return false;
+  const size_t fileSize = file.size();
+  uint8_t version = 0;
+  uint32_t lutOffset = 0;
+  uint16_t spineCount = 0, tocCount = 0;
+  if (!serialization::tryReadPod(file, version) || version != BOOK_CACHE_VERSION ||
+      !serialization::tryReadPod(file, lutOffset) || !serialization::tryReadPod(file, spineCount) ||
+      !serialization::tryReadPod(file, tocCount) || !spineCount || spineIndex < 0 || spineIndex > spineCount ||
+      lutOffset > fileSize)
+    return false;
+
+  // Skip the five length-prefixed metadata fields without allocating them.
+  for (int i = 0; i < 5; ++i) {
+    uint32_t length = 0;
+    if (file.position() > lutOffset || lutOffset - file.position() < sizeof(length) ||
+        !serialization::tryReadPod(file, length) || length > lutOffset - file.position() ||
+        (length && !file.seek(file.position() + length)))
+      return false;
+  }
+  if (file.position() != lutOffset) return false;
+  const uint64_t spineStart =
+      static_cast<uint64_t>(lutOffset) + (static_cast<uint64_t>(spineCount) + tocCount) * sizeof(uint32_t);
+  if (spineStart > fileSize || spineCount > (fileSize - spineStart) / (sizeof(uint32_t) * 2 + sizeof(int16_t)))
+    return false;
+
+  const auto readCumulative = [&](uint16_t index, uint32_t& result) {
+    const uint64_t lutPos = static_cast<uint64_t>(lutOffset) + static_cast<uint64_t>(index) * sizeof(uint32_t);
+    uint32_t start = 0, end = 0, length = 0;
+    if (!file.seek(static_cast<size_t>(lutPos)) || !serialization::tryReadPod(file, start)) return false;
+    if (index + 1 < spineCount || tocCount) {
+      if (!serialization::tryReadPod(file, end)) return false;
+    } else {
+      if (fileSize > UINT32_MAX) return false;
+      end = static_cast<uint32_t>(fileSize);
+    }
+    if (start < spineStart || (index == 0 && start != spineStart) || end > fileSize || end < start ||
+        end - start < sizeof(uint32_t) * 2 + sizeof(int16_t) || !file.seek(start) ||
+        !serialization::tryReadPod(file, length) || length != end - start - sizeof(uint32_t) * 2 - sizeof(int16_t) ||
+        !file.seek(static_cast<size_t>(start) + sizeof(uint32_t) + length) || !serialization::tryReadPod(file, result))
+      return false;
+    int16_t tocIndex = 0;
+    return serialization::tryReadPod(file, tocIndex);
+  };
+
+  ProgressSnapshot result{};
+  result.spineCount = spineCount;
+  if (!readCumulative(spineCount - 1, result.total) || !result.total) return false;
+  if (spineIndex == spineCount) {
+    result.previous = result.current = result.total;
+  } else {
+    if (spineIndex > 0 && !readCumulative(static_cast<uint16_t>(spineIndex - 1), result.previous)) return false;
+    if (spineIndex == spineCount - 1) {
+      result.current = result.total;
+    } else if (!readCumulative(static_cast<uint16_t>(spineIndex), result.current)) {
+      return false;
+    }
+    if (result.previous > result.current || result.current > result.total) return false;
+  }
+  if (!file.close()) return false;
+  out = result;
+  return true;
+}
 
 BookMetadataCache::LoadResult BookMetadataCache::load() {
   loaded = false;
@@ -897,7 +986,7 @@ std::string BookMetadataCache::getTocTitle(const int index) {
     return {};
   title.resize(titleLength);
   if (titleLength && bookFile.read(&title[0], titleLength) != static_cast<int>(titleLength)) return {};
-  return title;
+  return normalizeTocTitle(std::move(title));
 }
 
 BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(HalFile& file) const {

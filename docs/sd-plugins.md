@@ -477,6 +477,10 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
   With `resolve_urls`, server-relative URLs resolve against the browse URL's
   origin. A `config.file` lets values like a server URL and credentials be
   user-entered (via a browser `plugin.js`) rather than baked into the manifest.
+- **Failed download**: a server error shows its HTTP status. For a failed
+  `url_path` request, a short JSON `error` or `message` can also be shown;
+  malformed or oversized responses fall back to the status alone. File GET
+  error bodies are not displayed.
 - **After download**: the book's layout cache is invalidated and the optional
   sidecar is written. Use the `{dest}.meta.json` convention so the fields ride
   KOSync progress uploads and event handlers (see `plugin-events.md`).
@@ -602,7 +606,7 @@ browser-side.
 | Need | Use |
 |---|---|
 | Outbound HTTP(S), any method (CORS-free) | `api.relay(method, url, headers, body)` |
-| Download a URL straight to SD | `api.fetchToSd(url, dest, headers, {method, body})` (options optional; with a method other than GET, or a non-empty body, the request is sent once, and on failure the thrown error carries the `/api/fetch` result in `err.result`, including the start of the server's answer in `err.result.body` when there is one) |
+| Download a URL straight to SD | `api.fetchToSd(url, dest, headers, {method, body, allowUnboundedRestart})` (options optional; `allowUnboundedRestart: true` permits one potentially long full-body retry if a server ignores Range; with a method other than GET, or a non-empty body, the request is sent once, and on failure the thrown error carries the `/api/fetch` result in `err.result`, including the start of the server's answer in `err.result.body` when there is one) |
 | Write a small file to SD | `api.writeFile(path, base64)` |
 | The plugin's own folder (keep its data here) | `api.dir` |
 | Crypto (hash, HMAC via SHA, AES, RSA) | `api.crypto(op, fields)` or browser `crypto.subtle` |

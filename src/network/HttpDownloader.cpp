@@ -131,6 +131,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   const std::string startOrigin = freeink::fetchOrigin(url);
   int status = 0;
   bool sinkStopped = false;
+  if (options.authChallengeOut) options.authChallengeOut->clear();
   for (int hop = 0; hop <= MAX_REDIRECTS; ++hop) {
     freeink::SecureHttpClient http;
     if (!http.begin(current)) {
@@ -167,6 +168,14 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
       const std::string location = http.getHeader("location");
       if (location.empty() || !freeink::SecureHttpClient::resolveUrl(current, location, current)) break;
       continue;
+    }
+    if (status == 401 && options.authChallengeOut) {
+#if defined(SIMULATOR)
+      // The pinned simulator exposes one header value; the SDK combines repeated fields.
+      *options.authChallengeOut = http.getHeader("www-authenticate");
+#else
+      *options.authChallengeOut = http.getCombinedHeader("www-authenticate");
+#endif
     }
     break;
   }

@@ -6,6 +6,10 @@
 // (EPUB, XTC, or TXT). Does nothing for other file types.
 void clearBookCache(const std::string& path);
 
+// Invalidate only generated converted sleep images before changing a sleep source.
+// Returns false if the cache cannot be checked or removed.
+bool invalidateSleepImageCache(const std::string& path);
+
 // Clear generated data in a known per-book cache directory while preserving
 // progress, temporary progress, link state, and unknown files. Active section
 // work and cache file handles must be stopped before calling; failure may leave only

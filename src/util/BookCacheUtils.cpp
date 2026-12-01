@@ -113,14 +113,18 @@ bool removeSleepImageScratch(const char* name, bool isDir, void*) {
   return Storage.remove((std::string("/.crosspoint/") + name).c_str());
 }
 
+bool removeSleepConvertedImage(const char* name, bool isDir, void*) {
+  if (isDir || strncasecmp(name, "sleep_", 6)) return true;
+  const char* suffix = name + 6;
+  if (!book_cache_derived::digits(suffix) || (strcasecmp(suffix, ".bmp") && strcasecmp(suffix, ".bmp.tmp")))
+    return true;
+  return Storage.remove((std::string("/.crosspoint/") + name).c_str());
+}
+
 bool clearImageCacheEntry(const char* name, bool isDir, void*) {
   if (!isDir) {
     if (!strncasecmp(name, "sleep_image_", 12)) return removeSleepImageScratch(name, isDir, nullptr);
-    if (strncasecmp(name, "sleep_", 6)) return true;
-    const char* suffix = name + 6;
-    if (!book_cache_derived::digits(suffix) || (strcasecmp(suffix, ".bmp") && strcasecmp(suffix, ".bmp.tmp")))
-      return true;
-    return Storage.remove((std::string("/.crosspoint/") + name).c_str());
+    return removeSleepConvertedImage(name, isDir, nullptr);
   }
   const char* suffix = nullptr;
   if (!strncasecmp(name, "epub_", 5)) suffix = name + 5;
@@ -144,6 +148,15 @@ bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
 }
 }  // namespace
 
+bool invalidateSleepImageCache(const std::string& path) {
+  const char* name = path.c_str();
+  while (name[0] == '/' && name[1] == '/') ++name;
+  if (strcasecmp(name, "/sleep.bmp") && strncasecmp(name, "/sleep/", 7) && strncasecmp(name, "/.sleep/", 8))
+    return true;
+  HalStorage::ExclusiveStorage lock;
+  return Storage.visitDirectoryChecked("/.crosspoint", removeSleepConvertedImage, nullptr);
+}
+
 bool clearBookDerivedCache(const std::string& root) {
   constexpr char cachePrefix[] = "/.crosspoint/";
   if (root.compare(0, sizeof(cachePrefix) - 1, cachePrefix) != 0) return false;
@@ -164,6 +177,7 @@ bool clearBookDerivedCache(const std::string& root) {
 }
 
 bool invalidateBookDerivedCache(const std::string& path) {
+  if (!invalidateSleepImageCache(path)) return false;
   std::string root;
   if (FsHelpers::hasReflowableBookExtension(path)) {
     auto book = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
@@ -195,6 +209,7 @@ bool invalidateAllBookDerivedCaches() {
 }
 
 bool removeBookFile(const std::string& path) {
+  if (!invalidateSleepImageCache(path)) return false;
   if (!Storage.remove(path.c_str())) return false;
   clearBookCache(path);
   return ClippingStore::deleteForFilePath(path, "epub");

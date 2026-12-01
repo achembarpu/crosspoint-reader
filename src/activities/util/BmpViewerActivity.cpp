@@ -409,6 +409,13 @@ void BmpViewerActivity::doSetSleepCover() {
   bool success = filePath == destination;
   bool recoveryPending = false;
 
+  if (!invalidateSleepImageCache(destination)) {
+    GUI.drawPopup(renderer, tr(STR_FAILED_LOWER));
+    delay(1000);
+    onEnter();
+    return;
+  }
+
   if (jpeg) {
     success = saveJpegSleepCover(recoveryPending);
   } else if (!success) {

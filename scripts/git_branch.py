@@ -8,6 +8,7 @@ Release environments are unaffected; they set CROSSPOINT_VERSION in the ini.
 
 import configparser
 import os
+import re
 import subprocess
 import sys
 
@@ -54,7 +55,9 @@ def get_git_branch(project_dir):
     # Detached HEAD has no branch name.
     if branch == 'HEAD':
         return 'detached'
-    return branch
+    # This value is also substituted into plugin URLs and HTTP user agents.
+    # Keep a branch such as dev/picco within one URL path component.
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', branch).strip('-') or 'unknown'
 
 
 def get_git_short_sha(project_dir):
@@ -79,7 +82,9 @@ def get_base_version(project_dir):
 def inject_version(env):
     # Only applies to development environments; release envs set the
     # version via build_flags in platformio.ini and are unaffected.
-    if env['PIOENV'] not in ('default', 'sticky'):
+    if env['PIOENV'] not in (
+        'default', 'sticky', 'x4pro', 'x4c', 'metalio_eink4', 'papermono', 'eego_a4', 'picco', 'picco_heap_diag'
+    ):
         return
 
     project_dir = env['PROJECT_DIR']

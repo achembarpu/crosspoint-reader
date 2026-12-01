@@ -1,5 +1,7 @@
 #include "OpdsHttpTransport.h"
 
+#include <utility>
+
 #include "network/HttpDownloader.h"
 #include "util/UrlUtils.h"
 
@@ -9,6 +11,7 @@ fo::HttpResult OpdsHttpTransport::get(const std::string& url, const fo::HttpAuth
                                       const char* acceptLanguage, const bool captureErrorBody,
                                       const fo::OpdsDataSink& onChunk) {
   int status = 0;
+  std::string challenge;
   HttpDownloader::FetchOptions options;
   options.username = auth.username;
   options.password = auth.password;
@@ -18,8 +21,9 @@ fo::HttpResult OpdsHttpTransport::get(const std::string& url, const fo::HttpAuth
   if (acceptLanguage) options.acceptLanguage = acceptLanguage;
   options.captureErrorBody = captureErrorBody;
   options.statusOut = &status;
+  options.authChallengeOut = &challenge;
   const bool ok = HttpDownloader::fetchUrl(url, onChunk, options);
-  return fo::HttpResult{ok, status};
+  return fo::HttpResult{ok, status, std::move(challenge), HttpDownloader::lastAnswerRedirected()};
 }
 
 bool OpdsHttpTransport::postForm(const std::string& url, const std::string& body, std::string& outResponse,

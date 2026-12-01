@@ -5,6 +5,7 @@
 
 namespace fake_http {
 inline std::string body;
+inline std::string authChallenge;
 inline int status = 200;
 inline bool restart = false;
 }  // namespace fake_http
@@ -38,6 +39,7 @@ class SecureHttpClient {
   }
   int getStatus() const { return status_; }
   std::string getHeader(const char*) const { return {}; }
+  std::string getCombinedHeader(const char*) const { return fake_http::authChallenge; }
   bool hasContentLength() const { return true; }
   size_t getContentLength() const { return fake_http::body.size(); }
   bool responseComplete() const { return complete_; }

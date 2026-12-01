@@ -176,6 +176,20 @@ def run(binary, repo, root):
          "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
                      "Content-Length": str(len(incoming)-32), "ETag": '"v1"'}, "body_file": "range-rest.bin"},
     ]}
+    ignored_range = {"method": "GET", "url": "https://example.invalid/range-ignored",
+                     "request_headers": {"Range": "bytes=32-", "If-Range": '\"v1\"'},
+                     "status": 200, "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)}
+    restart_redirect = {"method": "GET", "url": "https://example.invalid/restart-redirect", "status": 302,
+                        "headers": {"Location": "/restart-a"}}
+    routes["routes"].extend([ignored_range,
+        {"method": "GET", "url": "https://example.invalid/range-ignored",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)},
+        restart_redirect,
+        {"method": "GET", "url": "https://example.invalid/restart-a",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/restart-b",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(dav)},
+    ])
     (root / "routes.json").write_text(json.dumps(routes))
 
     original_book = initial.read_bytes()
@@ -251,6 +265,20 @@ def run(binary, repo, root):
             check(b"private-password" not in body and b"private-token" not in body, "OPDS secrets were exposed")
             status, body = request("/api/wifi")
             check(status == 200 and isinstance(json.loads(body), list), "Wi-Fi list is not a JSON array")
+
+            # A same-sized replacement can retain the same FAT timestamp. Its
+            # converted sleep cache must not survive the guarded publication.
+            sleep = sd / "sleep.bmp"
+            sleep.write_bytes(b"old image")
+            generated_sleep = sd / ".crosspoint/sleep_123.bmp"
+            unrelated_sleep = sd / ".crosspoint/sleep_notes.bmp"
+            generated_sleep.write_bytes(b"old converted image")
+            unrelated_sleep.write_bytes(b"user file")
+            status, body = request("/sleep.bmp", "PUT", b"new image", {"Content-Type": "image/bmp"})
+            check(status == 204 and sleep.read_bytes() == b"new image",
+                  f"sleep image replacement failed: {status} {body[:200]!r}")
+            check(not generated_sleep.exists(), "stale converted sleep image survived replacement")
+            check(unrelated_sleep.read_bytes() == b"user file", "sleep invalidation removed user file")
 
             data = dav.read_bytes()
             put_headers = {"Content-Type": "application/epub+zip"}
@@ -398,6 +426,89 @@ def run(binary, repo, root):
             check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
             check(asset.read_bytes() == incoming, "changed ETag replaced asset")
             check_state()
+            # A bounded request must stop when the server ignores Range, keep
+            # the original private stage and avoid touching the user file.
+            sentinel_part.write_bytes(b"user part file")
+            large_response = root / "large-ignored-range.bin"
+            large_response.write_bytes(b"0123456789abcdef" * 65536)
+
+            def begin_ignored(url):
+                fetch = {"url": url, "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                result = json.loads(reply)
+                check(status == 200 and not result["complete"] and result["bytes"] == 32,
+                      f"initial segment failed: {status} {reply!r}")
+                fetch["offset"] = 32
+                return fetch
+
+            def refuse_bounded(fetch):
+                stages = list((sd / ".crosspoint/.transfer").glob("*/NEW.PRT"))
+                check(len(stages) == 1, f"expected one private stage, found {stages}")
+                before = stages[0].stat().st_size
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                result = json.loads(reply)
+                check(status in (200, 502) and result.get("error") == "range unsupported" and
+                      not result["complete"] and result["bytes"] == 32,
+                      f"bounded ignored Range was not refused: {status} {reply!r}")
+                check(stages[0].exists() and stages[0].stat().st_size == before and before <= 32,
+                      "bounded ignored Range changed or grew the private stage")
+                check(sentinel_part.read_bytes() == b"user part file", "bounded retry changed user's .part")
+                check_state()
+
+            def retry_unbounded(fetch):
+                fetch["maxBytes"] = 0
+                return request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                               {"Content-Type": "application/json"})
+
+            ignored_range["headers"] = {"ETag": '\"v1\"'}
+            ignored_range["body_file"] = str(large_response)
+            (root / "routes.json").write_text(json.dumps(routes))
+            previous = asset.read_bytes()
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            check(asset.read_bytes() == previous, "bounded refusal replaced the destination")
+            status, reply = retry_unbounded(fetch)
+            check(status == 200 and json.loads(reply)["complete"], f"explicit restart failed: {status} {reply!r}")
+            check(asset.read_bytes() == large_response.read_bytes(), "explicit restart changed the asset")
+            check_state()
+
+            # A full 200 with a changed ETag must not replace the destination.
+            ignored_range["headers"] = {"ETag": '\"v2\"'}
+            ignored_range["body_file"] = str(dav)
+            (root / "routes.json").write_text(json.dumps(routes))
+            previous = asset.read_bytes()
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "changed ETag replaced the destination")
+            check_state()
+
+            # A truncated response after an explicit restart cannot publish.
+            ignored_range["headers"] = {"ETag": '\"v1\"', "Content-Length": "10"}
+            ignored_range.pop("body_file")
+            ignored_range["body"] = "abc"
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"short restart accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "short restart replaced the destination")
+            check_state()
+
+            # The full response still has to be for the same final resource.
+            fetch = begin_ignored("https://example.invalid/restart-redirect")
+            restart_redirect["headers"]["Location"] = "/restart-b"
+            (root / "routes.json").write_text(json.dumps(routes))
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"changed restart target accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "changed restart target replaced the destination")
+            check_state()
+            sentinel_part.unlink()
+
             fetch = {"url": "https://example.invalid/no-validator", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
@@ -686,6 +797,50 @@ def run_plugin_catalog_staging(binary, repo, root):
     print("PASS plugin catalog token refresh and request failures preserve user files")
 
 
+def run_plugin_catalog_errors(binary, repo, root):
+    # Exercise both a direct file error and an error from a download URL API.
+    for name, url_path, status, body, expected in (
+        ("catalog-file-http", "", 404, "not found", r"Download failed.*HTTP 404"),
+        ("catalog-url-error", "url", 429, {"error": "Try later"}, r"Download failed.*HTTP 429.*Try later"),
+        ("catalog-url-message", "url", 503, {"error": "", "message": "Maintenance"},
+         r"Download failed.*HTTP 503.*Maintenance"),
+        ("catalog-url-invalid", "url", 502, "not json", r"Download failed.*HTTP 502"),
+        ("catalog-url-large", "url", 400, {"error": "A" * 9000}, r"Download failed.*HTTP 400"),
+    ):
+        case = root / name
+        sd = case / "sd"
+        plugin = sd / ".crosspoint/plugins/test"
+        plugin.mkdir(parents=True)
+        (sd / "books").mkdir()
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "pluginsEnabled": 1, "pluginHubPromptHidden": 1,
+        }))
+        (sd / ".crosspoint/wifi.json").write_text(json.dumps({
+            "lastConnectedSsid": "Simulator WiFi (fake)",
+            "credentials": [{"ssid": "Simulator WiFi (fake)", "password": "",
+                             "password_len": 0, "password_crc32": 0}],
+        }))
+        download = {"url": "https://catalog.invalid/file", "dest_dir": "/books", "filename": "guide.pdf"}
+        if url_path:
+            download["url_path"] = url_path
+        (plugin / "device.json").write_text(json.dumps({
+            "title": "Test Catalog", "browse": {"url": "https://catalog.invalid/list"}, "download": download,
+        }))
+        (case / "routes.json").write_text(json.dumps({"unmatched": "fail", "routes": [
+            {"method": "GET", "url": "https://catalog.invalid/list", "body": [{"title": "Catalog Entry"}]},
+            {"method": "GET", "url": "https://catalog.invalid/file", "status": status, "body": body},
+        ]}))
+        script = ("0:WAIT:Entering activity: Home;400:TAP:180,510;"
+                  "0:WAIT:SCREEN:.*Plugins.*Test Catalog;400:CONFIRM;"
+                  "0:WAIT:SCREEN:.*Catalog Entry;400:CONFIRM;"
+                  f"0:WAIT:SCREEN:.*{expected};400:QUIT")
+        run_simulator(binary, repo, case, sd, choose_ports(), name, script, [rf"SCREEN:.*{expected}"])
+        check(not (sd / "books/guide.pdf").exists(), f"{name}: error published a file")
+        if name == "catalog-url-large":
+            check("HTTP 400: " not in (case / f"{name}.log").read_text(), "oversized reason was displayed")
+    print("PASS plugin catalog HTTP errors show useful detail without publishing")
+
+
 def run_plugin_catalog_destinations(binary, repo, root):
     # A catalog controls both download names and sidecar paths. Neither may
     # replace an existing user file, even inside its own plugin directory.
@@ -748,6 +903,7 @@ def main():
     try:
         run(binary, repo, root)
         run_plugin_catalog_staging(binary, repo, root)
+        run_plugin_catalog_errors(binary, repo, root)
         run_plugin_catalog_destinations(binary, repo, root)
     except Exception:
         print(f"Artifacts retained for diagnosis: {root}", file=sys.stderr)

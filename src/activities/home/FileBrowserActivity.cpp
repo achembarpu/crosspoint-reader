@@ -465,6 +465,10 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
     activityManager.goToFullScreenMessage(tr(STR_BOOK_MOVE_FAILED));
     return;
   }
+  if (!invalidateSleepImageCache(oldPath) || !invalidateSleepImageCache(newPath)) {
+    activityManager.goToFullScreenMessage(tr(STR_BOOK_MOVE_FAILED));
+    return;
+  }
   if (bookmove::isBook(oldPath.c_str())) {
     const auto result = bookmove::move(oldPath, newPath);
     if (result == bookmove::Result::RecoveryRequired) {
