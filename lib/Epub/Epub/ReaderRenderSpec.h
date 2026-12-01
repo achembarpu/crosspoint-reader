@@ -1,5 +1,9 @@
 #pragma once
+#include <array>
 #include <cstdint>
+
+// Increment when renderer changes can alter page metrics without a settings change.
+inline constexpr uint8_t READER_LAYOUT_REVISION = 1;
 
 // The resolved text-rendering configuration a reader hands to the layout
 // engine. Section-cache validation keys on every field: a section file built
@@ -24,6 +28,7 @@ struct ReaderRenderSpec {
   bool embeddedStyle = true;
   uint8_t imageRendering = 0;
   bool focusReadingEnabled = false;
+  std::array<uint8_t, 16> cssGeneration{};
 };
 
 // Stable signature for clipping anchors. Page-local word ordinals are valid
@@ -37,6 +42,7 @@ inline uint32_t readerRenderSpecSignature(const ReaderRenderSpec& spec) {
   // Bump when the same spec values lay out differently, so old clipping word ranges stop matching.
   constexpr uint32_t LAYOUT_SIGNATURE_VERSION = 5;
   mix(LAYOUT_SIGNATURE_VERSION);
+  mix(READER_LAYOUT_REVISION);
   mix(static_cast<uint32_t>(spec.fontId));
   mix(static_cast<uint32_t>(spec.lineCompression * 1000.0f));
   mix(spec.extraParagraphSpacing);

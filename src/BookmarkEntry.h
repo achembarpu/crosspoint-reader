@@ -21,4 +21,16 @@ struct BookmarkEntry {
   // font/margin/orientation. Absent (hasVisibleTextOffset == false) for pre-offset bookmarks.
   bool hasVisibleTextOffset = false;
   uint32_t visibleTextOffset = 0;
+  // Older text offsets could have been captured on image-only pages.
+  // Set only when creation checked that the offset identifies a text page.
+  bool verifiedTextPosition = false;
+
+  // Image-only pages can have identical text offsets. These four fields
+  // identify an occurrence in the source chapter and the chapter it belongs to.
+  bool hasImagePosition = false;
+  bool malformedImagePosition = false;
+  uint32_t imageSourceOffset = 0;
+  uint32_t imageOccurrence = 0;
+  uint32_t imageChapterCrc = 0;
+  uint32_t imageChapterSize = 0;
 };

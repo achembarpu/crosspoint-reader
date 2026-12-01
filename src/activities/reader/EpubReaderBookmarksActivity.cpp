@@ -33,9 +33,10 @@ void EpubReaderBookmarksActivity::onEnter() {
     return;
   }
 
-  BookmarkFile::load(epubPath, bookmarks);  // clears `bookmarks` first; a missing file leaves it empty
+  const auto status = BookmarkFile::load(epubPath, bookmarks);
   LOG_DBG("EPB", "Loaded %d bookmarks for book: %s", static_cast<int>(bookmarks.size()), epubPath.c_str());
   rebuildBookmarkRowItems();
+  if (status == BookmarkFile::LoadResult::Unavailable) showStorageUnavailable();
 }
 
 // Derives bookmarkSubtitles/bookmarkRowItems from `bookmarks`. Called
@@ -75,12 +76,27 @@ void EpubReaderBookmarksActivity::openSelectedBookmark() {
     return;
   }
   const auto& bookmark = bookmarks.at(nav.selected);
+  if (bookmark.malformedImagePosition ||
+      (!bookmark.hasImagePosition && (!bookmark.hasVisibleTextOffset || !bookmark.verifiedTextPosition))) {
+    // Older offsets can refer to an image-only page, so even an offset and
+    // matching page count cannot prove its image occurrence after reflow.
+    const char* options[] = {tr(STR_OK_BUTTON)};
+    confirmPopup.showMessage(tr(STR_BOOKMARKS), tr(STR_BOOKMARK_LOCATION_UNAVAILABLE), options, 1, 0,
+                             [](int) {});
+    requestUpdate();
+    return;
+  }
   ProgressChangeResult result{};
   result.xpath = bookmark.xpath;
   result.percentage = bookmark.percentage;
   result.hasSavedProgress = true;
   result.hasVisibleTextOffset = bookmark.hasVisibleTextOffset;
   result.visibleTextOffset = bookmark.visibleTextOffset;
+  result.hasImagePosition = bookmark.hasImagePosition;
+  result.imageSourceOffset = bookmark.imageSourceOffset;
+  result.imageOccurrence = bookmark.imageOccurrence;
+  result.imageChapterCrc = bookmark.imageChapterCrc;
+  result.imageChapterSize = bookmark.imageChapterSize;
   // The offset is spine-relative, so carry its spine even when the legacy page hints below
   // are stale. The reader validates the index.
   result.spineIndex = bookmark.computedSpineIndex;
@@ -147,6 +163,12 @@ bool EpubReaderBookmarksActivity::handleButtons() {
   return false;
 }
 
+void EpubReaderBookmarksActivity::showStorageUnavailable() {
+  const char* options[] = {tr(STR_OK_BUTTON)};
+  confirmPopup.showMessage(tr(STR_BOOKMARKS), tr(STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0, [](int) {});
+  requestUpdate();
+}
+
 void EpubReaderBookmarksActivity::startRename() {
   if (bookmarks.empty() || nav.selected < 0 || nav.selected >= listCount()) {
     return;
@@ -172,6 +194,7 @@ void EpubReaderBookmarksActivity::startRename() {
       LOG_ERR("EPB", "Failed to save bookmarks after rename");
       bookmarks[renameIndex].name = std::move(previousName);
       rebuildBookmarkRowItems();
+      showStorageUnavailable();
     }
     requestUpdate();
   });
@@ -218,13 +241,19 @@ void EpubReaderBookmarksActivity::swipeDelete(const int index) {
 #endif
 
 void EpubReaderBookmarksActivity::deleteSelectedBookmark() {
-  bookmarks.erase(bookmarks.begin() + nav.selected);
+  const int removedIndex = nav.selected;
+  BookmarkEntry removed = std::move(bookmarks[removedIndex]);
+  bookmarks.erase(bookmarks.begin() + removedIndex);
   // Deleting shifts every later bookmark's index, so the cached subtitles and
   // actionValues must be re-derived, not just trimmed — and before the SD
   // save, so the render task never sees rows aliasing the erased storage.
   rebuildBookmarkRowItems();
   if (!BookmarkFile::save(epubPath, bookmarks)) {
     LOG_ERR("EPB", "Failed to save bookmarks after delete");
+    bookmarks.insert(bookmarks.begin() + removedIndex, std::move(removed));
+    rebuildBookmarkRowItems();
+    showStorageUnavailable();
+    return;
   }
 
   // Move selector up if we deleted the last item

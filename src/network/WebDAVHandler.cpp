@@ -605,7 +605,7 @@ bool sourceWithoutState(const std::string& path) {
     HalFile bookmarks = Storage.open(bookmarksDir.c_str());
     if (!bookmarks || !bookmarks.isDirectory() || !bookmarks.close()) return false;
     const std::string bookmark = BookmarkUtil::getBookmarkPath(path);
-    for (const char* suffix : {"", ".tmp", ".bak"}) {
+    for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"}) {
       if (!isPathDefinitelyAbsent(bookmark + suffix)) return false;
     }
   }

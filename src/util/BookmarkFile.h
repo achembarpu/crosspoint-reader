@@ -8,9 +8,10 @@
 // derivation (BookmarkUtil) and directory creation are hidden inside.
 namespace BookmarkFile {
 
-// Loads the bookmarks for bookPath. The vector is cleared first; a missing or
-// empty bookmark file yields an empty list and returns false.
-bool load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks);
+enum class LoadResult { Missing, Loaded, Unavailable };
+// The vector is cleared first. Unavailable preserves all files and must not
+// be presented as an empty bookmark list or overwritten on a later save.
+LoadResult load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks);
 
 // Saves the bookmarks for bookPath, creating the bookmarks directory as needed.
 bool save(const std::string& bookPath, const std::vector<BookmarkEntry>& bookmarks);

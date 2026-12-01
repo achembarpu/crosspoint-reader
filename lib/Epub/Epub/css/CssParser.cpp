@@ -4,6 +4,8 @@
 #include <BufferedFile.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_random.h>
+#include <esp_rom_crc.h>
 
 #include <algorithm>
 #include <array>
@@ -1258,16 +1260,28 @@ void CssParser::processRuleBlockWithStyle(std::string_view selectorGroup, const 
 // Main parsing entry point
 
 CssParser::ParseResult CssParser::loadFromStream(HalFile& source) {
-  if (!source) {
-    LOG_ERR("CSS", "Cannot read from invalid file");
-    return ParseResult::Error;
-  }
+  if (!source) return ParseResult::Error;
+  return loadFromChunks([](void* context, ChunkConsumer consume, void* consumerContext) {
+    auto& file = *static_cast<HalFile*>(context);
+    uint8_t buffer[READ_BUFFER_SIZE];
+    while (file.available()) {
+      const int count = file.read(buffer, sizeof(buffer));
+      if (count <= 0 || !consume(consumerContext, buffer, static_cast<size_t>(count))) return false;
+    }
+    return true;
+  }, &source);
+}
 
+CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* producerContext) {
+  if (!producer) return ParseResult::Error;
+  // ZIP inflation now overlaps parsing. Keep these fixed buffers off the
+  // nested inflater stack; their bounded allocation exists only for parsing.
+  struct Scratch { StackBuffer selector; StackBuffer declarations; };
+  auto scratch = makeUniqueNoThrow<Scratch>();
+  if (!scratch) return ParseResult::Error;
+  auto& selector = scratch->selector;
+  auto& declBuffer = scratch->declarations;
   size_t totalRead = 0;
-
-  // Use stack-allocated buffers for parsing to avoid heap reallocations
-  StackBuffer selector;
-  StackBuffer declBuffer;
 
   bool inComment = false;
   bool maybeSlash = false;
@@ -1361,16 +1375,10 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source) {
     }
   };
 
-  char buffer[READ_BUFFER_SIZE];
-  while (source.available()) {
-    int bytesRead = source.read(buffer, sizeof(buffer));
-    if (bytesRead <= 0) break;
-
-    totalRead += static_cast<size_t>(bytesRead);
-
-    for (int i = 0; i < bytesRead; ++i) {
-      const char c = buffer[i];
-
+  auto handleBytes = [&](const uint8_t* buffer, size_t size) {
+    totalRead += size;
+    for (size_t i = 0; i < size; ++i) {
+      const char c = static_cast<char>(buffer[i]);
       if (inComment) {
         if (prevStar && c == '/') {
           inComment = false;
@@ -1380,7 +1388,6 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source) {
         prevStar = c == '*';
         continue;
       }
-
       if (maybeSlash) {
         if (c == '*') {
           inComment = true;
@@ -1390,17 +1397,20 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source) {
         }
         handleChar('/');
         maybeSlash = false;
-        // fall through to process current char
       }
-
       if (c == '/') {
         maybeSlash = true;
         continue;
       }
-
       handleChar(c);
     }
-  }
+  };
+  using Handler = decltype(handleBytes);
+  if (!producer(producerContext, [](void* context, const uint8_t* bytes, size_t size) {
+        if (size && !bytes) return false;
+        (*static_cast<Handler*>(context))(bytes, size);
+        return true;
+      }, &handleBytes)) return ParseResult::Error;
 
   if (maybeSlash) {
     handleChar('/');
@@ -1559,68 +1569,109 @@ constexpr char rulesCache[] = "/css_rules.cache";
 constexpr char rulesCacheTmp[] = "/css_rules.cache.tmp";
 constexpr char rulesCacheBackup[] = "/css_rules.cache.bak";
 constexpr uint8_t PREVIOUS_CSS_CACHE_VERSION = 19;
+constexpr uint8_t COMPACT_LEGACY_CSS_CACHE_VERSION = 20;
 constexpr uint8_t CSS_CACHE_FLAG_PARTIAL = 1 << 0;
-constexpr uint8_t CSS_CACHE_KNOWN_FLAGS = CSS_CACHE_FLAG_PARTIAL;
+constexpr uint8_t CSS_CACHE_FLAG_PENDING = 1 << 1;
+constexpr uint8_t CSS_CACHE_KNOWN_FLAGS = CSS_CACHE_FLAG_PARTIAL | CSS_CACHE_FLAG_PENDING;
+
+// Current CSS caches bind their complete payload to a fresh 128-bit layout
+// generation. CRC catches torn or altered payload/header bytes; the random
+// generation provides identity, not authentication. Legacy v19/v20 caches
+// remain readable only for the automatic upgrade.
+constexpr size_t CSS_GENERATION_BYTES = 16;
+constexpr size_t CSS_PREFIX_BYTES = 4 + CSS_GENERATION_BYTES;
+constexpr size_t CSS_HEADER_BYTES = CSS_PREFIX_BYTES + sizeof(uint32_t);
+
+enum class CssCheckResult { Valid, Invalid, Unavailable };
+
+CssCheckResult validateCurrentCssCache(HalFile& file) {
+  const size_t size = file.size();
+  uint8_t header[CSS_HEADER_BYTES]{};
+  if (size < CSS_HEADER_BYTES) return CssCheckResult::Invalid;
+  if (!file.seek(0) || file.read(header, sizeof(header)) != sizeof(header)) return CssCheckResult::Unavailable;
+  bool nonzero = false;
+  for (size_t i = 4; i < CSS_PREFIX_BYTES; ++i) nonzero |= header[i] != 0;
+  if (header[0] != CssParser::CSS_CACHE_VERSION || !nonzero) return CssCheckResult::Invalid;
+  uint32_t expected = 0;
+  memcpy(&expected, header + CSS_PREFIX_BYTES, sizeof(expected));
+  uint32_t crc = esp_rom_crc32_le(0, header, CSS_PREFIX_BYTES);
+  uint8_t buffer[256];
+  size_t remaining = size - sizeof(header);
+  while (remaining) {
+    const size_t chunk = std::min(remaining, sizeof(buffer));
+    const int read = file.read(buffer, chunk);
+    if (read <= 0 || static_cast<size_t>(read) > chunk) return CssCheckResult::Unavailable;
+    crc = esp_rom_crc32_le(crc, buffer, static_cast<uint32_t>(read));
+    remaining -= static_cast<size_t>(read);
+  }
+  if (crc != expected) return CssCheckResult::Invalid;
+  return file.seek(0) ? CssCheckResult::Valid : CssCheckResult::Unavailable;
+}
+
+bool CssParser::readCacheGeneration(CacheGeneration& generation) const {
+  HalStorage::ExclusiveStorage storageLock;
+  HalFile file;
+  if (cachePath.empty() || !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
+      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup) ||
+      !Storage.openFileForRead("CSS", cachePath + rulesCache, file) ||
+      validateCurrentCssCache(file) != CssCheckResult::Valid || !file.seek(4) ||
+      file.read(generation.data(), generation.size()) != static_cast<int>(generation.size())) return false;
+  return file.close();
+}
 
 bool CssParser::hasCache() const { return Storage.exists((cachePath + rulesCache).c_str()); }
 
-bool CssParser::restoreCacheBackupIfNeeded() const {
-  if (cachePath.empty()) {
-    return false;
-  }
-
-  const std::string finalPath = cachePath + rulesCache;
-  if (Storage.exists(finalPath.c_str())) {
-    return true;
-  }
-
-  const std::string backupPath = cachePath + rulesCacheBackup;
-  if (!Storage.exists(backupPath.c_str())) {
-    return false;
-  }
-
-  if (!Storage.rename(backupPath.c_str(), finalPath.c_str())) {
-    LOG_ERR("CSS", "Failed to restore CSS cache backup");
-    return false;
-  }
-
-  LOG_DBG("CSS", "Restored CSS cache backup after interrupted replacement");
-  return true;
-}
-
-void CssParser::deleteCache() const {
-  if (hasCache()) Storage.remove((cachePath + rulesCache).c_str());
-  Storage.remove((cachePath + rulesCacheTmp).c_str());
-  Storage.remove((cachePath + rulesCacheBackup).c_str());
-}
-
 CssParser::CacheStatus CssParser::inspectCache() const {
-  if (cachePath.empty() || (!hasCache() && !restoreCacheBackupIfNeeded())) return CacheStatus::Missing;
+  HalStorage::ExclusiveStorage storageLock;
+  validatedGenerationValid_ = false;
+  if (cachePath.empty()) return CacheStatus::Missing;
+  const std::string finalPath = cachePath + rulesCache;
+  if (!Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
+      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup)) return CacheStatus::Unavailable;
+  if (!hasCache()) {
+    return Storage.isPathDefinitelyAbsent(finalPath) ? CacheStatus::Missing : CacheStatus::Unavailable;
+  }
   HalFile file;
-  if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) return CacheStatus::Invalid;
+  if (!Storage.openFileForRead("CSS", finalPath, file)) return CacheStatus::Unavailable;
 
   uint8_t version = 0, flags = 0;
   uint16_t ruleCount = 0;
-  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION) ||
-      file.read(&flags, 1) != 1 || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 ||
-      file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount) || ruleCount > MAX_RULES) {
-    return CacheStatus::Invalid;
-  }
+  if (file.read(&version, 1) != 1) return CacheStatus::Unavailable;
+  if (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION &&
+      version != COMPACT_LEGACY_CSS_CACHE_VERSION) return CacheStatus::Invalid;
+  if (file.read(&flags, 1) != 1 || file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount))
+    return CacheStatus::Unavailable;
+  if ((flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 || ruleCount > MAX_RULES) return CacheStatus::Invalid;
   const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;
+  const bool pending = (flags & CSS_CACHE_FLAG_PENDING) != 0;
+  if (pending && (!partial || version != CSS_CACHE_VERSION)) return CacheStatus::Invalid;
+  CacheGeneration generation{};
+  uint32_t expectedCrc = 0, crc = 0;
+  if (version == CSS_CACHE_VERSION) {
+    if (file.read(generation.data(), generation.size()) != static_cast<int>(generation.size()) ||
+        file.read(&expectedCrc, sizeof(expectedCrc)) != sizeof(expectedCrc)) return CacheStatus::Unavailable;
+    if (std::all_of(generation.begin(), generation.end(), [](uint8_t b) { return b == 0; }))
+      return CacheStatus::Invalid;
+    crc = esp_rom_crc32_le(0, &version, sizeof(version));
+    crc = esp_rom_crc32_le(crc, &flags, sizeof(flags));
+    crc = esp_rom_crc32_le(crc, reinterpret_cast<const uint8_t*>(&ruleCount), sizeof(ruleCount));
+    crc = esp_rom_crc32_le(crc, generation.data(), generation.size());
+  }
   if (version == PREVIOUS_CSS_CACHE_VERSION) {
     // Complete old caches are checked during the one-time upgrade.
-    if (!partial) return CacheStatus::LegacyComplete;
+    if (!partial) return file.close() ? CacheStatus::LegacyComplete : CacheStatus::Unavailable;
     size_t selectorBytes = 0;
     for (uint16_t i = 0; i < ruleCount; ++i) {
       uint16_t length = 0;
-      if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH)
-        return CacheStatus::Invalid;
+      if (file.read(&length, sizeof(length)) != sizeof(length)) return CacheStatus::Unavailable;
+      if (length == 0 || length > MAX_STORED_KEY_LENGTH) return CacheStatus::Invalid;
       selectorBytes += length;
-      if (selectorBytes > SELECTOR_POOL_CAP || static_cast<size_t>(file.available()) < length + STYLE_WIRE_BYTES ||
-          !file.seekCur(length + STYLE_WIRE_BYTES))
+      if (selectorBytes > SELECTOR_POOL_CAP || static_cast<size_t>(file.available()) < length + STYLE_WIRE_BYTES)
         return CacheStatus::Invalid;
+      if (!file.seekCur(length + STYLE_WIRE_BYTES)) return CacheStatus::Unavailable;
     }
-    return file.available() == 0 ? CacheStatus::Partial : CacheStatus::Invalid;
+    if (file.available() != 0) return CacheStatus::Invalid;
+    return file.close() ? CacheStatus::Partial : CacheStatus::Unavailable;
   }
 
   struct Scratch {
@@ -1632,21 +1683,32 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   auto scratch = makeUniqueNoThrow<Scratch>();
   if (!scratch) return CacheStatus::LowMemory;
   serialization::BufferedFileReader reader(file, 1024);
-  const auto read = [&reader](void* dest, size_t size) { return reader.read(dest, size) == size; };
+  const size_t checkedFileSize = file.size();
+  bool truncated = false;
+  const auto read = [&reader, checkedFileSize, &crc, &truncated, version](void* dest, size_t size) {
+    const size_t position = reader.position();
+    const size_t fileSize = checkedFileSize;
+    if (position > fileSize || size > fileSize - position) { truncated = true; return false; }
+    if (reader.read(dest, size) != size) return false;
+    if (version == CSS_CACHE_VERSION)
+      crc = esp_rom_crc32_le(crc, static_cast<const uint8_t*>(dest), static_cast<uint32_t>(size));
+    return true;
+  };
   uint16_t styleCount = 0;
-  if (!read(&styleCount, sizeof(styleCount)) || styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount))
-    return CacheStatus::Invalid;
+  if (!read(&styleCount, sizeof(styleCount))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
+  if (styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount)) return CacheStatus::Invalid;
   for (uint16_t i = 0; i < styleCount; ++i) {
-    if (!read(scratch->wire, sizeof(scratch->wire)) || !decodeStyleWire(scratch->wire, scratch->style))
-      return CacheStatus::Invalid;
+    if (!read(scratch->wire, sizeof(scratch->wire))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
+    if (!decodeStyleWire(scratch->wire, scratch->style)) return CacheStatus::Invalid;
   }
   size_t selectorBytes = 0;
   uint16_t previousLength = 0;
   for (uint16_t i = 0; i < ruleCount; ++i) {
     uint16_t header[2] = {};
-    if (!read(header, sizeof(header)) || header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH ||
-        header[1] >= styleCount || !read(scratch->current, header[0]))
+    if (!read(header, sizeof(header))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
+    if (header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH || header[1] >= styleCount)
       return CacheStatus::Invalid;
+    if (!read(scratch->current, header[0])) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
     const uint16_t length = header[0];
     selectorBytes += length;
     if (selectorBytes > SELECTOR_POOL_CAP) return CacheStatus::Invalid;
@@ -1657,11 +1719,18 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     previousLength = length;
   }
   if (reader.position() != file.size()) return CacheStatus::Invalid;
-  return partial ? CacheStatus::Partial : CacheStatus::Complete;
+  if (version == CSS_CACHE_VERSION && crc != expectedCrc) return CacheStatus::Invalid;
+  if (!file.close()) return CacheStatus::Unavailable;
+  if (version == CSS_CACHE_VERSION) {
+    validatedGeneration_ = generation;
+    validatedGenerationValid_ = true;
+  }
+  return pending ? CacheStatus::Pending : partial ? CacheStatus::Partial
+                 : version == COMPACT_LEGACY_CSS_CACHE_VERSION ? CacheStatus::LegacyComplete : CacheStatus::Complete;
 }
 
-bool CssParser::saveToCache(const bool complete) const {
-  if (cachePath.empty()) {
+bool CssParser::saveToCache(const bool complete, const bool pending) const {
+  if (cachePath.empty() || (complete && pending)) {
     return false;
   }
 
@@ -1677,11 +1746,15 @@ bool CssParser::saveToCache(const bool complete) const {
               [this](const uint16_t a, const uint16_t b) { return entries_[a].offset < entries_[b].offset; });
   }
 
+  HalStorage::ExclusiveStorage storageLock;
   const std::string finalPath = cachePath + rulesCache;
   const std::string tmpPath = cachePath + rulesCacheTmp;
   const std::string backupPath = cachePath + rulesCacheBackup;
 
-  Storage.remove(tmpPath.c_str());
+  // A pre-existing temporary or backup has no ownership receipt. Preserve it
+  // and refuse publication even if the final cache is absent.
+  if (!Storage.isPathDefinitelyAbsent(tmpPath) || !Storage.isPathDefinitelyAbsent(backupPath)) return false;
+  if (!Storage.exists(finalPath.c_str()) && !Storage.isPathDefinitelyAbsent(finalPath)) return false;
 
   HalFile file;
   if (!Storage.openFileForWrite("CSS", tmpPath, file)) {
@@ -1689,10 +1762,14 @@ bool CssParser::saveToCache(const bool complete) const {
   }
 
   bool writeOk = true;
-  const auto writeBytes = [&file, &writeOk](const void* data, const size_t size) {
-    if (writeOk && size > 0 && file.write(data, size) != size) {
+  uint32_t checksum = 0;
+  const auto writeBytes = [&file, &writeOk, &checksum](const void* data, const size_t size) {
+    if (!writeOk || !size) return;
+    if (file.write(data, size) != size) {
       writeOk = false;
+      return;
     }
+    checksum = esp_rom_crc32_le(checksum, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size));
   };
   const auto writeByte = [&writeBytes](const uint8_t value) { writeBytes(&value, sizeof(value)); };
 
@@ -1700,11 +1777,20 @@ bool CssParser::saveToCache(const bool complete) const {
 
   // A partial cache can style the current low-memory session, but the next
   // EPUB load must retry the source stylesheets instead of trusting it.
-  writeByte(complete ? 0 : CSS_CACHE_FLAG_PARTIAL);
+  writeByte((complete ? 0 : CSS_CACHE_FLAG_PARTIAL) | (pending ? CSS_CACHE_FLAG_PENDING : 0));
 
   // Write rule count
   const uint16_t ruleCount = entryCount_;
   writeBytes(&ruleCount, sizeof(ruleCount));
+  uint8_t generation[CSS_GENERATION_BYTES];
+  esp_fill_random(generation, sizeof(generation));
+  bool nonzero = false;
+  for (const uint8_t byte : generation) nonzero |= byte != 0;
+  if (!nonzero) writeOk = false;
+  writeBytes(generation, sizeof(generation));
+  const uint32_t checksumPlaceholder = 0;
+  if (writeOk && file.write(&checksumPlaceholder, sizeof(checksumPlaceholder)) != sizeof(checksumPlaceholder))
+    writeOk = false;
 
   // Store each interned style once, then refer to it from source-ordered rules.
   writeBytes(&styleCount_, sizeof(styleCount_));
@@ -1727,7 +1813,8 @@ bool CssParser::saveToCache(const bool complete) const {
 
   // Publish only after the temporary cache is on storage. A failed sync
   // leaves the previous CSS cache and its associated layouts untouched.
-  if (!writeOk || !file.sync() || !file.close()) {
+  if (!writeOk || !file.seek(CSS_PREFIX_BYTES) || file.write(&checksum, sizeof(checksum)) != sizeof(checksum) ||
+      !file.sync() || !file.close()) {
     LOG_ERR("CSS", "Failed to write temporary CSS cache");
     file.close();
     Storage.remove(tmpPath.c_str());
@@ -1736,7 +1823,6 @@ bool CssParser::saveToCache(const bool complete) const {
 
   const bool hadExistingCache = Storage.exists(finalPath.c_str());
   if (hadExistingCache) {
-    Storage.remove(backupPath.c_str());
     if (!Storage.rename(finalPath.c_str(), backupPath.c_str())) {
       LOG_ERR("CSS", "Failed to back up existing CSS cache");
       Storage.remove(tmpPath.c_str());
@@ -1755,48 +1841,67 @@ bool CssParser::saveToCache(const bool complete) const {
 
   Storage.remove(backupPath.c_str());
 
+  std::copy(std::begin(generation), std::end(generation), validatedGeneration_.begin());
+  validatedGenerationValid_ = true;
   LOG_DBG("CSS", "Saved %u rules to %s cache", ruleCount, complete ? "complete" : "partial");
   return true;
 }
 
 CssParser::CacheLoadResult CssParser::loadFromCache() {
+  HalStorage::ExclusiveStorage storageLock;
+  validatedGenerationValid_ = false;
   if (cachePath.empty()) {
     return CacheLoadResult::Invalid;
   }
 
+  if (!Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
+      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup)) return CacheLoadResult::Unavailable;
   HalFile file;
-  if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) {
-    if (!restoreCacheBackupIfNeeded() || !Storage.openFileForRead("CSS", cachePath + rulesCache, file)) {
-      return CacheLoadResult::Invalid;
-    }
-  }
+  if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) return CacheLoadResult::Unavailable;
 
   // Clear existing rules
   clear();
 
   // Read and verify version
   uint8_t version = 0;
-  if (file.read(&version, 1) != 1 || (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION)) {
-    LOG_DBG("CSS", "Cache version mismatch (got %u, expected %u), removing stale cache for rebuild", version,
-            CssParser::CSS_CACHE_VERSION);
-    // Explicitly close() file before calling Storage.remove()
-    file.close();
-    Storage.remove((cachePath + rulesCache).c_str());
+  if (file.read(&version, 1) != 1) return CacheLoadResult::Unavailable;
+  if (version != CSS_CACHE_VERSION && version != PREVIOUS_CSS_CACHE_VERSION &&
+      version != COMPACT_LEGACY_CSS_CACHE_VERSION) {
+    LOG_DBG("CSS", "Cache version mismatch (got %u, expected %u)", version, CssParser::CSS_CACHE_VERSION);
     return CacheLoadResult::Invalid;
   }
 
   uint8_t flags = 0;
-  if (file.read(&flags, sizeof(flags)) != sizeof(flags) || (flags & ~CSS_CACHE_KNOWN_FLAGS) != 0) {
-    LOG_DBG("CSS", "Invalid CSS cache flags: %u", flags);
-    return CacheLoadResult::Invalid;
-  }
+  if (file.read(&flags, sizeof(flags)) != sizeof(flags)) return CacheLoadResult::Unavailable;
+  if ((flags & ~CSS_CACHE_KNOWN_FLAGS) != 0 || (flags & CSS_CACHE_FLAG_PENDING)) return CacheLoadResult::Invalid;
 
   // Read rule count
   uint16_t ruleCount = 0;
-  if (file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount)) {
-    return CacheLoadResult::Invalid;
-  }
+  if (file.read(&ruleCount, sizeof(ruleCount)) != sizeof(ruleCount)) return CacheLoadResult::Unavailable;
 
+  CacheGeneration generation{};
+  uint32_t expectedCrc = 0, crc = 0;
+  if (version == CSS_CACHE_VERSION) {
+    if (file.read(generation.data(), generation.size()) != static_cast<int>(generation.size()) ||
+        file.read(&expectedCrc, sizeof(expectedCrc)) != sizeof(expectedCrc)) return CacheLoadResult::Unavailable;
+    if (std::all_of(generation.begin(), generation.end(), [](uint8_t b) { return b == 0; }))
+      return CacheLoadResult::Invalid;
+    crc = esp_rom_crc32_le(0, &version, sizeof(version));
+    crc = esp_rom_crc32_le(crc, &flags, sizeof(flags));
+    crc = esp_rom_crc32_le(crc, reinterpret_cast<const uint8_t*>(&ruleCount), sizeof(ruleCount));
+    crc = esp_rom_crc32_le(crc, generation.data(), generation.size());
+  }
+  const size_t checkedFileSize = file.size();
+  bool truncated = false;
+  const auto readBody = [&file, checkedFileSize, &crc, &truncated, version](void* data, size_t size) {
+    const size_t position = file.position();
+    const size_t fileSize = checkedFileSize;
+    if (position > fileSize || size > fileSize - position) { truncated = true; return false; }
+    if (file.read(data, size) != static_cast<int>(size)) return false;
+    if (version == CSS_CACHE_VERSION)
+      crc = esp_rom_crc32_le(crc, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size));
+    return true;
+  };
   if (ruleCount > MAX_RULES) {
     LOG_DBG("CSS", "Invalid cache rule count (%u > %zu)", ruleCount, MAX_RULES);
     clear();
@@ -1828,10 +1933,20 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
       }
       for (uint16_t i = 0; i < ruleCount; ++i) {
         uint16_t length = 0;
-        if (file.read(&length, sizeof(length)) != sizeof(length) || length == 0 || length > MAX_STORED_KEY_LENGTH ||
-            file.read(scratch->selector, length) != length ||
-            file.read(scratch->wire, sizeof(scratch->wire)) != sizeof(scratch->wire) ||
-            !decodeStyleWire(scratch->wire, scratch->style)) {
+        if (file.read(&length, sizeof(length)) != sizeof(length)) {
+          clear();
+          return CacheLoadResult::Unavailable;
+        }
+        if (length == 0 || length > MAX_STORED_KEY_LENGTH) {
+          clear();
+          return CacheLoadResult::Invalid;
+        }
+        if (file.read(scratch->selector, length) != length ||
+            file.read(scratch->wire, sizeof(scratch->wire)) != sizeof(scratch->wire)) {
+          clear();
+          return CacheLoadResult::Unavailable;
+        }
+        if (!decodeStyleWire(scratch->wire, scratch->style)) {
           clear();
           return CacheLoadResult::Invalid;
         }
@@ -1854,8 +1969,11 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
 
   {
     uint16_t styleCount = 0;
-    if (file.read(&styleCount, sizeof(styleCount)) != sizeof(styleCount) || styleCount > MAX_UNIQUE_STYLES ||
-        (ruleCount && !styleCount)) {
+    if (!readBody(&styleCount, sizeof(styleCount))) {
+      clear();
+      return truncated ? CacheLoadResult::Invalid : CacheLoadResult::Unavailable;
+    }
+    if (styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount)) {
       clear();
       return CacheLoadResult::Invalid;
     }
@@ -1866,7 +1984,11 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
     }
     for (uint16_t i = 0; i < styleCount; ++i) {
       uint8_t wire[STYLE_WIRE_BYTES];
-      if (file.read(wire, sizeof(wire)) != sizeof(wire) || !decodeStyleWire(wire, stylePool_[i])) {
+      if (!readBody(wire, sizeof(wire))) {
+        clear();
+        return truncated ? CacheLoadResult::Invalid : CacheLoadResult::Unavailable;
+      }
+      if (!decodeStyleWire(wire, stylePool_[i])) {
         clear();
         return CacheLoadResult::Invalid;
       }
@@ -1880,8 +2002,11 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   uint32_t previousOffset = 0;
   for (uint16_t i = 0; i < ruleCount; ++i) {
     uint16_t header[2] = {};
-    if (file.read(header, sizeof(header)) != sizeof(header) || header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH ||
-        header[1] >= styleCount_) {
+    if (!readBody(header, sizeof(header))) {
+      clear();
+      return truncated ? CacheLoadResult::Invalid : CacheLoadResult::Unavailable;
+    }
+    if (header[0] == 0 || header[0] > MAX_STORED_KEY_LENGTH || header[1] >= styleCount_) {
       clear();
       return CacheLoadResult::Invalid;
     }
@@ -1893,9 +2018,9 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
       return capacity == PoolResult::OutOfMemory ? CacheLoadResult::LowMemory : CacheLoadResult::Invalid;
     }
     char* destination = selectorPool_.get() + selectorPoolSize_;
-    if (file.read(destination, length) != length) {
+    if (!readBody(destination, length)) {
       clear();
-      return CacheLoadResult::Invalid;
+      return truncated ? CacheLoadResult::Invalid : CacheLoadResult::Unavailable;
     }
     for (uint16_t j = 0; j < length; ++j) destination[j] = asciiToLower(destination[j]);
     if (length == previousLength && memcmp(destination, selectorPool_.get() + previousOffset, length) == 0) {
@@ -1917,9 +2042,17 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
     });
   }
 
-  if (file.available() != 0) {
+  if (file.available() != 0 || (version == CSS_CACHE_VERSION && crc != expectedCrc)) {
     clear();
     return CacheLoadResult::Invalid;
+  }
+  if (!file.close()) {
+    clear();
+    return CacheLoadResult::Unavailable;
+  }
+  if (version == CSS_CACHE_VERSION) {
+    validatedGeneration_ = generation;
+    validatedGenerationValid_ = true;
   }
 
   const bool partial = (flags & CSS_CACHE_FLAG_PARTIAL) != 0;

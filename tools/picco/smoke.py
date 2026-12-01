@@ -20,11 +20,11 @@ ARTIFACTS = ROOT / ".cache/picco-tests"
 
 
 def run_scenario(root: Path, name: str, steps: list[str], checks: list[str], shots: list[str],
-                 fixture: Path = FIXTURE) -> None:
+                 fixture: Path = FIXTURE, book_name: str = "sample.epub") -> None:
     output = root / name
     sd = output / "sd"
     (sd / "books").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(fixture, sd / "books/sample.epub")
+    shutil.copyfile(fixture, sd / "books" / book_name)
     routes = output / "routes.json"
     routes.write_text(json.dumps({"unmatched": "fail", "routes": []}))
 

@@ -45,7 +45,7 @@ void append(std::vector<uint8_t>& data, const T& value) {
 
 File fixture(const ReaderRenderSpec& s, bool partial) {
   File f;
-  append(f.data, uint8_t(partial ? 208 : 74));
+  append(f.data, uint8_t(partial ? 202 : 80));
   append(f.data, s.fontId);
   append(f.data, s.lineCompression);
   append(f.data, s.extraParagraphSpacing);
@@ -59,6 +59,8 @@ File fixture(const ReaderRenderSpec& s, bool partial) {
   append(f.data, s.focusReadingEnabled);
   append(f.data, s.characterSpacing);
   append(f.data, s.wordSpacingPercent);
+  append(f.data, s.cssGeneration);
+  append(f.data, READER_LAYOUT_REVISION);
   append(f.data, uint16_t(2));
   const uint32_t lut = sectionCache::HEADER_SIZE;
   const uint32_t anchors = lut + 8;
@@ -96,21 +98,58 @@ TEST(SectionCacheHeader, ValidAndSettingsMismatch) {
   spec.viewportHeight = 800;
   auto file = fixture(spec, false);
   sectionCache::Header out;
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Loaded);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Loaded);
   EXPECT_EQ(out.pageCount, 2);
   EXPECT_FALSE(out.partial);
   EXPECT_EQ(file.reads, 1u);
   EXPECT_EQ(file.seeks, 0u);
   file = fixture(spec, false);
   ++spec.fontId;
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Rebuild);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Rebuild);
   file = fixture(spec, false);
   ++spec.fontId;
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out, true), sectionCache::LoadResult::Loaded);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out, true), sectionCache::LoadResult::Loaded);
   EXPECT_EQ(out.pageCount, 2);
   file = fixture(spec, false);
   file.data[0] = 73;
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Rebuild);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Rebuild);
+}
+
+TEST(SectionCacheHeader, FullCssGenerationMustMatchEvenForLookup) {
+  ReaderRenderSpec spec;
+  spec.cssGeneration[0] = 1;
+  auto file = fixture(spec, false);
+  spec.cssGeneration[15] = 2;
+  sectionCache::Header header;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Rebuild);
+  file = fixture(spec, false);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Loaded);
+}
+
+TEST(SectionCacheHeader, RendererRevisionMustMatchEvenForLookup) {
+  ReaderRenderSpec spec;
+  auto file = fixture(spec, false);
+  file.data[sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + 16]++;
+  sectionCache::Header header;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Rebuild);
+}
+
+TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {
+  ReaderRenderSpec spec;
+  auto file = fixture(spec, false);
+  constexpr size_t generationOffset = sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t);
+  file.data.erase(file.data.begin() + generationOffset, file.data.begin() + generationOffset + 17);
+  file.data[0] = 79;
+  for (size_t i = 0; i < 5; ++i) {
+    uint32_t offset = 0;
+    const size_t field = sectionCache::LEGACY_HEADER_SIZE - 5 * sizeof(uint32_t) + i * sizeof(uint32_t);
+    memcpy(&offset, file.data.data() + field, sizeof(offset));
+    offset -= 17;
+    memcpy(file.data.data() + field, &offset, sizeof(offset));
+  }
+  sectionCache::Header header;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 79, 203, header, true), sectionCache::LoadResult::Loaded);
+  EXPECT_EQ(header.pageCount, 2);
 }
 
 TEST(SectionCacheHeader, PreviousLayoutVersionsAreRebuilt) {
@@ -119,7 +158,7 @@ TEST(SectionCacheHeader, PreviousLayoutVersionsAreRebuilt) {
   for (const uint8_t oldVersion : {uint8_t(75), uint8_t(76), uint8_t(206), uint8_t(207)}) {
     auto file = fixture(spec, false);
     file.data[0] = oldVersion;
-    EXPECT_EQ(sectionCache::readHeader(file, spec, 77, 205, out), sectionCache::LoadResult::Rebuild);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Rebuild);
   }
 }
 
@@ -129,22 +168,22 @@ TEST(SectionCacheHeader, ShortReadsAndPartialTrailerErrorsAreUnavailable) {
   for (size_t n = 0; n < sectionCache::HEADER_SIZE; ++n) {
     auto file = fixture(spec, false);
     file.limit = n;
-    EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Unavailable) << n;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Unavailable) << n;
   }
   auto file = fixture(spec, true);
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Loaded);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Loaded);
   EXPECT_TRUE(out.partial);
   EXPECT_EQ(out.partialBytesConsumed, 120u);
   EXPECT_EQ(out.partialTotalBytes, 240u);
   file = fixture(spec, true);
   file.failSeek = true;
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Unavailable);
   file = fixture(spec, true);
   file.limit = sectionCache::HEADER_SIZE + sizeof(uint32_t);
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Unavailable);
   file = fixture(spec, true);
   file.data.resize(60);
-  EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Unavailable);
 }
 
 TEST(SectionCacheHeader, ShortOldOrIncompleteHeaderCanBeRebuilt) {
@@ -153,26 +192,26 @@ TEST(SectionCacheHeader, ShortOldOrIncompleteHeaderCanBeRebuilt) {
   for (uint8_t oldVersion : {uint8_t(0), uint8_t(73)}) {
     auto file = fixture(spec, false);
     file.data = {oldVersion};
-    EXPECT_EQ(sectionCache::readHeader(file, spec, 74, 208, out), sectionCache::LoadResult::Rebuild);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, out), sectionCache::LoadResult::Rebuild);
     EXPECT_EQ(file.reads, 1u);
   }
   auto current = fixture(spec, false);
   current.data.resize(1);
-  EXPECT_EQ(sectionCache::readHeader(current, spec, 74, 208, out), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(current, spec, 80, 202, out), sectionCache::LoadResult::Unavailable);
 }
 
 TEST(SectionCachePageLookup, ReadsBothHeaderOffsetsTogetherAndPositionsAtPage) {
   File file;
   file.data.resize(128);
   const uint32_t offsets[5] = {64, 72, 80, 88, 96};
-  const uint32_t pagePositions[2] = {48, 52};
+  const uint32_t pagePositions[2] = {61, 62};
   const uint32_t visibleOffsets[2] = {10, 42};
   std::memcpy(file.data.data() + sectionCache::HEADER_SIZE - sizeof(offsets), offsets, sizeof(offsets));
   std::memcpy(file.data.data() + offsets[0], pagePositions, sizeof(pagePositions));
   std::memcpy(file.data.data() + offsets[4], visibleOffsets, sizeof(visibleOffsets));
   uint32_t visible = 0;
   EXPECT_TRUE(sectionCache::seekToPage(file, 1, visible));
-  EXPECT_EQ(file.pos, 52u);
+  EXPECT_EQ(file.pos, 62u);
   EXPECT_EQ(visible, 42u);
   EXPECT_EQ(file.seeks, 4u);
   EXPECT_EQ(file.reads, 3u);
@@ -182,7 +221,7 @@ TEST(SectionCachePageLookup, RejectsFailedOperationsAndInvalidOffsets) {
   File valid;
   valid.data.resize(128);
   const uint32_t offsets[5] = {64, 72, 80, 88, 96};
-  const uint32_t pagePosition = 48;
+  const uint32_t pagePosition = 61;
   std::memcpy(valid.data.data() + sectionCache::HEADER_SIZE - sizeof(offsets), offsets, sizeof(offsets));
   std::memcpy(valid.data.data() + offsets[0], &pagePosition, sizeof(pagePosition));
   for (int failed = 0; failed < 4; ++failed) {
@@ -308,63 +347,26 @@ struct ReplacementStorage {
 };
 }  // namespace
 
-TEST(SectionReplacement, RecoversOnlyWhenCurrentIsDefinitelyAbsent) {
+TEST(SectionReplacement, UnknownBackupAndTempAreNeverAdoptedOrRemoved) {
   ReplacementStorage storage;
   storage.files = {{"backup", 1}, {"temp", 2}};
-  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
-            sectionCache::RecoveryResult::Restored);
-  EXPECT_EQ(storage.files["final"], 1);
-  storage.files = {{"backup", 1}};
-  storage.unreadable.insert("final");
-  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
-            sectionCache::RecoveryResult::Unavailable);
-  EXPECT_EQ(storage.files["backup"], 1);
-}
-
-TEST(SectionReplacement, KeepsLegacyBackupsAndAliasedTemps) {
-  ReplacementStorage storage;
-  storage.files = {{"final", 1}, {"backup", 2}, {"temp", 3}};
-  auto before = storage.files;
-  EXPECT_FALSE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
-  EXPECT_EQ(storage.files, before);
-  storage.files = {{"final", 1}, {"temp", 1}};
-  before = storage.files;
-  EXPECT_FALSE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
-  EXPECT_EQ(storage.files, before);
-  storage.files = {{"final", 1}, {"temp", 2}};
-  EXPECT_TRUE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
-  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 1}}));
-}
-
-TEST(SectionReplacement, InterruptedLegacyRestoreKeptBothNames) {
-  ReplacementStorage storage;
-  storage.files = {{"backup", 1}, {"temp", 2}};
-  storage.failRename = 0;
-  storage.failAfterCopy = true;
-  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
-            sectionCache::RecoveryResult::Unavailable);
-  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 1}, {"backup", 1}, {"temp", 2}}));
-  EXPECT_FALSE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
-  EXPECT_EQ(storage.files, (std::map<std::string, int>{{"final", 1}, {"backup", 1}, {"temp", 2}}));
-}
-
-TEST(SectionReplacement, UnreadableLegacyFilesArePreserved) {
-  ReplacementStorage storage;
-  storage.files = {{"final", 1}, {"temp", 2}};
-  storage.unreadable.insert("final");
   const auto before = storage.files;
-  EXPECT_FALSE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
+  EXPECT_EQ(sectionCache::recoverBackup(storage, std::string("final"), std::string("backup")),
+            sectionCache::RecoveryResult::Unavailable);
+  EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                std::string("temp")));
   EXPECT_EQ(storage.files, before);
-  storage.unreadable.clear();
-  storage.failRemove = true;
-  EXPECT_FALSE(
-      sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"), std::string("temp")));
-  EXPECT_EQ(storage.files, before);
+  storage.files = {{"final", 1}, {"temp", 2}};
+  const auto different = storage.files;
+  EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                std::string("temp")));
+  EXPECT_EQ(storage.files, different);
+  storage.files = {{"final", 1}};
+  EXPECT_TRUE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                               std::string("temp")));
+  storage.unreadable.insert("temp");
+  EXPECT_FALSE(sectionCache::prepareReplacement(storage, std::string("final"), std::string("backup"),
+                                                std::string("temp")));
 }
 
 TEST(SectionCacheSlots, PrefersCompleteThenLongerPartialWithoutDisplacingACompleteSlot) {
@@ -413,10 +415,10 @@ TEST(SectionCacheHeader, RejectsTornVisibleTableAndInvalidWatermark) {
   auto finalized = fixture(spec, false);
   finalized.data.pop_back();
   sectionCache::Header header;
-  EXPECT_EQ(sectionCache::readHeader(finalized, spec, 74, 208, header), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(finalized, spec, 80, 202, header), sectionCache::LoadResult::Unavailable);
   auto partial = fixture(spec, true);
   partial.data[partial.data.size() - sizeof(uint32_t)] = 50;
-  EXPECT_EQ(sectionCache::readHeader(partial, spec, 74, 208, header), sectionCache::LoadResult::Unavailable);
+  EXPECT_EQ(sectionCache::readHeader(partial, spec, 80, 202, header), sectionCache::LoadResult::Unavailable);
 }
 
 TEST(SectionReplacement, MissingSectionAndBackupUseOnePairedCheck) {
@@ -431,17 +433,17 @@ TEST(SectionVisibleText, ReadsTheRequestedOffsetWithOneHeaderRead) {
   ReaderRenderSpec spec;
   auto file = fixture(spec, false);
   const uint32_t first = 120, second = 240;
-  std::memcpy(file.data.data() + 48, &first, sizeof(first));
-  std::memcpy(file.data.data() + 52, &second, sizeof(second));
+  std::memcpy(file.data.data() + sectionCache::HEADER_SIZE + 4, &first, sizeof(first));
+  std::memcpy(file.data.data() + sectionCache::HEADER_SIZE + 8, &second, sizeof(second));
   uint32_t result = 999;
-  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 1, 74, 208, result));
+  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 1, 80, 202, result));
   EXPECT_EQ(result, 240u);
   EXPECT_EQ(file.reads, 2u);
   EXPECT_EQ(file.seeks, 1u);
 
   file = fixture(spec, true);
-  std::memcpy(file.data.data() + 48, &first, sizeof(first));
-  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+  std::memcpy(file.data.data() + sectionCache::HEADER_SIZE + 4, &first, sizeof(first));
+  EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, result));
   EXPECT_EQ(result, 120u);
 }
 
@@ -451,30 +453,30 @@ TEST(SectionVisibleText, RejectsShortReadsFailedSeeksAndInvalidBounds) {
   for (int failedRead : {0, 1}) {
     auto file = fixture(spec, false);
     file.failReadAt = failedRead;
-    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, result));
     EXPECT_EQ(result, 999u);
   }
-  for (size_t limit : {size_t(43), size_t(47)}) {
+  for (size_t limit : {size_t(59), size_t(63)}) {
     auto file = fixture(spec, false);
     file.limit = limit;
-    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+    EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, result));
     EXPECT_EQ(result, 999u);
   }
   auto file = fixture(spec, false);
   file.failSeek = true;
-  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, result));
   EXPECT_EQ(result, 999u);
 
   file = fixture(spec, false);
   const uint32_t wrapped = 0xfffffffcu;
   std::memcpy(file.data.data() + sectionCache::HEADER_SIZE - sizeof(wrapped), &wrapped, sizeof(wrapped));
-  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 1, 74, 208, result));
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 1, 80, 202, result));
   EXPECT_EQ(result, 999u);
   file = fixture(spec, false);
-  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 2, 74, 208, result));
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 2, 80, 202, result));
   file = fixture(spec, false);
   file.data[0] = 1;
-  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 74, 208, result));
+  EXPECT_FALSE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, result));
 }
 
 TEST(SectionAnchorMap, MatchesLongAndDuplicateAnchorsWithoutAllocatingTheKey) {
