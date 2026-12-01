@@ -415,7 +415,7 @@ TEST(ClippingStore, LegacyTextAtLimitCanStillBeSavedAndReopened) {
 }
 
 
-TEST(ClippingStore, InterruptedLegacyUpgradeRestoresCompleteBackup) {
+TEST(ClippingStore, OwnerlessLegacyBackupIsNotClaimed) {
   fake::reset();
   ClippingStore store;
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
@@ -426,6 +426,10 @@ TEST(ClippingStore, InterruptedLegacyUpgradeRestoresCompleteBackup) {
   const auto original = fake::files.at(path)->bytes;
   ASSERT_TRUE(Storage.rename(path.c_str(), (path + ".bak").c_str()));
   fake::add(path + ".tmp", "interrupted upgrade");
+  EXPECT_FALSE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  EXPECT_FALSE(Storage.exists(path.c_str()));
+  EXPECT_EQ(fake::files.at(path + ".bak")->bytes, original);
+  ASSERT_TRUE(Storage.rename((path + ".bak").c_str(), path.c_str()));
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
   ASSERT_TRUE(store.hasOversizedText());
   EXPECT_EQ(fake::files.at(path)->bytes, original);
