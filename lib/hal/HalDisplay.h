@@ -76,6 +76,9 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+#if FREEINK_DEVICE_EEGO_A4
+  void setOverlayFullTone(bool enabled) { einkDisplay.setOverlayFullTone(enabled); }
+#endif
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

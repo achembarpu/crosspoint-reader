@@ -111,6 +111,7 @@ add_subdirectory(checked_directory)
 add_subdirectory(transfer_replace)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME EegoImageFullTone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_image_full_tone.py)
 add_test(NAME transfer_callbacks COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_transfer_callbacks.py)
 add_test(NAME wifi_auto_connection COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wifi_auto_connection.py)
 add_test(NAME translation_spacing COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_translation_spacing.py)
