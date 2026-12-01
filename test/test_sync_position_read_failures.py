@@ -10,10 +10,14 @@ signature = "CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
 start = source.index(signature)
 end = source.index("\n}\n", start) + len("\n}")
 method = source[start:end].replace("EpubReaderActivity::", "Reader::")
+launch_start = source.index("  CrossPointPosition localPos = getCurrentPosition();", source.index("bool EpubReaderActivity::launchKOReaderSync()"))
+launch_end = source.index("  SavedProgressPosition localKoPos;", launch_start)
+launch_guard = source[launch_start:launch_end]
 harness = r'''
 #include <SyncPositionGuard.h>
 #include <cassert>
 #include <optional>
+#define LOG_ERR(...)
 struct Section {
   int currentPage = 2, pageCount = 10;
   bool paragraphFails = false, offsetFails = false;
@@ -33,7 +37,14 @@ struct Reader {
   int currentImageSpineIndex = -1, cachedSpineIndex = -1;
   bool currentPageUnanchoredImage = false, cachedUnanchoredImage = false;
   std::optional<int> currentPageImagePosition, cachedImagePosition;
+  bool pendingSyncPositionUnavailable = false;
+  int updates = 0, writes = 0;
+  void requestUpdate() { ++updates; }
   CrossPointPosition getCurrentPosition() const;
+  bool startSync() {
+''' + launch_guard + r'''    ++writes;
+    return true;
+  }
 };
 ''' + method + r'''
 int main() {
@@ -51,6 +62,9 @@ int main() {
   assert(position.mappingUnavailable && !position.hasVisibleTextOffset);
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Rebuild));
+  assert(reader.startSync() && reader.pendingSyncPositionUnavailable && reader.updates == 1 && reader.writes == 0);
+  section.offsetFails = false;
+  assert(reader.startSync() && reader.writes == 1);
 }
 '''
 with tempfile.TemporaryDirectory(prefix="sync-position-failure-") as directory:

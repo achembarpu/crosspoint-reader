@@ -1834,6 +1834,12 @@ bool EpubReaderActivity::launchKOReaderSync() {
   const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
 
   CrossPointPosition localPos = getCurrentPosition();
+  if (localPos.mappingUnavailable) {
+    LOG_ERR("KOSync", "Aborting sync because current position could not be checked");
+    pendingSyncPositionUnavailable = true;
+    requestUpdate();
+    return true;
+  }
   SavedProgressPosition localKoPos;
   const int tocIdx = epub->getTocIndexForSpineIndex(currentSpineIndex);
   std::string localChapterName = (tocIdx >= 0) ? epub->getTocTitle(tocIdx) : "";
@@ -2132,9 +2138,11 @@ void EpubReaderActivity::renderBook() {
   settleOverlayRefresh();
 
   const auto showPendingSyncSaveError = [this]() {
-    if (!pendingSyncSaveError) return;
+    if (!pendingSyncSaveError && !pendingSyncPositionUnavailable) return;
+    const bool positionUnavailable = pendingSyncPositionUnavailable;
     pendingSyncSaveError = false;
-    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+    pendingSyncPositionUnavailable = false;
+    GUI.drawPopup(renderer, tr(positionUnavailable ? STR_READING_PROGRESS_UNAVAILABLE : STR_SAVE_PROGRESS_FAILED));
   };
 
   const auto showBuildError = [this](const char* message = nullptr) {
@@ -2888,9 +2896,11 @@ void EpubReaderActivity::renderBook() {
 
 void EpubReaderActivity::onEndOfBookRendered() {
   automaticPageTurnActive = false;
-  if (pendingSyncSaveError) {
+  if (pendingSyncSaveError || pendingSyncPositionUnavailable) {
+    const bool positionUnavailable = pendingSyncPositionUnavailable;
     pendingSyncSaveError = false;
-    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+    pendingSyncPositionUnavailable = false;
+    GUI.drawPopup(renderer, tr(positionUnavailable ? STR_READING_PROGRESS_UNAVAILABLE : STR_SAVE_PROGRESS_FAILED));
   }
 }
 

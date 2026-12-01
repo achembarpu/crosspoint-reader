@@ -57,6 +57,7 @@ class EpubReaderActivity final : public ReaderActivity {
   float pendingSpineProgress = 0.0f;
   bool pendingScreenshot = false;
   bool pendingSyncSaveError = false;
+  bool pendingSyncPositionUnavailable = false;
   bool pageReadFailed = false;
   bool imageProgressUnavailable = false;
   bool cacheClearExitPending = false;
