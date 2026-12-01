@@ -103,24 +103,27 @@ def main() -> None:
                 raise RuntimeError(f"{label}: old layout was removed or overwritten")
     # Page-only data does not identify which of two layouts owns it.
     # Preserve both layouts and the exact progress rather than guessing.
-    sd = root / "v80-ambiguous/sd"
-    shutil.copytree(source_sd, sd)
-    cache, = (sd / ".crosspoint").glob("epub_*")
-    for generated in (cache / "sections").glob("0.g*.bin"):
-        generated.unlink()
-    old = bytearray(section_bytes)
-    old[38] = 1
-    primary = cache / "sections/0.g.bin"
-    peer = cache / "sections/0.g.alt.bin"
-    primary.write_bytes(old)
-    peer.write_bytes(old)
-    progress = saved[:6]
-    seed_legacy_progress(cache / "progress.bin", progress)
-    run_scenario(root, "v80-ambiguous", enter + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "1000:QUIT"], [], [])
-    if read_saved_progress(cache / "progress.bin") != progress:
-        raise RuntimeError("ambiguous v80 position changed")
-    if primary.read_bytes() != old or peer.read_bytes() != old:
-        raise RuntimeError("ambiguous v80 layouts changed")
+    for page in (0, 1):
+        label = f"v80-ambiguous-page-{page}"
+        sd = root / label / "sd"
+        shutil.copytree(source_sd, sd)
+        cache, = (sd / ".crosspoint").glob("epub_*")
+        for generated in (cache / "sections").glob("0.g*.bin"):
+            generated.unlink()
+        old = bytearray(section_bytes)
+        old[38] = 1
+        primary = cache / "sections/0.g.bin"
+        peer = cache / "sections/0.g.alt.bin"
+        primary.write_bytes(old)
+        peer.write_bytes(old)
+        progress = bytearray(saved[:6])
+        progress[2:4] = page.to_bytes(2, "little")
+        seed_legacy_progress(cache / "progress.bin", progress)
+        run_scenario(root, label, enter + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "1000:QUIT"], [], [])
+        if read_saved_progress(cache / "progress.bin") != progress:
+            raise RuntimeError(f"{label}: ambiguous v80 position changed")
+        if primary.read_bytes() != old or peer.read_bytes() != old:
+            raise RuntimeError(f"{label}: ambiguous v80 layouts changed")
     print(f"CSS progress recovery passed; artifacts: {root}")
 
 
