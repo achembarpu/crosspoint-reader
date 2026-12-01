@@ -1395,8 +1395,11 @@ bool Epub::readCachedProgress(const int spineIndex, const float chapterProgress,
   if (!openProtection()) return false;
   BookMetadataCache::ProgressSnapshot snapshot;
   if (!BookMetadataCache::readProgressSnapshot(cachePath, spineIndex, snapshot)) return false;
-  if (Txt::isTxtOrMd(filepath) && Txt::validateCache(filepath, cachePath, snapshot.total) != Txt::CacheStatus::Valid)
-    return false;
+  if (Txt::isTxtOrMd(filepath)) {
+    // TXT/Markdown caches have exactly one generated spine item.
+    if (snapshot.spineCount != 1 || Txt::validateCache(filepath, cachePath, snapshot.total) != Txt::CacheStatus::Valid)
+      return false;
+  }
   if (spineIndex == snapshot.spineCount) {
     percent = 100;
     return true;
