@@ -3,11 +3,16 @@
 #include <BidiUtils.h>
 #include <BoardConfig.h>
 #include <BuildScratch.h>
+#include <ComplexShaper.h>
 #include <FontDecompressor.h>
 #include <HalGPIO.h>
+#include <IndicReorder.h>
+#include <IndicScripts.h>
 #include <Logging.h>
 #include <MemoryManager.h>
 #include <SdCardFont.h>
+#include <ShapingTokens.h>
+#include <TextScan.h>
 #include <TtfEpdFont.h>
 #include <Utf8.h>
 
@@ -55,7 +60,37 @@ uint16_t getSdCardSpaceAdvance(SdCardFont& font, const EpdFontFamily::Style styl
 }  // namespace
 
 namespace {
-const char* resolveVisualText(const char* text, std::string& visualBuffer, BidiUtils::BidiBaseDir baseDir);
+// A string ready for the draw and measure loops. `shaped` when it may carry
+// ShapingTokens.h tokens: the shaper's output or a stored display form (made
+// by resolveVisualText). Other text is literal and skips token handling.
+struct VisualText {
+  VisualText(const char* text, bool shaped) : text(text), shaped(shaped) {}
+  VisualText(TextBuffer&& text, bool shaped) : text(text.c_str()), shaped(shaped), owned(std::move(text)) {}
+  const char* text;
+  bool shaped;
+  TextBuffer owned;
+};
+
+VisualText resolveVisualText(const char* text, std::string& visualBuffer, BidiUtils::BidiBaseDir baseDir,
+                             const std::map<int, EpdFontFamily>& fonts, int fontId, EpdFontFamily::Style style);
+VisualText resolveComplexText(const char* text, std::string& visualBuffer, const EpdFontFamily* font,
+                              EpdFontFamily::Style style);
+VisualText resolveLaidOutText(const GfxRenderer::LaidOutText& text, std::string& visualBuffer,
+                              BidiUtils::BidiBaseDir baseDir, const std::map<int, EpdFontFamily>& fonts, int fontId,
+                              EpdFontFamily::Style style);
+
+// The shaper already applied the font's kerning; letter spacing inside a
+// shaped run would pull marks off their bases. Only a `shaped` string
+// (VisualText) holds glyph tokens.
+int8_t kernUnlessShaped(const EpdFontFamily& font, const uint32_t leftCp, const uint32_t rightCp,
+                        const EpdFontFamily::Style style, const bool shaped) {
+  if (shaped && (shaping::isGlyphKey(leftCp) || shaping::isGlyphKey(rightCp))) return 0;
+  return font.getKerning(leftCp, rightCp, style);
+}
+int trackingUnlessShaped(const uint32_t leftCp, const uint32_t rightCp, const int8_t tracking, const bool shaped) {
+  if (shaped && shaping::isGlyphKey(leftCp) && shaping::isGlyphKey(rightCp)) return 0;
+  return trackingBetween(leftCp, rightCp, tracking);
+}
 
 // Appends the shaped visual form of every RTL token in `text` to `shapedOut`.
 // getTextAdvanceX() measures the bidi-reordered, Arabic-shaped codepoint stream,
@@ -65,10 +100,10 @@ const char* resolveVisualText(const char* text, std::string& visualBuffer, BidiU
 // glyph metadata + bitmap into the 8-slot overflow ring, once per glyph.
 // Tokens without RTL lead bytes (0xD6-0xDB) are skipped with a byte scan, so
 // pure-LTR text pays almost nothing.
-void appendShapedRtlTokens(const char* text, std::string& shapedOut) {
+[[gnu::noinline]] bool appendShapedRtlTokensImpl(const char* text, TextBuffer& shapedOut) {
   const auto isBreak = [](const char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; };
-  std::string token;
-  std::string visual;
+  TextBuffer token(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+  TextBuffer visual(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
   const char* p = text;
   while (*p) {
     while (*p && isBreak(*p)) ++p;
@@ -80,11 +115,23 @@ void appendShapedRtlTokens(const char* text, std::string& shapedOut) {
       ++p;
     }
     if (!hasRtlBytes) continue;
-    token.assign(start, p - start);
+    token.clear();
+    if (!token.append(start, p - start)) return false;
     if (BidiUtils::applyBidiVisual(token.c_str(), visual, static_cast<int>(BidiUtils::BidiBaseDir::AUTO))) {
-      shapedOut += visual;
+      if (!shapedOut.append(visual.data(), visual.size())) return false;
+    } else if (!visual.ok()) {
+      return false;
     }
   }
+  return true;
+}
+
+bool appendShapedRtlTokens(const char* text, TextBuffer& shapedOut) {
+  // Avoid the checked scratch buffers for the common text with no RTL bytes.
+  for (const auto* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
+    if (*p >= 0xD6 && *p <= 0xDB) return appendShapedRtlTokensImpl(text, shapedOut);
+  }
+  return true;
 }
 }  // namespace
 
@@ -125,8 +172,8 @@ const uint8_t* GfxRenderer::getGlyphBitmap(const EpdFontData* fontData, const Ep
 void GfxRenderer::ensureSdCardFontReady(int fontId, const char* utf8Text, uint8_t styleMask) const {
   auto it = sdCardFonts_.find(fontId);
   if (it != sdCardFonts_.end()) {
-    std::string shaped;
-    appendShapedRtlTokens(utf8Text, shaped);
+    TextBuffer shaped(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+    if (!appendShapedRtlTokens(utf8Text, shaped)) shaped.release();
     int missed = it->second->buildAdvanceTable(utf8Text, styleMask, shaped.empty() ? nullptr : shaped.c_str());
     if (missed > 0) {
       LOG_DBG("GFX", "ensureSdCardFontReady: %d glyph(s) not found", missed);
@@ -147,15 +194,20 @@ void GfxRenderer::ensureSdCardFontReady(const int fontId, const char* const* seg
     // Augment the persistent advance-only table for layout measurement.
     // The table survives across paragraphs/sections (capped per font), so
     // repeated indexing of the same SD font amortizes glyph-metric SD reads.
-    std::string shaped;
-    for (size_t seg = 0; seg < segmentCount; seg++) {
+    TextBuffer shaped(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+    bool collected = true;
+    for (size_t seg = 0; seg < segmentCount && collected; seg++) {
       const char* p = segments[seg];
       const char* const end = p + segmentLens[seg];
       while (p < end) {
-        appendShapedRtlTokens(p, shaped);
+        if (!appendShapedRtlTokens(p, shaped)) {
+          collected = false;
+          break;
+        }
         p += strlen(p) + 1;
       }
     }
+    if (!collected) shaped.release();
     int missed =
         it->second->buildAdvanceTablePacked(segments, segmentLens, segmentCount, includeSpace, includeHyphen, styleMask,
                                             shaped.empty() ? nullptr : shaped.c_str(), includeSmallCaps);
@@ -194,6 +246,10 @@ void GfxRenderer::begin() {
                                 const size_t after = freeink::MemoryManager::instance().freeBytes();
                                 return after > before ? after - before : 0;
                               }});
+  // Complex-script shaping state (layout tables, shaping plans, the shaped
+  // run cache) rebuilds from the font file on the next run that needs it.
+  // Released last: a rebuild costs an SD read of the layout tables.
+  memoryManager.registerSink({"gfx.complexShaping", 80, [](size_t) -> size_t { return ComplexShaper::releaseAll(); }});
   memoryManager.registerSink({"gfx.sdFontMini", 60, [this](size_t) -> size_t {
                                 const size_t before = freeink::MemoryManager::instance().freeBytes();
                                 for (auto& entry : sdCardFonts_) {
@@ -260,6 +316,18 @@ void GfxRenderer::FrameBufferLoan::end() {
 }
 
 bool GfxRenderer::isFontCacheScanning() const { return fontCacheManager_ && fontCacheManager_->isScanning(); }
+
+bool GfxRenderer::shapedFaceIdentity(const int fontId, const EpdFontFamily::Style style,
+                                     shapedFontIdentity::Digest& out) const {
+  if (!ensureFontLoaded(fontId)) return false;
+#if CROSSPOINT_VECTOR_FONTS
+  const auto ttf = ttfFonts_.find(fontId);
+  if (ttf != ttfFonts_.end() && ttf->second)
+    return ttf->second->shapedFaceIdentity(static_cast<uint8_t>(style) & 3, out);
+#endif
+  const auto sd = sdCardFonts_.find(fontId);
+  return sd != sdCardFonts_.end() && sd->second && sd->second->shapedFaceIdentity(out);
+}
 
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   auto result = fontMap.insert({fontId, font});
@@ -349,7 +417,7 @@ void GfxRenderer::prewarmFallbackText(const int fontId, const char* text, const 
 }
 
 void GfxRenderer::ensureSdGlyphsResident(const int fontId, const char* text, const EpdFontFamily::Style style,
-                                         const bool metadataOnly) const {
+                                         const bool metadataOnly, const bool shapedText) const {
   const auto sdIt = sdCardFonts_.find(fontId);
   if (sdIt == sdCardFonts_.end()) {
     return;
@@ -363,7 +431,8 @@ void GfxRenderer::ensureSdGlyphsResident(const int fontId, const char* text, con
   // kern; a kern-wanting request that subset-hits a kern-free mini tops the
   // matrix up in prewarmStyle without re-reading glyphs.
   const uint8_t styleMask = static_cast<uint8_t>(1u << (static_cast<uint8_t>(style) & 0x03));
-  sdIt->second->prewarm(text, styleMask, metadataOnly, /*loadKernLig=*/false);
+  sdIt->second->prewarm(text, styleMask, metadataOnly, /*loadKernLig=*/false, /*accumulate=*/true,
+                        shapedText ? shaping::TextMode::Shaped : shaping::TextMode::Literal);
 }
 
 // Translate logical (x,y) coordinates to physical panel coordinates based on current orientation
@@ -680,17 +749,18 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
   }
 
   std::string visual;
-  const char* renderedText = resolveVisualText(text, visual, baseDir);
+  const VisualText visualText = resolveVisualText(text, visual, baseDir, fontMap, resolvedFontId, style);
+  const char* renderedText = visualText.text;
 
   // Redirected to the SD fallback: batch-load the string's glyphs so the
   // per-codepoint measurement loop below doesn't fault them in one SD read
   // at a time (#2725).
   if (resolvedFontId != fontId) {
-    ensureSdGlyphsResident(resolvedFontId, renderedText, style, true);
+    ensureSdGlyphsResident(resolvedFontId, renderedText, style, true, visualText.shaped);
   }
 
   int w = 0, h = 0;
-  fontIt->second.getTextDimensions(renderedText, &w, &h, style);
+  fontIt->second.getTextDimensions(renderedText, &w, &h, style, visualText.shaped);
   return w;
 }
 
@@ -713,10 +783,27 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   const int resolvedFontId = resolveTextFontId(fontId, text, style);
 
   std::string visual;
-  const char* renderedText = resolveVisualText(text, visual, baseDir);
+  const VisualText visualText = resolveVisualText(text, visual, baseDir, fontMap, resolvedFontId, style);
+  drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
+}
 
+void GfxRenderer::drawText(const int fontId, const int x, const int y, const LaidOutText& text, const bool black,
+                           const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir,
+                           const int8_t tracking) const {
+  if (text.text == nullptr || *text.text == '\0') {
+    return;
+  }
+  const int resolvedFontId = resolveTextFontId(fontId, text.text, style);
+  std::string visual;
+  const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
+  drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
+}
+
+void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, const int x, const int y,
+                                 const char* renderedText, const bool shapedText, const bool black,
+                                 const EpdFontFamily::Style style, const int8_t tracking) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) {
-    fontCacheManager_->recordText(renderedText, resolvedFontId, style);
+    fontCacheManager_->recordText(renderedText, resolvedFontId, style, shapedText);
     return;
   }
 
@@ -744,7 +831,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   // Redirected to the SD fallback: batch-load the string's glyphs so the draw
   // loop below doesn't fault them in one SD read at a time (#2725).
   if (resolvedFontId != fontId) {
-    ensureSdGlyphsResident(resolvedFontId, renderedText, style, false);
+    ensureSdGlyphsResident(resolvedFontId, renderedText, style, false, shapedText);
   }
 
   if (fontIt == fontMap.end()) {
@@ -757,7 +844,11 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
   const char* textCursor = renderedText;
   uint32_t cp;
   uint32_t prevCp = 0;
+  shaping::PendingGlyph shaped;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&textCursor)))) {
+    if (shapedText && shaped.consume(cp)) continue;
+    const bool isShapedGlyph = shapedText && shaped.isGlyph(cp);
+    if (isShapedGlyph) cp = shaping::glyphKey(cp);
     // RTL vowel marks (Hebrew niqqud, Arabic harakat) ride the combining-mark
     // path: zero-advance overlays on the preceding base glyph (applyBidiVisual
     // emits base-then-marks per UAX#9 L3). anchorFor pins position-sensitive
@@ -765,7 +856,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     // marks stay centered, raised above the base or (kasra) at their
     // font-native position. Fonts without their glyphs — the built-ins — miss
     // the getGlyph lookup and skip them, as before.
-    if (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp)) {
+    if (!isShapedGlyph && (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp))) {
       // Missing marks must not render the replacement glyph over the base.
       if (!styleFont->hasCodepoint(cp)) continue;
       const EpdGlyph* combiningGlyph = styleFont->getGlyph(cp);
@@ -784,7 +875,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     const bool isSmallCap = smallCapCp != cp;
     if (style & EpdFontFamily::SMALL_CAPS) {
       cp = smallCapCp;  // no ligatures: small caps set each letter separately
-    } else {
+    } else if (!isShapedGlyph) {
       cp = styleFont->applyLigatures(cp, textCursor);
     }
 
@@ -792,8 +883,10 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     // identical character pairs always produce the same pixel step regardless of
     // where they fall on the line.
     if (prevCp != 0) {
-      const auto kernFP = styleFont->getKerning(prevCp, cp);  // 4.4 fixed-point kern
-      lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP) + trackingBetween(prevCp, cp, tracking);
+      const auto kernFP = shapedText && (shaping::isGlyphKey(prevCp) || shaping::isGlyphKey(cp))
+                              ? 0
+                              : styleFont->getKerning(prevCp, cp);
+      lastBaseX += fp4::toPixel(prevAdvanceFP + kernFP) + trackingUnlessShaped(prevCp, cp, tracking, shapedText);
     }
 
     EpdGlyph solidFallback;
@@ -802,55 +895,103 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
     lastBaseLeft = glyph ? glyph->left : 0;
     lastBaseWidth = glyph ? glyph->width : 0;
     lastBaseTop = glyph ? glyph->top : 0;
-    prevAdvanceFP = glyph ? glyph->advanceX : 0;  // 12.4 fixed-point
+    prevAdvanceFP = shaped.advanceOr(glyph ? glyph->advanceX : 0);  // 12.4 fixed-point
+    int dx = shaped.dx;
+    int dy = shaped.dy;
+    shaped.reset();
 
     const bool isSupSub = (style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0;
     if (isSupSub) {
       // Halve the advance so the cursor advances by the same amount the scaled glyph
       // actually occupies, keeping spacing correct without needing a separate smaller font.
       prevAdvanceFP = (prevAdvanceFP + 1) / 2;
+      dx /= 2;
+      dy /= 2;
     } else if (isSmallCap) {
       prevAdvanceFP = scaleSmallCapAdvance(prevAdvanceFP);
     }
 
     if (isSupSub) {
       // yPos already carries the vertical offset applied by TextBlock::render().
-      renderCharScaled(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos, black, style, 1,
-                       2);
+      renderCharScaled(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX + dx, yPos + dy, black,
+                       style, 1, 2);
     } else if (isSmallCap) {
       renderCharScaled(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos, black, style,
                        SMALL_CAPS_SCALE_NUM, SMALL_CAPS_SCALE_DEN);
     } else {
-      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX, yPos,
-                                         black, style);
+      renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, glyph, glyph == &solidFallback, lastBaseX + dx,
+                                         yPos + dy, black, style);
     }
     prevCp = cp;
   }
 }
 
 namespace {
-const char* resolveVisualText(const char* text, std::string& visualBuffer, const BidiUtils::BidiBaseDir baseDir) {
-  if (!text || *text == '\0') return text;
-
-  if (baseDir != BidiUtils::BidiBaseDir::RTL) {
-    // Byte-level scan: skip BiDi when no RTL script lead bytes are present.
-    // Hebrew UTF-8 lead bytes: 0xD6-0xD7; Arabic/Syriac: 0xD8-0xDB.
-    // This covers all RTL content without false negatives and avoids triggering
-    // the full UAX#9 algorithm for Latin-extended, em-dashes, accented text, etc.
-    bool hasRtlBytes = false;
-    for (const unsigned char* q = reinterpret_cast<const unsigned char*>(text); *q; ++q) {
-      if (*q >= 0xD6 && *q <= 0xDB) {
-        hasRtlBytes = true;
-        break;
-      }
-    }
-    if (!hasRtlBytes) return text;
-  }
-
+const char* resolveBidiText(const char* text, std::string& visualBuffer, const BidiUtils::BidiBaseDir baseDir) {
   if (BidiUtils::applyBidiVisual(text, visualBuffer, static_cast<int>(baseDir)) && !visualBuffer.empty()) {
     return visualBuffer.c_str();
   }
   return text;
+}
+
+// Draw, measure and prewarm all consume this stream, so every path sees the
+// same bidi-reordered, Arabic-shaped codepoints and, for complex scripts, the
+// same shaped glyph tokens. `shapingFont` is the resolved font the stream will
+// be drawn with: glyph tokens are only meaningful to the font that made them.
+// Fonts that cannot shape fall back to reordering Indic vowel signs. `text`
+// contains a complex script (utf8ScanText).
+VisualText resolveComplexText(const char* text, std::string& /*visualBuffer*/, const EpdFontFamily* font,
+                              const EpdFontFamily::Style style) {
+  const auto* shapingFont = font ? font->getData(style) : nullptr;
+  bool canShape = shapingFont && shapingFont->shapeHandler;
+  TextBuffer rewritten(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+  const bool shaped = canShape && shapingFont->shapeHandler(shapingFont->glyphMissCtx, text, &rewritten);
+  if (shaped) return {std::move(rewritten), true};
+  // Free partial shaped output before attempting the fallback.
+  rewritten.release();
+  if (!indicReorderForDisplay(text, rewritten)) {
+    if (!rewritten.ok()) ComplexShaper::noteLayoutFailure();
+    return {text, false};
+  }
+  return {std::move(rewritten), false};
+}
+
+// Keep the mixed-script scratch buffer out of the ordinary LTR call stack.
+[[gnu::noinline]] VisualText resolveMixedBidiText(const char* text, std::string& visualBuffer,
+                                                  const BidiUtils::BidiBaseDir baseDir, const EpdFontFamily* font,
+                                                  const EpdFontFamily::Style style) {
+  TextBuffer bidi(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+  if (BidiUtils::applyBidiVisual(text, bidi, static_cast<int>(baseDir)) && !bidi.empty()) {
+    VisualText resolved = resolveComplexText(bidi.c_str(), visualBuffer, font, style);
+    if (resolved.text == bidi.c_str()) return {std::move(bidi), false};
+    return resolved;
+  }
+  if (!bidi.ok()) ComplexShaper::noteLayoutFailure();
+  return resolveComplexText(text, visualBuffer, font, style);
+}
+
+VisualText resolveVisualText(const char* text, std::string& visualBuffer, const BidiUtils::BidiBaseDir baseDir,
+                             const std::map<int, EpdFontFamily>& fonts, const int fontId,
+                             const EpdFontFamily::Style style) {
+  if (!text || *text == '\0') return {text, false};
+  // Bidi reorders and mirrors codepoints but adds none from these ranges.
+  const Utf8TextScan scan = utf8ScanText(text);
+  const bool needsBidi = scan.rtl || baseDir == BidiUtils::BidiBaseDir::RTL;
+  if (!scan.complexScript) return {needsBidi ? resolveBidiText(text, visualBuffer, baseDir) : text, false};
+  const auto it = fonts.find(fontId);
+  const auto* font = it == fonts.end() ? nullptr : &it->second;
+  if (needsBidi) return resolveMixedBidiText(text, visualBuffer, baseDir, font, style);
+  return resolveComplexText(text, visualBuffer, font, style);
+}
+
+// A laid-out word draws its stored display form as is. Without one it was
+// measured as it is, or layout dropped a form that measured differently
+// (ParsedText::extractLine); either way it is resolved like any string.
+VisualText resolveLaidOutText(const GfxRenderer::LaidOutText& text, std::string& visualBuffer,
+                              const BidiUtils::BidiBaseDir baseDir, const std::map<int, EpdFontFamily>& fonts,
+                              const int fontId, const EpdFontFamily::Style style) {
+  if (text.display != nullptr) return {text.display, true};
+  return resolveVisualText(text.text, visualBuffer, baseDir, fonts, fontId, style);
 }
 }  // namespace
 
@@ -2165,8 +2306,29 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
   // lines come out wider than they draw — uneven word gaps and a ragged
   // right margin.
   std::string visual;
-  text = resolveVisualText(text, visual, baseDir);
+  const VisualText visualText = resolveVisualText(text, visual, baseDir, fontMap, resolvedFontId, style);
+  return measureVisualText(resolvedFontId, visualText.text, visualText.shaped, style, tracking, mode);
+}
 
+int GfxRenderer::getTextAdvanceX(const int fontId, const LaidOutText& text, const EpdFontFamily::Style style,
+                                 const int8_t tracking, const BidiUtils::BidiBaseDir baseDir,
+                                 const TextMeasureMode mode) const {
+  const int resolvedFontId = resolveTextFontId(fontId, text.text, style);
+  std::string visual;
+  const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
+  return measureVisualText(resolvedFontId, visualText.text, visualText.shaped, style, tracking, mode);
+}
+
+int GfxRenderer::measureVisualText(const int resolvedFontId, const char* text, const bool shapedText,
+                                   const EpdFontFamily::Style style, const int8_t tracking,
+                                   const TextMeasureMode mode) const {
+  return shapedText ? measureVisualTextImpl<true>(resolvedFontId, text, style, tracking, mode)
+                    : measureVisualTextImpl<false>(resolvedFontId, text, style, tracking, mode);
+}
+
+template <bool shapedText>
+int GfxRenderer::measureVisualTextImpl(const int resolvedFontId, const char* text, const EpdFontFamily::Style style,
+                                       const int8_t tracking, const TextMeasureMode mode) const {
   // Advance table fast-path for SD card fonts during layout.
   // Snap each advance like drawText. Kerning/ligature data is not resident
   // during layout, so kerned-pair steps can still differ.
@@ -2183,7 +2345,20 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
       return 0;
     }
     const auto& font = fontIt->second;
+    shaping::PendingGlyph shaped;
     while (uint32_t cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&text))) {
+      if (shapedText && shaped.consume(cp)) continue;
+      if (shapedText && shaped.isGlyph(cp)) {
+        cp = shaping::glyphKey(cp);
+        const int32_t advFP = shaped.advanceOr(0);
+        shaped.reset();
+        if (prevCp != 0) {
+          widthPx += fp4::toPixel(prevAdvanceFP) + trackingUnlessShaped(prevCp, cp, tracking, true);
+        }
+        prevAdvanceFP = isSupSub ? (advFP + 1) / 2 : advFP;
+        prevCp = cp;
+        continue;
+      }
       // RTL vowel marks (niqqud/harakat) and combining marks are zero-advance overlays in drawText.
       if (BidiUtils::isTransparentMark(cp) || utf8IsCombiningMark(cp)) {
         continue;
@@ -2218,32 +2393,36 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
   int widthPx = 0;
   int32_t prevAdvanceFP = 0;  // 12.4 fixed-point: prev glyph's advance + next kern for snap
   const auto& font = fontIt->second;
+  shaping::PendingGlyph shaped;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&text)))) {
+    if (shapedText && shaped.consume(cp)) continue;
+    const bool isShapedGlyph = shapedText && shaped.isGlyph(cp);
+    if (isShapedGlyph) cp = shaping::glyphKey(cp);
     // RTL vowel marks (niqqud/harakat) are zero-advance overlays in drawText — no width.
-    if (BidiUtils::isTransparentMark(cp)) {
-      continue;
-    }
-    if (utf8IsCombiningMark(cp)) {
+    if (!isShapedGlyph && (BidiUtils::isTransparentMark(cp) || utf8IsCombiningMark(cp))) {
       continue;
     }
     const uint32_t smallCapCp = (style & EpdFontFamily::SMALL_CAPS) ? utf8SmallCapsUpper(cp) : cp;
     const bool isSmallCap = smallCapCp != cp;
     if (style & EpdFontFamily::SMALL_CAPS) {
       cp = smallCapCp;
-    } else {
+    } else if (!isShapedGlyph) {
       cp = font.applyLigatures(cp, text, style);
     }
 
     // Differential rounding: snap (previous advance + current kern) together,
     // matching drawText so measurement and rendering agree exactly.
     if (prevCp != 0) {
-      const auto kernFP = font.getKerning(prevCp, cp, style);  // 4.4 fixed-point kern
-      widthPx += fp4::toPixel(prevAdvanceFP + kernFP) + trackingBetween(prevCp, cp, tracking);
+      const auto kernFP = kernUnlessShaped(font, prevCp, cp, style, shapedText);  // 4.4 fixed-point kern
+      widthPx += fp4::toPixel(prevAdvanceFP + kernFP) + trackingUnlessShaped(prevCp, cp, tracking, shapedText);
     }
 
+    // Shaped glyphs carry their advance; only fetch the glyph when they don't.
     EpdGlyph solidFallback;
-    const EpdGlyph* glyph = font.getGlyphMetrics(cp, solidFallback, style);
-    prevAdvanceFP = glyph ? glyph->advanceX : 0;
+    const EpdGlyph* glyph =
+        isShapedGlyph && shaped.advanceFP >= 0 ? nullptr : font.getGlyphMetrics(cp, solidFallback, style);
+    prevAdvanceFP = shaped.advanceOr(glyph ? glyph->advanceX : 0);
+    shaped.reset();
     if ((style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0) {
       prevAdvanceFP = (prevAdvanceFP + 1) / 2;
     } else if (isSmallCap) {
@@ -2253,6 +2432,50 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
   }
   widthPx += fp4::toPixel(prevAdvanceFP);  // final glyph's advance
   return widthPx;
+}
+
+bool GfxRenderer::shapingLayoutFailed() const { return ComplexShaper::layoutFailed(); }
+
+GfxRenderer::DisplayResolution GfxRenderer::resolveForDisplay(const int fontId, const char* text,
+                                                              const EpdFontFamily::Style style, TextBuffer& out) const {
+  if (!ComplexShaper::containsComplexScript(text)) return DisplayResolution::Unchanged;
+  std::string visual;
+  const int resolvedFontId = resolveTextFontId(fontId, text, style);
+  VisualText resolved = resolveVisualText(text, visual, BidiUtils::BidiBaseDir::AUTO, fontMap, resolvedFontId, style);
+  if (resolved.text == text) {
+    const auto fontIt = fontMap.find(resolvedFontId);
+    const EpdFontData* font = fontIt == fontMap.end() ? nullptr : fontIt->second.getData(style);
+    if (font == nullptr || font->shapeHandler == nullptr) return DisplayResolution::Unchanged;
+    const auto* p = reinterpret_cast<const unsigned char*>(text);
+    const indic::ScriptInfo* script = nullptr;
+    while (script == nullptr && *p) script = indic::scriptOf(utf8NextCodepoint(&p));
+    if (script == nullptr || !fontIt->second.hasCodepoint(script->probe, style)) return DisplayResolution::Unchanged;
+  }
+  if (resolved.shaped) {
+    out = std::move(resolved.owned);
+    return DisplayResolution::Stored;
+  }
+  // A stored unshaped form is still decoded as a token stream. Escape its
+  // literal token-plane characters, failing cleanly if the buffer cannot grow.
+  TextBuffer escaped(&ComplexShaper::reallocate, &ComplexShaper::deallocate, ComplexShaper::MAX_OUTPUT_BYTES);
+  const auto* p = reinterpret_cast<const unsigned char*>(resolved.text);
+  while (*p) {
+    const unsigned char* start = p;
+    if (shaping::inTokenPlanes(utf8NextCodepoint(&p)) && !utf8AppendCodepoint(shaping::LITERAL_ESCAPE, escaped))
+      return DisplayResolution::Failed;
+    if (!escaped.append(reinterpret_cast<const char*>(start), p - start)) return DisplayResolution::Failed;
+  }
+  out = std::move(escaped);
+  return DisplayResolution::Stored;
+}
+
+GfxRenderer::ShapingMemoScope::ShapingMemoScope(const bool enabled) : enabled(enabled) {
+  if (enabled) ComplexShaper::beginMemo();
+}
+bool GfxRenderer::ShapingMemoScope::failed() const { return enabled && ComplexShaper::layoutFailed(); }
+
+GfxRenderer::ShapingMemoScope::~ShapingMemoScope() {
+  if (enabled) ComplexShaper::endMemo();
 }
 
 bool GfxRenderer::getCodepointMetrics(const int fontId, const uint32_t cp, const EpdFontFamily::Style style,
@@ -2367,18 +2590,22 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
 
   // Route non-Latin strings to the fallback font (see resolveTextFontId).
   const int resolvedFontId = resolveTextFontId(fontId, text, style);
-  // Redirected to the SD fallback: batch-load the string's glyphs so the draw
-  // loop below doesn't fault them in one SD read at a time (#2725).
-  if (resolvedFontId != fontId) {
-    ensureSdGlyphsResident(resolvedFontId, text, style, false);
-  }
   const auto fontIt = fontMap.find(resolvedFontId);
   if (fontIt == fontMap.end()) {
     LOG_ERR("GFX", "Font %d not found", resolvedFontId);
     return;
   }
-
   const auto& font = fontIt->second;
+  std::string visual;
+  const Utf8TextScan scan = utf8ScanText(text);
+  const VisualText visualText =
+      scan.complexScript ? resolveComplexText(text, visual, &font, style) : VisualText{text, false};
+  text = visualText.text;
+  // Redirected to the SD fallback: batch-load the string's glyphs so the draw
+  // loop below doesn't fault them in one SD read at a time (#2725).
+  if (resolvedFontId != fontId) {
+    ensureSdGlyphsResident(resolvedFontId, text, style, false, visualText.shaped);
+  }
 
   int lastBaseY = y;
   int lastBaseLeft = 0;
@@ -2388,7 +2615,11 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
 
   uint32_t cp;
   uint32_t prevCp = 0;
+  shaping::PendingGlyph shaped;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&text)))) {
+    if (visualText.shaped && shaped.consume(cp)) continue;
+    const bool isShapedGlyph = visualText.shaped && shaped.isGlyph(cp);
+    if (isShapedGlyph) cp = shaping::glyphKey(cp);
     // RTL vowel marks (Hebrew niqqud, Arabic harakat) ride the combining-mark
     // path: zero-advance overlays on the preceding base glyph (applyBidiVisual
     // emits base-then-marks per UAX#9 L3). anchorFor pins position-sensitive
@@ -2396,7 +2627,7 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     // marks stay centered, raised above the base or (kasra) at their
     // font-native position. Fonts without their glyphs — the built-ins — miss
     // the getGlyph lookup and skip them, as before.
-    if (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp)) {
+    if (!isShapedGlyph && (utf8IsCombiningMark(cp) || BidiUtils::isTransparentMark(cp))) {
       if (!font.hasCodepoint(cp, style)) continue;
       const EpdGlyph* combiningGlyph = font.getGlyph(cp, style);
       if (!combiningGlyph) continue;
@@ -2411,13 +2642,13 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
       continue;
     }
 
-    cp = font.applyLigatures(cp, text, style);
+    if (!isShapedGlyph) cp = font.applyLigatures(cp, text, style);
 
     // Differential rounding: snap (previous advance + current kern) as one unit,
     // subtracting for the rotated coordinate direction.
     if (prevCp != 0) {
-      const auto kernFP = font.getKerning(prevCp, cp, style);  // 4.4 fixed-point kern
-      lastBaseY -= fp4::toPixel(prevAdvanceFP + kernFP);       // snap 12.4 fixed-point to nearest pixel
+      const auto kernFP = kernUnlessShaped(font, prevCp, cp, style, visualText.shaped);  // 4.4 fixed-point kern
+      lastBaseY -= fp4::toPixel(prevAdvanceFP + kernFP);  // snap 12.4 fixed-point to nearest pixel
     }
 
     EpdGlyph solidFallback;
@@ -2426,10 +2657,11 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
     lastBaseLeft = glyph ? glyph->left : 0;
     lastBaseWidth = glyph ? glyph->width : 0;
     lastBaseTop = glyph ? glyph->top : 0;
-    prevAdvanceFP = glyph ? glyph->advanceX : 0;  // 12.4 fixed-point
+    prevAdvanceFP = shaped.advanceOr(glyph ? glyph->advanceX : 0);  // 12.4 fixed-point
 
-    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, glyph, glyph == &solidFallback, x, lastBaseY,
-                                              black, style);
+    renderCharImpl<TextRotation::Rotated90CW>(*this, renderMode, font, cp, glyph, glyph == &solidFallback,
+                                              x + shaped.dy, lastBaseY - shaped.dx, black, style);
+    shaped.reset();
     prevCp = cp;
   }
 }

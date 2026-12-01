@@ -28,6 +28,31 @@ class GfxRenderer {
   int spaceAdvanceOverride = -1;
   std::function<void()> onFontPrepare;
   enum class TextMeasureMode { Layout, Rendered };
+  struct LaidOutText {
+    const char* text;
+    const char* display;
+  };
+  bool shapingLayoutFailed() const { return testLayoutFailed; }
+  enum class DisplayResolution : uint8_t { Unchanged, Stored, Failed };
+  static inline bool testLayoutFailed = false;
+  static inline bool testDisplayFailed = false;
+  static inline bool testStoreDisplay = false;
+  static inline bool testDisplayMismatch = false;
+  class ShapingMemoScope {
+   public:
+    explicit ShapingMemoScope(bool enabled = true) : enabled_(enabled) {}
+    bool failed() const { return enabled_ && testLayoutFailed; }
+
+   private:
+    bool enabled_;
+  };
+  DisplayResolution resolveForDisplay(int, const char* text, EpdFontFamily::Style, TextBuffer& out) const {
+    if (testDisplayFailed) return DisplayResolution::Failed;
+    if (!testStoreDisplay) return DisplayResolution::Unchanged;
+    if (!out.append(text, std::strlen(text))) return DisplayResolution::Failed;
+    if (testDisplayMismatch && !out.append("x", 1)) return DisplayResolution::Failed;
+    return DisplayResolution::Stored;
+  }
   enum RenderMode { BW, GRAYSCALE_LSB, GRAYSCALE_MSB };
   RenderMode renderMode = BW;
   bool absoluteGrayPlanes = false;
@@ -75,6 +100,15 @@ class GfxRenderer {
   void drawText(int fontId, int x, int, const char* text, bool, EpdFontFamily::Style style,
                 BidiUtils::BidiBaseDir direction = BidiUtils::BidiBaseDir::AUTO, int8_t tracking = 0) const {
     textDraws.push_back({x, text, style, direction, fontId, tracking});
+  }
+  void drawText(int fontId, int x, int y, const LaidOutText& text, bool black, EpdFontFamily::Style style,
+                BidiUtils::BidiBaseDir direction = BidiUtils::BidiBaseDir::AUTO, int8_t tracking = 0) const {
+    drawText(fontId, x, y, text.display ? text.display : text.text, black, style, direction, tracking);
+  }
+  int getTextAdvanceX(int fontId, const LaidOutText& text, EpdFontFamily::Style style, int8_t tracking = 0,
+                      BidiUtils::BidiBaseDir direction = BidiUtils::BidiBaseDir::AUTO,
+                      TextMeasureMode mode = TextMeasureMode::Layout) const {
+    return getTextAdvanceX(fontId, text.display ? text.display : text.text, style, tracking, direction, mode);
   }
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,
                    BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO) const {

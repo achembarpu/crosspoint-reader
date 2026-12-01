@@ -7,7 +7,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "lib/GfxRenderer/GfxRenderer.cpp").read_text()
-setup = source.split("void GfxRenderer::drawText(", 1)[1].split(") const {", 1)[1].split(
+setup = source.split("void GfxRenderer::drawVisualText(", 1)[1].split(") const {", 1)[1].split(
     "  const auto& font = fontIt->second;", 1
 )[0]
 
@@ -33,7 +33,7 @@ struct Cache {
   bool scanning = false;
   int recorded = 0;
   bool isScanning() const { return scanning; }
-  void recordText(const char*, int, EpdFontFamily::Style) { ++recorded; }
+  void recordText(const char*, int, EpdFontFamily::Style, bool) { ++recorded; }
 };
 static int logs = 0;
 #define LOG_ERR(...) (++logs)
@@ -52,9 +52,16 @@ struct Renderer {
     const auto it = fontMap.find(id);
     return it == fontMap.end() ? (++logs, 0) : it->second.getData(EpdFontFamily::REGULAR)->advanceY;
   }
-  void ensureSdGlyphsResident(int, const char*, EpdFontFamily::Style, bool) const { ++warmed; }
+  void ensureSdGlyphsResident(int, const char*, EpdFontFamily::Style, bool, bool) const { ++warmed; }
   void drawText(int fontId, int x, int y, const char* text, bool black, EpdFontFamily::Style style,
                 BidiUtils::BidiBaseDir baseDir, int8_t tracking) const {
+    if (!text || !*text) return;
+    const int resolved = resolveTextFontId(fontId, text, style);
+    drawVisualText(fontId, resolved, x, y, text, false, black, style, tracking);
+    (void)baseDir;
+  }
+  void drawVisualText(int fontId, int resolvedFontId, int x, int y, const char* renderedText,
+                      bool shapedText, bool black, EpdFontFamily::Style style, int8_t tracking) const {
 """ + setup + r"""
     (void)x; (void)black; (void)tracking; (void)lastBaseX; (void)lastBaseLeft; (void)lastBaseWidth;
     (void)lastBaseTop; (void)prevAdvanceFP;

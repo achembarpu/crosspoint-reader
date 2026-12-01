@@ -31,7 +31,7 @@ class EpdFontFamily {
         sizeInPixels(pointSize * FONT_RASTER_DPI / 72.0f) {}
   ~EpdFontFamily() = default;
   float getSizeInPixels() const { return sizeInPixels; }
-  void getTextDimensions(const char* string, int* w, int* h, Style style = REGULAR) const;
+  void getTextDimensions(const char* string, int* w, int* h, Style style = REGULAR, bool shapedText = false) const;
   const EpdFontData* getData(Style style = REGULAR) const;
   const EpdGlyph* getGlyph(uint32_t cp, Style style = REGULAR) const;
   const EpdGlyph* getGlyphMetrics(uint32_t cp, EpdGlyph& solidFallback, Style style = REGULAR) const {

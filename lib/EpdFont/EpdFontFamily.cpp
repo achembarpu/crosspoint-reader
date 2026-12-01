@@ -18,8 +18,9 @@ const EpdFont* EpdFontFamily::getFont(const Style style) const {
   return regular;
 }
 
-void EpdFontFamily::getTextDimensions(const char* string, int* w, int* h, const Style style) const {
-  getFont(style)->getTextDimensions(string, w, h);
+void EpdFontFamily::getTextDimensions(const char* string, int* w, int* h, const Style style,
+                                      const bool shapedText) const {
+  getFont(style)->getTextDimensions(string, w, h, shapedText);
 }
 
 const EpdFontData* EpdFontFamily::getData(const Style style) const { return getFont(style)->data; }

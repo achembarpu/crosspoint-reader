@@ -1,11 +1,12 @@
+#include <GfxRenderer.h>
 #include <TextBuffer.h>
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@ class ScopedTempDir {
   }
   ~ScopedTempDir() { std::filesystem::remove_all(directory_); }
   const std::filesystem::path& path() const { return directory_; }
+
  private:
   std::filesystem::path directory_;
 };
@@ -39,8 +41,8 @@ constexpr char SHAPED[] = "\xF3\xBE\x80\x80\xF3\xB0\x80\xB9";
 TEST(TextBlockDisplay, RoundTripsRubyFocusAndDisplaySeparately) {
   const auto display = forms({"", SHAPED});
   const std::vector<std::string> words = {"base", "কি"};
-  TextBlock block(words, {1, 23}, {EpdFontFamily::REGULAR, EpdFontFamily::BOLD}, {1, 0}, {8, 0},
-                  BlockStyle(), {"ruby", ""}, {}, {}, UINT16_MAX, {display.data(), display.size()});
+  TextBlock block(words, {1, 23}, {EpdFontFamily::REGULAR, EpdFontFamily::BOLD}, {1, 0}, {8, 0}, BlockStyle(),
+                  {"ruby", ""}, {}, {}, UINT16_MAX, {display.data(), display.size()});
   ASSERT_TRUE(block.valid());
   const ScopedTempDir temp;
   const auto path = temp.path() / "line.bin";
@@ -148,4 +150,16 @@ TEST(TextBlockDisplay, RejectsTruncatedDisplayArena) {
   HalFile in;
   ASSERT_TRUE(in.open(path.c_str(), "rb"));
   EXPECT_EQ(TextBlock::deserialize(in, true), nullptr);
+}
+
+TEST(TextBlockDisplay, RenderUsesTheStoredFormButKeepsLogicalText) {
+  const auto display = forms({"shaped"});
+  TextBlock block({"logical"}, {0}, {EpdFontFamily::REGULAR}, {}, {}, BlockStyle(), {}, {}, {}, UINT16_MAX,
+                  {display.data(), display.size()});
+  ASSERT_TRUE(block.valid());
+  GfxRenderer renderer;
+  block.render(renderer, 0, 0, 0);
+  ASSERT_EQ(renderer.textDraws.size(), 1u);
+  EXPECT_EQ(renderer.textDraws[0].text, "shaped");
+  EXPECT_STREQ(block.wordText(0), "logical");
 }

@@ -92,6 +92,8 @@ struct Block {
     while (i--) word += std::char_traits<char>::length(word) + 1;
     return word;
   }
+  const char* displayForm(uint16_t) const { return display; }
+  const char* display = nullptr;
   uint16_t wordTextLen(uint16_t i) const { return std::char_traits<char>::length(wordText(i)); }
   EpdFontFamily::Style wordStyle(uint16_t i) const { return styles.empty() ? EpdFontFamily::REGULAR : styles[i]; }
   int wordXpos(uint16_t i) const { return positions.empty() ? 0 : positions[i]; }
@@ -127,6 +129,7 @@ struct FontCache {
   Scope createPrewarmScope() { return Scope(*this); }
 };
 struct Renderer {
+  struct LaidOutText { const char* text; const char* display; };
   enum RenderMode { BW };
   enum class DitherMode { Replace, PreserveInk };
   struct Draw { int x, width, tracking; };
@@ -175,6 +178,9 @@ struct Renderer {
     }
     const int length = std::char_traits<char>::length(text);
     return length * 8 + (length - 1) * tracking;
+  }
+  int getTextAdvanceX(int font, const LaidOutText& text, EpdFontFamily::Style style, int8_t tracking = 0) const {
+    return getTextAdvanceX(font, text.display ? text.display : text.text, style, tracking);
   }
   void ensureSdCardFontReady(int, const char*, uint8_t) {}
   void ensureSdCardFontReady(int, const char* const* segments, const size_t* lengths, size_t count,
@@ -578,6 +584,19 @@ int main() {
     assert(activity.renderer.fills[0].width == width);
     assert(reader.clippingAtPoint(*activity.pages[0], width - 1, 8) == 0);
     assert(reader.clippingAtPoint(*activity.pages[0], width, 8) == -1);
+    // The logical selection remains "one" even when its stored display form
+    // is wider; selection and saved-highlight geometry follow that form.
+    activity.pages[0]->elements[0]->block.display = "shaped";
+    assert(activity.extractWords());
+    expect(activity, 0, 1, "one\ntwo");
+    const int displayWidth = 48 + 5 * tracking;
+    assert(activity.words[0].width == displayWidth);
+    activity.renderer.fills.clear();
+    reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0);
+    assert(activity.renderer.fills.size() == 1);
+    assert(activity.renderer.fills[0].width == displayWidth);
+    assert(reader.clippingAtPoint(*activity.pages[0], displayWidth - 1, 8) == 0);
+    assert(reader.clippingAtPoint(*activity.pages[0], displayWidth, 8) == -1);
   }
   {
     // Offset-anchored highlights must skip unrelated words without breaking

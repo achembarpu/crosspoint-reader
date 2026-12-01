@@ -1,4 +1,6 @@
 #include <GlyphRenderLookup.h>
+#include <ShapingTokens.h>
+#include <Utf8.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -646,4 +648,37 @@ TEST(EpdFont, MissingTurnedCommaUsesQuoteAndNativeGlyphWins) {
   data.intervals = intervals;
   data.intervalCount = 2;
   EXPECT_EQ(font.getGlyph(0x02BB), &glyphs[0]);
+}
+
+TEST(EpdFont, TextBoundsDistinguishLiteralAndShapedPrivateUse) {
+  const EpdGlyph literal{2, 4, 32, 0, 4, 1, 0};
+  const EpdGlyph shapedGlyph{7, 4, 112, 0, 4, 1, 0};
+  struct Glyphs {
+    const EpdGlyph* literal;
+    const EpdGlyph* shaped;
+  } glyphs{&literal, &shapedGlyph};
+  EpdFontData data{};
+  data.glyphMissCtx = &glyphs;
+  data.glyphMissHandler = [](void* ctx, uint32_t cp) -> const EpdGlyph* {
+    const auto& g = *static_cast<Glyphs*>(ctx);
+    if (cp == shaping::glyphToken(2)) return g.literal;
+    if (cp == shaping::glyphKey(shaping::glyphToken(2))) return g.shaped;
+    return nullptr;
+  };
+  const EpdFont font(&data);
+  std::string raw;
+  utf8AppendCodepoint(shaping::glyphToken(2), raw);
+  std::string shaped;
+  utf8AppendCodepoint(shaping::advanceToken(16), shaped);
+  utf8AppendCodepoint(shaping::glyphToken(2), shaped);
+  std::string escaped;
+  utf8AppendCodepoint(shaping::LITERAL_ESCAPE, escaped);
+  escaped += raw;
+  int width, height;
+  font.getTextDimensions(raw.c_str(), &width, &height);
+  EXPECT_EQ(width, 2);
+  font.getTextDimensions(shaped.c_str(), &width, &height, true);
+  EXPECT_EQ(width, 7);
+  font.getTextDimensions(escaped.c_str(), &width, &height, true);
+  EXPECT_EQ(width, 2);
 }

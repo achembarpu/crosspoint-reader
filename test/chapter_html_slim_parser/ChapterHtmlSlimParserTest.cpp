@@ -3120,3 +3120,70 @@ TEST(TextDecorationPosition, UnderlineStaysBelowBaseline) {
     EXPECT_EQ(renderer.lastLineY, 34);
   });
 }
+
+TEST_F(ChapterHtmlSlimParserTest, IndicLayoutFailureDoesNotPublishALine) {
+  struct Reset {
+    ~Reset() { GfxRenderer::testLayoutFailed = GfxRenderer::testDisplayFailed = false; }
+  } reset;
+  for (const bool failDuringMeasure : {false, true}) {
+    ParsedText text;
+    text.addWord("prefix", EpdFontFamily::REGULAR);
+    text.addWord("কি", EpdFontFamily::REGULAR);
+    GfxRenderer::testLayoutFailed = failDuringMeasure;
+    GfxRenderer::testDisplayFailed = !failDuringMeasure;
+    size_t lines = 0;
+    text.layoutAndExtractLines(renderer, 0, 480, [&](std::unique_ptr<TextBlock>, uint32_t) { ++lines; });
+    EXPECT_TRUE(text.hadDroppedWords());
+    EXPECT_EQ(lines, 0u);
+  }
+}
+
+TEST_F(ChapterHtmlSlimParserTest, IndicStoredFormKeepsFocusFromSplittingCluster) {
+  struct Reset {
+    ~Reset() { GfxRenderer::testStoreDisplay = false; }
+  } reset;
+  GfxRenderer::testStoreDisplay = true;
+  ParsedText text(false, true);
+  text.addWord("কি", EpdFontFamily::REGULAR, false, false, 23);
+  size_t lines = 0;
+  text.layoutAndExtractLines(renderer, 0, 480, [&](std::unique_ptr<TextBlock> line, uint32_t) {
+    ++lines;
+    ASSERT_EQ(line->wordCount(), 1u);
+    EXPECT_EQ(line->focusBoundary(0), 0);
+    EXPECT_STREQ(line->wordText(0), "কি");
+    EXPECT_STREQ(line->displayForm(0), "কি");
+    EXPECT_EQ(line->wordSourceRange(0).start, 23u);
+  });
+  EXPECT_FALSE(text.hadDroppedWords());
+  EXPECT_EQ(lines, 1u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, MismatchedIndicDisplayWidthDoesNotPublishALine) {
+  struct Reset {
+    ~Reset() { GfxRenderer::testStoreDisplay = GfxRenderer::testDisplayMismatch = false; }
+  } reset;
+  GfxRenderer::testStoreDisplay = true;
+  GfxRenderer::testDisplayMismatch = true;
+  ParsedText text;
+  text.addWord("কি", EpdFontFamily::REGULAR);
+  size_t lines = 0;
+  text.layoutAndExtractLines(renderer, 0, 480, [&](std::unique_ptr<TextBlock>, uint32_t) { ++lines; });
+  EXPECT_TRUE(text.hadDroppedWords());
+  EXPECT_EQ(lines, 0u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, LongLineDoesNotDrawStoredDisplayWithWrongFont) {
+  struct Reset {
+    ~Reset() { GfxRenderer::testStoreDisplay = false; }
+  } reset;
+  GfxRenderer::testStoreDisplay = true;
+  ParsedText text;
+  const uint8_t slot = text.sizeSlotFor(0.8f);
+  text.setSizeSlotFontId(slot, 42);
+  for (size_t i = 0; i < 128; ++i) text.addWord("a", EpdFontFamily::REGULAR);
+  text.addWord("কি", EpdFontFamily::REGULAR, false, false, 0, 0, slot);
+  size_t lines = 0;
+  text.layoutAndExtractLines(renderer, 0, 4000, [&](std::unique_ptr<TextBlock>, uint32_t) { ++lines; });
+  EXPECT_TRUE(text.hadDroppedWords());
+  EXPECT_EQ(lines, 0u);
+}

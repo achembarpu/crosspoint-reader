@@ -3251,7 +3251,8 @@ int EpubReaderActivity::clippingAtPoint(const Page& page, const int x, const int
       const char* text = block->wordText(i);
       if (!clippingText::hasVisibleText(text)) continue;
       const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
-      const int width = renderer.getTextAdvanceX(clippingWordFont(renderer, fontId, *block, i), text, style,
+      const int width = renderer.getTextAdvanceX(clippingWordFont(renderer, fontId, *block, i),
+                                                 GfxRenderer::LaidOutText{text, block->displayForm(i)}, style,
                                                  block->getBlockStyle().characterSpacing);
       if (width <= 0) continue;
       const uint16_t index = wordIndex++;
@@ -3340,7 +3341,8 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
       // not: a zero-width word must not break the highlight's connecting gap.
       if (!needsWordOrdinals && !anchoredHighlight && !hasPreviousHighlight) continue;
       const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
-      int width = renderer.getTextAdvanceX(clippingWordFont(renderer, fontId, *block, i), text, style,
+      int width = renderer.getTextAdvanceX(clippingWordFont(renderer, fontId, *block, i),
+                                           GfxRenderer::LaidOutText{text, block->displayForm(i)}, style,
                                            block->getBlockStyle().characterSpacing);
       if (width <= 0) continue;
       const uint16_t wordIndex = pageWordIndex++;
