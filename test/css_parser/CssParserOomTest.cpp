@@ -2,14 +2,16 @@
 #include <new>
 
 #include "CssParser.h"
+#include "PublisherFontSources.h"
 
-namespace { bool failNextNothrow = false; }
+namespace { bool failNextNothrow = false; bool failNextArrayNothrow = false; }
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
   if (failNextNothrow) { failNextNothrow = false; return nullptr; }
   try { return ::operator new(size); } catch (...) { return nullptr; }
 }
 void operator delete(void* ptr, const std::nothrow_t&) noexcept { ::operator delete(ptr); }
 void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  if (failNextArrayNothrow) { failNextArrayNothrow = false; return nullptr; }
   if (failNextNothrow) { failNextNothrow = false; return nullptr; }
   try { return ::operator new[](size); } catch (...) { return nullptr; }
 }
@@ -82,4 +84,23 @@ TEST(CssParserStream, PublisherScratchFailureCannotPublishACompleteScan) {
   EXPECT_EQ(parser.loadFromChunks(producer, &called), CssParser::ParseResult::Error);
   EXPECT_FALSE(called);
   EXPECT_FALSE(parser.saveToCache(true));
+}
+
+TEST(PublisherFontSources, AllocationFailuresPreservePriorPlanAndCanRetry) {
+  PublisherFontTable first, replacement;
+  uint8_t family = 0;
+  ASSERT_EQ(first.internFamily("A", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(first.addFace(family, 0, "OPS/", "old.ttf"), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(replacement.internFamily("B", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(replacement.addFace(family, 0, "OPS/", "new.ttf"), PublisherFontTable::Result::Ok);
+  PublisherFontSources plan;
+  ASSERT_EQ(plan.build(first), PublisherFontSources::Result::Ok);
+  failNextNothrow = true;
+  EXPECT_EQ(plan.build(replacement), PublisherFontSources::Result::OutOfMemory);
+  EXPECT_EQ(plan.paths()[0], "OPS/old.ttf");
+  failNextArrayNothrow = true;
+  EXPECT_EQ(plan.build(replacement), PublisherFontSources::Result::OutOfMemory);
+  EXPECT_EQ(plan.paths()[0], "OPS/old.ttf");
+  ASSERT_EQ(plan.build(replacement), PublisherFontSources::Result::Ok);
+  EXPECT_EQ(plan.paths()[0], "OPS/new.ttf");
 }
