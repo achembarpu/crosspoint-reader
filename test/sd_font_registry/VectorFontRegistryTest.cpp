@@ -48,6 +48,44 @@ TEST_F(VectorFontRegistryTest, MetadataStillResolvesUnlabelledFaces) {
   expectFace(3, "D.ttf");
 }
 
+TEST_F(VectorFontRegistryTest, FamilyNameWordsDoNotOverrideInspectedStyles) {
+  addFace("Boldface-A.ttf", 400, false);
+  addFace("Boldface-B.ttf", 700, false);
+  addFace("Italicworks-A.ttf", 400, true);
+  addFace("Italicworks-B.ttf", 700, true);
+  ASSERT_TRUE(registry.discover());
+  expectFace(0, "Boldface-A.ttf");
+  expectFace(1, "Boldface-B.ttf");
+  expectFace(2, "Italicworks-A.ttf");
+  expectFace(3, "Italicworks-B.ttf");
+}
+
+TEST_F(VectorFontRegistryTest, UnreadableMetadataUsesStyleSuffixHints) {
+  addFace("Family-Regular.ttf", 400, false);
+  addFace("Family-SemiBold.ttf", 700, false);
+  fake::failRead = 1;  // Fail the SemiBold metadata read after Regular succeeds.
+  ASSERT_TRUE(registry.discover());
+  EXPECT_TRUE(fake::failureTriggered);
+  expectFace(0, "Family-Regular.ttf");
+  expectFace(1, "Family-SemiBold.ttf");
+}
+
+TEST_F(VectorFontRegistryTest, InspectedMetadataOverridesNonExplicitSuffixHint) {
+  addFace("Family-SemiBold.ttf", 400, false);
+  addFace("Other.ttf", 700, false);
+  ASSERT_TRUE(registry.discover());
+  expectFace(0, "Family-SemiBold.ttf");
+  expectFace(1, "Other.ttf");
+}
+
+TEST_F(VectorFontRegistryTest, UnsupportedMetadataUsesStyleSuffixHints) {
+  addFace("Family-Regular.ttf", 400, false);
+  fake::add("/fonts/Family/Family-SemiBold.ttf", std::string(11, '\0'));
+  ASSERT_TRUE(registry.discover());
+  expectFace(0, "Family-Regular.ttf");
+  expectFace(1, "Family-SemiBold.ttf");
+}
+
 TEST_F(VectorFontRegistryTest, DuplicateRolesAreDeterministicAndNeverReuseFaces) {
   addFace("Family-Regular.ttf", 400, false);
   addFace("B-Bold.ttf", 900, false);

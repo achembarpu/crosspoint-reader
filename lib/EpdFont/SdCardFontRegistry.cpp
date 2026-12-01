@@ -189,10 +189,37 @@ bool SdCardFontRegistry::parseVectorFontName(const char* filename, size_t& baseL
 
 uint8_t SdCardFontRegistry::guessVectorStyle(const char* baseName, const size_t baseLen) {
   uint8_t guess = 0;
-  for (size_t i = 0; i < baseLen; ++i) {
-    if (baseLen - i >= 4 && strncasecmp(baseName + i, "bold", 4) == 0) guess |= HINT_BOLD;
-    if (baseLen - i >= 6 && strncasecmp(baseName + i, "italic", 6) == 0) guess |= HINT_ITALIC;
-    if (baseLen - i >= 7 && strncasecmp(baseName + i, "oblique", 7) == 0) guess |= HINT_ITALIC;
+  size_t tokenStart = baseLen;
+  while (tokenStart && !isStyleSeparator(baseName[tokenStart - 1])) --tokenStart;
+  const size_t tokenLength = baseLen - tokenStart;
+  static constexpr struct {
+    const char* name;
+    uint8_t hints;
+  } hints[] = {
+      {"Bold", HINT_BOLD},
+      {"Black", HINT_BOLD},
+      {"SemiBold", HINT_BOLD},
+      {"DemiBold", HINT_BOLD},
+      {"ExtraBold", HINT_BOLD},
+      {"UltraBold", HINT_BOLD},
+      {"Italic", HINT_ITALIC},
+      {"Oblique", HINT_ITALIC},
+      {"MediumItalic", HINT_ITALIC},
+      {"MediumOblique", HINT_ITALIC},
+      {"SemiBoldItalic", HINT_BOLD | HINT_ITALIC},
+      {"SemiBoldOblique", HINT_BOLD | HINT_ITALIC},
+      {"DemiBoldItalic", HINT_BOLD | HINT_ITALIC},
+      {"DemiBoldOblique", HINT_BOLD | HINT_ITALIC},
+      {"BoldItalic", HINT_BOLD | HINT_ITALIC},
+      {"BoldOblique", HINT_BOLD | HINT_ITALIC},
+      {"BlackItalic", HINT_BOLD | HINT_ITALIC},
+      {"BlackOblique", HINT_BOLD | HINT_ITALIC},
+  };
+  for (const auto& hint : hints) {
+    if (strlen(hint.name) == tokenLength && strncasecmp(baseName + tokenStart, hint.name, tokenLength) == 0) {
+      guess = hint.hints;
+      break;
+    }
   }
 
   static constexpr struct {
@@ -210,12 +237,18 @@ uint8_t SdCardFontRegistry::guessVectorStyle(const char* baseName, const size_t 
                   {"Black", ROLE_BOLD, 0},
                   {"Italic", ROLE_ITALIC, 0},
                   {"Oblique", ROLE_ITALIC, 0}};
+  const auto withRole = [guess](const uint8_t role) {
+    uint8_t result = guess | role;
+    if (role & (ROLE_BOLD | ROLE_BOLD_ITALIC)) result |= HINT_BOLD;
+    if (role & (ROLE_ITALIC | ROLE_BOLD_ITALIC)) result |= HINT_ITALIC;
+    return result;
+  };
   // Combined styles precede their italic-only tails. baseLen excludes the extension.
   for (const auto& suffix : suffixes) {
     const size_t len = strlen(suffix.name);
     if (len < baseLen && isStyleSeparator(baseName[baseLen - len - 1]) &&
         strncasecmp(baseName + baseLen - len, suffix.name, len) == 0) {
-      return guess | suffix.role;
+      return withRole(suffix.role);
     }
     if (!suffix.joinAt || len + 1 >= baseLen) continue;
     const size_t start = baseLen - len - 1;
@@ -223,7 +256,7 @@ uint8_t SdCardFontRegistry::guessVectorStyle(const char* baseName, const size_t 
     if (isStyleSeparator(baseName[start - 1]) && isStyleSeparator(baseName[start + suffix.joinAt]) &&
         strncasecmp(baseName + start, suffix.name, suffix.joinAt) == 0 &&
         strncasecmp(baseName + start + suffix.joinAt + 1, suffix.name + suffix.joinAt, len - suffix.joinAt) == 0) {
-      return guess | suffix.role;
+      return withRole(suffix.role);
     }
   }
   return guess;
@@ -257,6 +290,8 @@ void SdCardFontRegistry::refineVectorStyles(const char* dirPath, std::vector<SdC
       if (FtFont::inspectStream(&halFileRead, &f, static_cast<unsigned long>(f.size()), face) ==
           FtFont::InspectResult::Ok) {
         file.weight = face.weight;
+        // Metadata overrides fallback hints; explicit suffix roles remain authoritative.
+        file.style &= ~(HINT_BOLD | HINT_ITALIC);
         if (face.weight >= 700) file.style |= HINT_BOLD;
         if (face.italic) file.style |= HINT_ITALIC;
       }
