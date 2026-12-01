@@ -241,12 +241,12 @@ TEST(PageLineAllocation, DisplayFormatRetainsRubyAndRetriesArenaFailure) {
   TextBuffer display;
   ASSERT_TRUE(display.append("shaped", 6));
   for (const bool ruby : {false, true}) {
-    auto block = std::make_unique<TextBlock>(
-        std::vector<std::string>{"logical"}, std::vector<int16_t>{2},
-        std::vector<EpdFontFamily::Style>{EpdFontFamily::REGULAR}, std::vector<uint8_t>{}, std::vector<uint16_t>{},
-        BlockStyle{}, ruby ? std::vector<std::string>{"reading"} : std::vector<std::string>{},
-        std::vector<TextBlock::LinkSpan>{}, std::vector<TextBlock::SourceRange>{}, UINT16_MAX,
-        TextBlock::DisplayForms{&display, 1});
+    auto block = std::make_unique<TextBlock>(std::vector<std::string>{"logical"}, std::vector<int16_t>{2},
+                                             std::vector<EpdFontFamily::Style>{EpdFontFamily::REGULAR},
+                                             std::vector<uint8_t>{}, std::vector<uint16_t>{}, BlockStyle{},
+                                             ruby ? std::vector<std::string>{"reading"} : std::vector<std::string>{},
+                                             std::vector<TextBlock::LinkSpan>{}, std::vector<TextBlock::SourceRange>{},
+                                             UINT16_MAX, TextBlock::DisplayForms{&display, 1});
     ASSERT_TRUE(block->valid());
     PageLine original(std::move(block), 3, 7);
     {
@@ -312,5 +312,42 @@ TEST(PageRecordAllocation, DisplayFormatRequiresExplicitPageMode) {
     EXPECT_STREQ(line->getBlock()->displayForm(0), "shaped");
     EXPECT_EQ(line->getBlock()->getRubyTexts().at(0), "reading");
   }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    const auto position = Page::deserializeRecoveryPosition(file, {}, 1234);
+    ASSERT_TRUE(position);
+    EXPECT_EQ(position->visibleTextOffset, 1234u);
+    EXPECT_FALSE(position->startsWithImage);
+    EXPECT_FALSE(position->image);
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    failNothrowAfter = 0;
+    EXPECT_FALSE(Page::deserializeRecoveryPosition(file, {}, 1234));
+    EXPECT_EQ(failNothrowAfter, -1);
+  }
   std::filesystem::remove(path);
+}
+
+TEST(PageRecordAllocation, RecoveryPositionRequiresAnUnambiguousLeadingImage) {
+  for (const bool tagged : {false, true}) {
+    Page original;
+    ASSERT_TRUE(original.elements.tryPushBack(std::make_unique<PageHorizontalRule>(20, 1, 0, 0)));
+    const auto imagePath = tagged ? "/cache/img_7_x123_2.gif" : "/cache/img_7_12.gif";
+    ASSERT_TRUE(original.elements.tryPushBack(
+        std::make_unique<PageImage>(std::make_unique<ImageBlock>(imagePath, "image.gif", 8, 8), 0, 0)));
+    const auto position = original.recoveryPosition(321);
+    if (!tagged) {
+      EXPECT_FALSE(position);
+      continue;
+    }
+    ASSERT_TRUE(position);
+    EXPECT_TRUE(position->startsWithImage);
+    ASSERT_TRUE(position->image);
+    EXPECT_EQ(position->visibleTextOffset, 321u);
+    EXPECT_EQ(position->image->offset, 123u);
+    EXPECT_EQ(position->image->occurrence, 2u);
+  }
 }

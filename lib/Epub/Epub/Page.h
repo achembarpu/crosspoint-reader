@@ -122,6 +122,14 @@ class PageBorderBox final : public PageElement {
   void renderBackground(GfxRenderer& renderer, int xOffset, int yOffset) const;
 };
 
+// Position-only data extracted from an old page. It deliberately contains no
+// cached display glyphs or renderable page object.
+struct PageRecoveryPosition {
+  uint32_t visibleTextOffset = 0;
+  bool startsWithImage = false;
+  std::optional<ImageSourcePosition> image;
+};
+
 class Page {
  public:
   static constexpr uint16_t MAX_FOOTNOTES_PER_PAGE = 16;
@@ -174,8 +182,12 @@ class Page {
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   bool serialize(HalFile& file, bool allowDisplay = false) const;
-  static std::unique_ptr<Page> deserialize(HalFile& file, const std::string& cacheRoot = {},
-                                           bool allowDisplay = false);
+  static std::unique_ptr<Page> deserialize(HalFile& file, const std::string& cacheRoot = {}, bool allowDisplay = false);
+  // Decode an old v80 page only to recover its logical position. Shaped
+  // display data is discarded before this method returns.
+  static std::optional<PageRecoveryPosition> deserializeRecoveryPosition(HalFile& file, const std::string& cacheRoot,
+                                                                         uint32_t visibleTextOffset);
+  std::optional<PageRecoveryPosition> recoveryPosition(uint32_t visibleTextOffset) const;
 
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {

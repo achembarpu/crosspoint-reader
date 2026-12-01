@@ -353,9 +353,8 @@ bool Page::serialize(HalFile& file, bool allowDisplay) const {
   for (const auto& el : elements) {
     if (!serialization::tryWritePod(file, static_cast<uint8_t>(el->getTag()))) return false;
 
-    const bool written = el->getTag() == TAG_PageLine
-                             ? static_cast<PageLine*>(el.get())->serialize(file, allowDisplay)
-                             : el->serialize(file);
+    const bool written = el->getTag() == TAG_PageLine ? static_cast<PageLine*>(el.get())->serialize(file, allowDisplay)
+                                                      : el->serialize(file);
     if (!written) return false;
   }
 
@@ -384,6 +383,28 @@ bool Page::serialize(HalFile& file, bool allowDisplay) const {
   }
 
   return true;
+}
+
+std::optional<PageRecoveryPosition> Page::deserializeRecoveryPosition(HalFile& file, const std::string& cacheRoot,
+                                                                      uint32_t visibleTextOffset) {
+  auto page = deserialize(file, cacheRoot, true);
+  if (!page) return std::nullopt;
+  return page->recoveryPosition(visibleTextOffset);
+}
+
+std::optional<PageRecoveryPosition> Page::recoveryPosition(uint32_t visibleTextOffset) const {
+  PageRecoveryPosition result{visibleTextOffset, false, std::nullopt};
+  for (const auto& element : elements) {
+    if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
+    if (element->getTag() == TAG_PageImage) {
+      result.startsWithImage = true;
+      result.image = static_cast<const PageImage&>(*element).getImageBlock().getSourcePosition();
+      // A page number alone cannot recover an old image without its source position.
+      if (!result.image) return std::nullopt;
+    }
+    break;
+  }
+  return result;
 }
 
 std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheRoot, bool allowDisplay) {
