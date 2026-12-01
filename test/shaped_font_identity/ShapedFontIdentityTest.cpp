@@ -521,3 +521,32 @@ TEST(ShapedFontManifest, RequiresEveryPageFaceAndItsExactDigest) {
   manifest.failRead = true;
   EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
 }
+
+TEST(ShapedFontManifest, PublicationRechecksIdentityAfterWritingAndReportsFailures) {
+  Manifest source;
+  shapedFontManifest::Entry face{41, 0, {}};
+  face.digest.fill(1);
+  source.current.push_back(face);
+  shapedFontManifest::Collector entries;
+  ASSERT_TRUE(entries.record(41, 0, resolveManifest, &source));
+  struct Sink { Manifest* source; bool fail = false; bool change = false; std::vector<uint8_t> bytes; } sink{&source};
+  const auto write = [](void* context, const uint8_t* bytes, size_t count) {
+    auto& sink = *static_cast<Sink*>(context);
+    if (sink.fail) return false;
+    sink.bytes.insert(sink.bytes.end(), bytes, bytes + count);
+    if (sink.change) sink.source->current[0].digest[0] ^= 1;
+    sink.change = false;
+    return true;
+  };
+  const auto publish = [&] {
+    return shapedFontManifest::writeVerified(entries, resolveManifest, &source, write, &sink);
+  };
+  EXPECT_EQ(publish(), shapedFontManifest::Result::Valid);
+  sink.bytes.clear(); sink.change = true;
+  EXPECT_EQ(publish(), shapedFontManifest::Result::Changed);
+  EXPECT_FALSE(sink.bytes.empty()); // Caller must discard these unpublished bytes.
+  source.current[0] = face; sink.fail = true;
+  EXPECT_EQ(publish(), shapedFontManifest::Result::Unavailable);
+  sink.fail = false; source.failResolve = true;
+  EXPECT_EQ(publish(), shapedFontManifest::Result::Unavailable);
+}

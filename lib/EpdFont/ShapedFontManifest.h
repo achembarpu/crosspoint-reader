@@ -50,6 +50,10 @@ class Collector {
 // on failure and verify the collected identities again before publication.
 using Write = bool (*)(void* context, const uint8_t* bytes, size_t count);
 bool write(const Collector& entries, Write writeBytes, void* context);
+// Recheck source identity both before and after writing. A non-Valid result
+// requires discarding the entire unpublished section, including partial bytes.
+Result writeVerified(const Collector& entries, Resolve resolve, void* resolveContext, Write writeBytes,
+                     void* writeContext);
 
 // Entries are sorted by signed font ID, then style, and must be unique. This
 // validates a trailer using one record of scratch; callers must preserve old

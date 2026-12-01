@@ -105,6 +105,14 @@ bool write(const Collector& entries, Write writeBytes, void* context) {
   return true;
 }
 
+Result writeVerified(const Collector& entries, Resolve resolve, void* resolveContext, Write writeBytes,
+                     void* writeContext) {
+  const Result before = entries.verify(resolve, resolveContext);
+  if (before != Result::Valid) return before;
+  if (!write(entries, writeBytes, writeContext)) return Result::Unavailable;
+  return entries.verify(resolve, resolveContext);
+}
+
 namespace {
 Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext,
                const Collector* required = nullptr) {
