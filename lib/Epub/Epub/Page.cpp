@@ -93,12 +93,14 @@ void PageLine::render(GfxRenderer& renderer, const int fontId, const int xOffset
   getBlock()->render(renderer, fontId, xPos + xOffset, yPos + yOffset);
 }
 
-bool PageLine::serialize(HalFile& file) {
+bool PageLine::serialize(HalFile& file) { return serialize(file, false); }
+
+bool PageLine::serialize(HalFile& file, bool allowDisplay) {
   const int16_t positions[] = {xPos, yPos};
-  return file.write(positions, sizeof(positions)) == sizeof(positions) && getBlock()->serialize(file);
+  return file.write(positions, sizeof(positions)) == sizeof(positions) && getBlock()->serialize(file, allowDisplay);
 }
 
-std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file, bool* pageHasRuby) {
+std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file, bool* pageHasRuby, bool allowDisplay) {
   int16_t positions[2];
   if (file.read(positions, sizeof(positions)) != sizeof(positions)) return nullptr;
 
@@ -106,7 +108,7 @@ std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file, bool* pageHasRuby
       (!pageHasRuby || !*pageHasRuby) ? makeUniqueNoThrow<InlineCachedPageLine>(positions[0], positions[1]) : nullptr;
   if (inlineLine) {
     size_t consumed = 0;
-    const auto result = TextBlock::deserializeInto(file, inlineLine->content, consumed, false);
+    const auto result = TextBlock::deserializeInto(file, inlineLine->content, consumed, false, allowDisplay);
     switch (result) {
       case TextBlock::DecodeResult::Success:
         return inlineLine;
@@ -125,7 +127,7 @@ std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file, bool* pageHasRuby
     if (end < consumed || !file.seek(end - consumed)) return nullptr;
   }
 
-  auto tb = TextBlock::deserialize(file);
+  auto tb = TextBlock::deserialize(file, allowDisplay);
   if (!tb) {
     LOG_ERR("PGE", "Deserialization failed: null TextBlock");
     return nullptr;
@@ -344,16 +346,17 @@ void Page::renderWithImagePlaceholders(GfxRenderer& renderer, const int fontId, 
   }
 }
 
-bool Page::serialize(HalFile& file) const {
+bool Page::serialize(HalFile& file, bool allowDisplay) const {
   const uint16_t count = elements.size();
   if (!serialization::tryWritePod(file, count)) return false;
 
   for (const auto& el : elements) {
     if (!serialization::tryWritePod(file, static_cast<uint8_t>(el->getTag()))) return false;
 
-    if (!el->serialize(file)) {
-      return false;
-    }
+    const bool written = el->getTag() == TAG_PageLine
+                             ? static_cast<PageLine*>(el.get())->serialize(file, allowDisplay)
+                             : el->serialize(file);
+    if (!written) return false;
   }
 
   // Serialize footnotes (clamp to MAX_FOOTNOTES_PER_PAGE to match addFootnote/deserialize limits)
@@ -383,7 +386,7 @@ bool Page::serialize(HalFile& file) const {
   return true;
 }
 
-std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheRoot) {
+std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheRoot, bool allowDisplay) {
   auto page = makeUniqueNoThrow<Page>();
   if (!page) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate Page");
@@ -406,7 +409,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheR
     std::unique_ptr<PageElement> element;
     switch (tag) {
       case TAG_PageLine:
-        element = PageLine::deserialize(file, &pageHasRuby);
+        element = PageLine::deserialize(file, &pageHasRuby, allowDisplay);
         break;
       case TAG_PageImage:
         element = PageImage::deserialize(file, cacheRoot);

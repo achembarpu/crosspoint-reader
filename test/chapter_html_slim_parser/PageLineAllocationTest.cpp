@@ -2,6 +2,7 @@
 #include <Epub/SectionBuildPageTable.h>
 #include <Epub/parsers/ChapterHtmlSlimParser.h>
 #include <GfxRenderer.h>
+#include <TextBuffer.h>
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -231,6 +232,85 @@ TEST(PageRecordAllocation, LinkStorageFailureStopsLayoutWithoutEmittingPartialPa
     EXPECT_EQ(emitted, fail ? 0u : 1u);
     EXPECT_EQ(failArrayBytes, 0u);
     failArrayBytes = 0;
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(PageLineAllocation, DisplayFormatRetainsRubyAndRetriesArenaFailure) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-line-display-test.bin";
+  TextBuffer display;
+  ASSERT_TRUE(display.append("shaped", 6));
+  for (const bool ruby : {false, true}) {
+    auto block = std::make_unique<TextBlock>(
+        std::vector<std::string>{"logical"}, std::vector<int16_t>{2},
+        std::vector<EpdFontFamily::Style>{EpdFontFamily::REGULAR}, std::vector<uint8_t>{}, std::vector<uint16_t>{},
+        BlockStyle{}, ruby ? std::vector<std::string>{"reading"} : std::vector<std::string>{},
+        std::vector<TextBlock::LinkSpan>{}, std::vector<TextBlock::SourceRange>{}, UINT16_MAX,
+        TextBlock::DisplayForms{&display, 1});
+    ASSERT_TRUE(block->valid());
+    PageLine original(std::move(block), 3, 7);
+    {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "wb"));
+      ASSERT_TRUE(original.serialize(file, true));
+    }
+    {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "rb"));
+      EXPECT_EQ(PageLine::deserialize(file), nullptr);
+    }
+    for (int fail : {-1, ruby ? 0 : 1}) {
+      HalFile file;
+      ASSERT_TRUE(file.open(path.c_str(), "rb"));
+      bool pageHasRuby = false;
+      failNothrowAfter = fail;
+      auto restored = PageLine::deserialize(file, &pageHasRuby, true);
+      EXPECT_EQ(failNothrowAfter, -1);
+      ASSERT_NE(restored, nullptr) << ruby << ":" << fail;
+      EXPECT_STREQ(restored->getBlock()->wordText(0), "logical");
+      EXPECT_STREQ(restored->getBlock()->displayForm(0), "shaped");
+      EXPECT_EQ(pageHasRuby, ruby);
+    }
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(PageRecordAllocation, DisplayFormatRequiresExplicitPageMode) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-page-display-test.bin";
+  TextBuffer display;
+  ASSERT_TRUE(display.append("shaped", 6));
+  auto block = std::make_unique<TextBlock>(
+      std::vector<std::string>{"logical"}, std::vector<int16_t>{2},
+      std::vector<EpdFontFamily::Style>{EpdFontFamily::REGULAR}, std::vector<uint8_t>{}, std::vector<uint16_t>{},
+      BlockStyle{}, std::vector<std::string>{"reading"}, std::vector<TextBlock::LinkSpan>{},
+      std::vector<TextBlock::SourceRange>{}, UINT16_MAX, TextBlock::DisplayForms{&display, 1});
+  Page original;
+  ASSERT_TRUE(original.elements.tryPushBack(std::make_unique<PageLine>(std::move(block), 3, 7)));
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    EXPECT_FALSE(original.serialize(file));
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "wb"));
+    ASSERT_TRUE(original.serialize(file, true));
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    EXPECT_EQ(Page::deserialize(file), nullptr);
+  }
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(path.c_str(), "rb"));
+    const auto restored = Page::deserialize(file, {}, true);
+    ASSERT_NE(restored, nullptr);
+    ASSERT_EQ(restored->elements.size(), 1u);
+    const auto* line = static_cast<PageLine*>(restored->elements[0].get());
+    EXPECT_STREQ(line->getBlock()->wordText(0), "logical");
+    EXPECT_STREQ(line->getBlock()->displayForm(0), "shaped");
+    EXPECT_EQ(line->getBlock()->getRubyTexts().at(0), "reading");
   }
   std::filesystem::remove(path);
 }

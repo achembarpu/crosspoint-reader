@@ -43,8 +43,9 @@ class PageLine : public PageElement {
   virtual const TextBlock* getBlock() const { return block.get(); }
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
   bool serialize(HalFile& file) override;
+  bool serialize(HalFile& file, bool allowDisplay);
   PageElementTag getTag() const override { return TAG_PageLine; }
-  static std::unique_ptr<PageLine> deserialize(HalFile& file, bool* pageHasRuby = nullptr);
+  static std::unique_ptr<PageLine> deserialize(HalFile& file, bool* pageHasRuby = nullptr, bool allowDisplay = false);
 };
 
 // New PageImage class
@@ -172,8 +173,9 @@ class Page {
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
-  bool serialize(HalFile& file) const;
-  static std::unique_ptr<Page> deserialize(HalFile& file, const std::string& cacheRoot = {});
+  bool serialize(HalFile& file, bool allowDisplay = false) const;
+  static std::unique_ptr<Page> deserialize(HalFile& file, const std::string& cacheRoot = {},
+                                           bool allowDisplay = false);
 
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {
