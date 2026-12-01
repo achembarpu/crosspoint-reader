@@ -615,7 +615,10 @@ present. `hasPluginJs` tells browser hosts whether the plugin provides a script.
 The Plugins page (`/plugins`) lists every installed plugin and can jump to
 its section. Browser settings render there when `mount` is `settings`
 (the default); `files` plugins render in the File Manager. Native-only
-plugins have an informational card without loading a browser script.
+plugins have an informational card without loading a browser script. Metadata
+input is limited to 64 KiB for `manifest.json` and 8 KiB for `device.json`.
+Unavailable or invalid metadata and metadata that exceeds the parsing memory
+budget are ignored. Individual display fields over 96 bytes are ignored.
 
 ### `GET /plugin?name=<plugin>&file=<file>`
 
