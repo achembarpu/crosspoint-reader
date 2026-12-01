@@ -74,7 +74,8 @@ class HttpDownloader {
    * Basic credentials. `statusOut` receives the final HTTP status (0 when the
    * request never reached a response). `captureErrorBody` also streams a 401
    * response body to the callback — OPDS authentication documents are served
-   * as 401 bodies.
+   * as 401 bodies. `wwwAuthenticateOut` receives the final 401's combined
+   * WWW-Authenticate headers when requested.
    */
   struct FetchOptions {
     std::string username;
