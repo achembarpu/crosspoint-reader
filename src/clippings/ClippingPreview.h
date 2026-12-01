@@ -6,6 +6,8 @@
 
 namespace clippingPreview {
 constexpr size_t MAX_BYTES = 256;
+// Bound leading whitespace too. One buffered read may extend this by 64 bytes.
+constexpr size_t MAX_SCAN_BYTES = 4096;
 constexpr size_t ELLIPSIS_BYTES = 3;
 constexpr size_t BUFFER_BYTES = MAX_BYTES + ELLIPSIS_BYTES + 1;
 
@@ -27,6 +29,7 @@ bool read(Reader& reader, size_t remaining, char* out, const size_t outSize, siz
   char buffer[64];
   size_t pos = 0;
   size_t size = 0;
+  size_t scanned = 0;
   const auto nextByte = [&]() -> int {
     if (pos == size) {
       if (remaining == 0) return -1;
@@ -35,12 +38,19 @@ bool read(Reader& reader, size_t remaining, char* out, const size_t outSize, siz
       remaining -= size;
       pos = 0;
     }
+    ++scanned;
     return static_cast<unsigned char>(buffer[pos++]);
   };
 
   bool spacePending = false;
   size_t prefixBytes = 0;
   while (remaining > 0 || pos < size) {
+    if (scanned >= MAX_SCAN_BYTES) {
+      std::memcpy(out + outLength, "\xe2\x80\xa6", ELLIPSIS_BYTES);
+      outLength += ELLIPSIS_BYTES;
+      out[outLength] = '\0';
+      return true;
+    }
     const int first = nextByte();
     if (first < 0) {
       outLength = 0;

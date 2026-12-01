@@ -38,7 +38,7 @@ struct Clipping {
   char id[65] = {};
   bool pendingUpload = true;
   uint32_t textOffset = 0;
-  uint16_t textLength = 0;
+  uint32_t textLength = 0;
   char chapterTitle[CLIPPING_CHAPTER_TITLE_MAX] = {};
 };
 
@@ -68,6 +68,8 @@ class ClippingStore {
   bool nextDeletion(uint32_t& offset, char (&id)[65]) const;
   bool finishDeletions();
 
+  // Older files may contain text too large for the current write format.
+  bool hasOversizedLegacyText() const;
   bool hasClippings() const { return clippingSize != 0; }
   size_t clippingCount() const { return clippingSize; }
   const Clipping* clippingAt(size_t index) const;
