@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "ReaderRenderSpec.h"
+#include "PublisherFontIdentity.h"
 
 namespace sectionCache {
 
@@ -86,12 +87,19 @@ __attribute__((always_inline)) inline bool readVisibleTextOffset(File& file, uin
 }
 
 enum class LoadResult { Loaded, Rebuild, Unavailable };
+enum class IdentityMode { Reject, RecoveryOnly, VerifySources };
+struct IdentityOptions {
+  IdentityMode mode = IdentityMode::Reject;
+  publisherFontManifest::Resolve resolve = nullptr;
+  void* context = nullptr;
+};
 struct Header {
   uint16_t pageCount = 0;
   bool partial = false;
   uint32_t partialBytesConsumed = 0;
   uint32_t partialTotalBytes = 0;
   uint8_t version = 0;
+  bool recoveryOnly = false;
 };
 
 // A complete cache covers the chapter. Prefer a peer partial only if it
@@ -111,8 +119,12 @@ bool stampSectionSlot(File& file, uint8_t version) {
 // seek is ambiguous; the caller must not replace or delete the old cache.
 template <typename File>
 LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version, uint8_t partialVersion, Header& out,
-                      bool ignoreLayout = false, bool ignoreGeneration = false) {
+                      bool ignoreLayout = false, bool ignoreGeneration = false, IdentityOptions identity = {}) {
   static_assert(sizeof(bool) == sizeof(uint8_t));
+  out.recoveryOnly = identity.mode == IdentityMode::RecoveryOnly;
+  if ((identity.mode == IdentityMode::RecoveryOnly && (!ignoreLayout || !ignoreGeneration)) ||
+      (identity.mode == IdentityMode::VerifySources && (ignoreLayout || ignoreGeneration)))
+    return LoadResult::Unavailable;
   const size_t headerBytes = headerSize(version);
   std::array<uint8_t, HEADER_SIZE> bytes{};
   const int bytesRead = file.read(bytes.data(), headerBytes);
@@ -128,6 +140,8 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   ReaderRenderSpec cached;
   uint8_t extraSpacing = 0, hyphenation = 0, embeddedStyle = 0, focus = 0;
   uint32_t lut = 0, anchors = 0, paragraphs = 0, listItems = 0, visible = 0;
+  uint8_t identityFlag = 0;
+  uint32_t identityOffset = 0, identityLength = 0;
   read(fileVersion);
   out.version = fileVersion;
   read(cached.fontId);
@@ -149,14 +163,14 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     uint8_t layoutRevision = 0;
     read(layoutRevision);
     if (!ignoreGeneration && layoutRevision != READER_LAYOUT_REVISION) return LoadResult::Rebuild;
-    uint8_t shapedFlags = 0;
-    uint32_t shapedOffset = 0, shapedLength = 0;
-    read(shapedFlags);
-    read(shapedOffset);
-    read(shapedLength);
-    // Do not decode or overwrite shaped pages until their font manifest is
-    // available and verified by the corresponding renderer implementation.
-    if (shapedFlags || shapedOffset || shapedLength) return LoadResult::Unavailable;
+    read(identityFlag);
+    read(identityOffset);
+    read(identityLength);
+    if (identityFlag != 0 && identityFlag != 1) return LoadResult::Unavailable;
+    if (!identityFlag && (identityOffset || identityLength)) return LoadResult::Unavailable;
+    if (identityFlag && (identity.mode == IdentityMode::Reject ||
+                         (identity.mode == IdentityMode::VerifySources && !identity.resolve)))
+      return LoadResult::Unavailable;
   }
   read(out.pageCount);
   read(lut);
@@ -182,8 +196,17 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   if (lut < headerBytes || lut > anchors || anchors > paragraphs || paragraphs > listItems || listItems > visible ||
       visible > end || anchors - lut != out.pageCount * sizeof(uint32_t) || paragraphs - anchors < sizeof(uint16_t) ||
       listItems - paragraphs != (out.pageCount + 1u) * sizeof(uint16_t) ||
-      visible - listItems != out.pageCount * sizeof(uint16_t) || end - visible != visibleBytes + trailerBytes)
+      visible - listItems != out.pageCount * sizeof(uint16_t))
     return LoadResult::Unavailable;
+  const uint64_t payloadEnd = uint64_t(visible) + visibleBytes + trailerBytes;
+  if (identityFlag) {
+    constexpr size_t MAX_IDENTITY_BYTES = publisherFontIdentity::HEADER_BYTES + publisherFontManifest::HEADER_BYTES +
+                                          publisherFontManifest::MAX_ENTRIES * publisherFontManifest::ENTRY_BYTES;
+    if (identityOffset != payloadEnd || identityLength > MAX_IDENTITY_BYTES ||
+        uint64_t(identityOffset) + identityLength != end) return LoadResult::Unavailable;
+  } else if (payloadEnd != end) {
+    return LoadResult::Unavailable;
+  }
   if (out.partial) {
     if (!out.pageCount || !file.seek(visible + visibleBytes)) return LoadResult::Unavailable;
     uint32_t values[2];
@@ -191,6 +214,17 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     if (values[0] > values[1]) return LoadResult::Unavailable;
     out.partialBytesConsumed = values[0];
     out.partialTotalBytes = values[1];
+  }
+  if (identityFlag) {
+    if (!file.seek(identityOffset)) return LoadResult::Unavailable;
+    const auto readIdentity = [](void* context, uint8_t* data, size_t count) {
+      return static_cast<File*>(context)->read(data, count) == static_cast<int>(count);
+    };
+    const auto result = identity.mode == IdentityMode::RecoveryOnly
+        ? publisherFontIdentity::inspectForRecovery(readIdentity, &file, identityLength)
+        : publisherFontIdentity::validate(readIdentity, &file, identityLength, identity.resolve, identity.context);
+    if (result == publisherFontManifest::Result::Changed) return LoadResult::Rebuild;
+    if (result != publisherFontManifest::Result::Valid) return LoadResult::Unavailable;
   }
   return LoadResult::Loaded;
 }

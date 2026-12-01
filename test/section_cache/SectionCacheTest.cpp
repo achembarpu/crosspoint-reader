@@ -151,6 +151,115 @@ TEST(SectionCacheHeader, UnknownShapingExtensionIsUnavailableEvenForRecoveryInsp
   }
 }
 
+namespace {
+File publisherFixture(const ReaderRenderSpec& spec, bool partial) {
+  File file = fixture(spec, partial);
+  file.data[39] = 1;
+  const uint32_t offset = static_cast<uint32_t>(file.data.size());
+  const uint32_t length = 2 + 2 + publisherFontManifest::ENTRY_BYTES;
+  std::memcpy(file.data.data() + 40, &offset, sizeof(offset));
+  std::memcpy(file.data.data() + 44, &length, sizeof(length));
+  file.data.insert(file.data.end(), {1, 1, 1, 1, 1, 0, 0});
+  file.data.insert(file.data.end(), publisherFontManifest::DIGEST_BYTES, 0x5a);
+  return file;
+}
+struct IdentityResolver {
+  bool changed = false;
+  bool unavailable = false;
+  static publisherFontManifest::ResolveResult resolve(void* ctx, uint8_t family, uint8_t style, uint8_t& face,
+                                                       publisherFontManifest::Digest& digest) {
+    auto& self = *static_cast<IdentityResolver*>(ctx);
+    if (self.unavailable || family != 1 || style != 0) return publisherFontManifest::ResolveResult::Unavailable;
+    face = self.changed ? 1 : 0;
+    digest.fill(0x5a);
+    return publisherFontManifest::ResolveResult::Available;
+  }
+  sectionCache::IdentityOptions verified() { return {sectionCache::IdentityMode::VerifySources, resolve, this}; }
+};
+}  // namespace
+
+TEST(SectionCacheHeader, PublisherIdentityRequiresVerifiedSourceBeforePageUse) {
+  ReaderRenderSpec spec;
+  IdentityResolver resolver;
+  sectionCache::Header header;
+  auto mismatched = publisherFixture(spec, false);
+  ++spec.fontId;
+  EXPECT_EQ(sectionCache::readHeader(mismatched, spec, 80, 202, header, true, false, resolver.verified()),
+            sectionCache::LoadResult::Unavailable);
+  --spec.fontId;
+  mismatched = publisherFixture(spec, false);
+  spec.cssGeneration[0] = 1;
+  EXPECT_EQ(sectionCache::readHeader(mismatched, spec, 80, 202, header, false, true, resolver.verified()),
+            sectionCache::LoadResult::Unavailable);
+  spec.cssGeneration[0] = 0;
+  for (bool partial : {false, true}) {
+    auto file = publisherFixture(spec, partial);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header), sectionCache::LoadResult::Unavailable);
+    file = publisherFixture(spec, partial);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Loaded);
+    EXPECT_FALSE(header.recoveryOnly);
+    EXPECT_EQ(header.partial, partial);
+    resolver.changed = true;
+    file = publisherFixture(spec, partial);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Rebuild);
+    resolver.changed = false;
+    resolver.unavailable = true;
+    file = publisherFixture(spec, partial);
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Unavailable);
+    resolver.unavailable = false;
+  }
+}
+
+TEST(SectionCacheHeader, PublisherRecoveryIsExplicitAndChecksIdentityStructure) {
+  ReaderRenderSpec spec;
+  spec.cssGeneration[0] = 1;
+  sectionCache::Header header;
+  const sectionCache::IdentityOptions recovery{sectionCache::IdentityMode::RecoveryOnly};
+  auto withoutIdentity = fixture(spec, false);
+  EXPECT_EQ(sectionCache::readHeader(withoutIdentity, spec, 80, 202, header, true, true, recovery),
+            sectionCache::LoadResult::Loaded);
+  EXPECT_TRUE(header.recoveryOnly);
+  auto file = publisherFixture(spec, false);
+  spec.cssGeneration[0] = 2;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true, recovery), sectionCache::LoadResult::Loaded);
+  EXPECT_TRUE(header.recoveryOnly);
+  file = publisherFixture(spec, false);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, true, recovery), sectionCache::LoadResult::Unavailable);
+  file = publisherFixture(spec, false);
+  file.data.back() ^= 1; // Digest contents need not match while recovering a source anchor.
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true, recovery), sectionCache::LoadResult::Loaded);
+  file = publisherFixture(spec, false);
+  file.data[file.data.size() - publisherFontManifest::DIGEST_BYTES - 1] = 0xff; // no face with nonzero digest
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true, recovery), sectionCache::LoadResult::Unavailable);
+}
+
+TEST(SectionCacheHeader, PublisherIdentityRejectsMalformedBoundsAndReadFailures) {
+  ReaderRenderSpec spec;
+  IdentityResolver resolver;
+  sectionCache::Header header;
+  for (size_t field : {39u, 40u, 44u}) {
+    auto file = publisherFixture(spec, false);
+    file.data[field] ^= 0x40;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()),
+              sectionCache::LoadResult::Unavailable) << field;
+  }
+  auto file = publisherFixture(spec, false);
+  file.data.push_back(0);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()), sectionCache::LoadResult::Unavailable);
+  file = publisherFixture(spec, false);
+  file.data.resize(file.data.size() - 1);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()), sectionCache::LoadResult::Unavailable);
+  file = publisherFixture(spec, false);
+  file.failSeek = true;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()), sectionCache::LoadResult::Unavailable);
+  file = publisherFixture(spec, false);
+  file.failReadAt = 1;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, resolver.verified()), sectionCache::LoadResult::Unavailable);
+}
+
 TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {
   ReaderRenderSpec spec;
   auto file = fixture(spec, false);
@@ -167,6 +276,10 @@ TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {
   sectionCache::Header header;
   EXPECT_EQ(sectionCache::readHeader(file, spec, 79, 203, header, true), sectionCache::LoadResult::Loaded);
   EXPECT_EQ(header.pageCount, 2);
+  ASSERT_TRUE(file.seek(0));
+  const sectionCache::IdentityOptions recovery{sectionCache::IdentityMode::RecoveryOnly};
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 79, 203, header, true, true, recovery), sectionCache::LoadResult::Loaded);
+  EXPECT_TRUE(header.recoveryOnly);
 }
 
 TEST(SectionCacheHeader, PreviousLayoutVersionsAreRebuilt) {
