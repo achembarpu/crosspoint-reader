@@ -76,6 +76,10 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+#if FREEINK_DEVICE_EEGO_A4
+  // The caller holds RenderLock. The driver enforces the post-refresh delay.
+  void controllerIdle() { einkDisplay.controllerIdle(); }
+#endif
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

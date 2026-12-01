@@ -948,6 +948,12 @@ void loop() {
     // USB Drive handed the raw SD card to the host. Do not run screenshots,
     // sleep, shortcuts, or normal navigation while its filesystem is detached.
     activityManager.loop();
+#if FREEINK_DEVICE_EEGO_A4
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock()) display.controllerIdle();
+    }
+#endif
     if (activityManager.preventAutoSleep()) {
       powerManager.setPowerSaving(false);
       delay(10);
@@ -1191,6 +1197,9 @@ void loop() {
       delay(10);
       return;
     }
+#if FREEINK_DEVICE_EEGO_A4
+    display.controllerIdle();
+#endif
     skipLoopDelay = activityManager.skipLoopDelay();
   }
 
