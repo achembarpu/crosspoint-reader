@@ -13,11 +13,19 @@ method = source[start:end].replace("EpubReaderActivity::", "Reader::")
 launch_start = source.index("  CrossPointPosition localPos = getCurrentPosition();", source.index("bool EpubReaderActivity::launchKOReaderSync()"))
 launch_end = source.index("  SavedProgressPosition localKoPos;", launch_start)
 launch_guard = source[launch_start:launch_end]
+popup_start = source.index("    GUI.drawPopup(renderer,", source.index("const auto showPendingSyncSaveError"))
+popup_end = source.index("\n", popup_start)
+popup = source[popup_start:popup_end]
 harness = r'''
 #include <SyncPositionGuard.h>
 #include <cassert>
 #include <optional>
+#include <string>
 #define LOG_ERR(...)
+enum class StrId { STR_READING_PROGRESS_UNAVAILABLE, STR_SAVE_PROGRESS_FAILED };
+const char* translate(StrId id) { return id == StrId::STR_READING_PROGRESS_UNAVAILABLE ? "unavailable" : "save failed"; }
+#define tr(id) translate(StrId::id)
+struct Gui { const char* message = nullptr; void drawPopup(int, const char* value) { message = value; } } GUI;
 struct Section {
   int currentPage = 2, pageCount = 10;
   bool paragraphFails = false, offsetFails = false;
@@ -38,9 +46,13 @@ struct Reader {
   bool currentPageUnanchoredImage = false, cachedUnanchoredImage = false;
   std::optional<int> currentPageImagePosition, cachedImagePosition;
   bool pendingSyncPositionUnavailable = false;
+  int renderer = 0;
   int updates = 0, writes = 0;
   void requestUpdate() { ++updates; }
   CrossPointPosition getCurrentPosition() const;
+  void popup(bool positionUnavailable) {
+''' + popup + r'''
+  }
   bool startSync() {
 ''' + launch_guard + r'''    ++writes;
     return true;
@@ -63,6 +75,8 @@ int main() {
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Rebuild));
   assert(reader.startSync() && reader.pendingSyncPositionUnavailable && reader.updates == 1 && reader.writes == 0);
+  reader.popup(true); assert(std::string(GUI.message) == "unavailable");
+  reader.popup(false); assert(std::string(GUI.message) == "save failed");
   section.offsetFails = false;
   assert(reader.startSync() && reader.writes == 1);
 }

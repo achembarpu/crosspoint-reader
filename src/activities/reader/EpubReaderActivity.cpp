@@ -2142,7 +2142,7 @@ void EpubReaderActivity::renderBook() {
     const bool positionUnavailable = pendingSyncPositionUnavailable;
     pendingSyncSaveError = false;
     pendingSyncPositionUnavailable = false;
-    GUI.drawPopup(renderer, tr(positionUnavailable ? STR_READING_PROGRESS_UNAVAILABLE : STR_SAVE_PROGRESS_FAILED));
+    GUI.drawPopup(renderer, positionUnavailable ? tr(STR_READING_PROGRESS_UNAVAILABLE) : tr(STR_SAVE_PROGRESS_FAILED));
   };
 
   const auto showBuildError = [this](const char* message = nullptr) {
@@ -2900,7 +2900,7 @@ void EpubReaderActivity::onEndOfBookRendered() {
     const bool positionUnavailable = pendingSyncPositionUnavailable;
     pendingSyncSaveError = false;
     pendingSyncPositionUnavailable = false;
-    GUI.drawPopup(renderer, tr(positionUnavailable ? STR_READING_PROGRESS_UNAVAILABLE : STR_SAVE_PROGRESS_FAILED));
+    GUI.drawPopup(renderer, positionUnavailable ? tr(STR_READING_PROGRESS_UNAVAILABLE) : tr(STR_SAVE_PROGRESS_FAILED));
   }
 }
 
