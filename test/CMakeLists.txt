@@ -112,6 +112,7 @@ add_subdirectory(checked_directory)
 add_subdirectory(transfer_replace)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME EpubArchiveReuse COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_epub_archive_reuse.py)
 add_test(NAME GitBranchVersion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_git_branch_version.py)
 add_test(NAME LyraProgressDraw COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_lyra_progress_draw.py)
 add_test(NAME EegoDisplayIdle COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_display_idle.py)
