@@ -129,6 +129,7 @@ add_test(NAME VectorFontIdentity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_S
 add_test(NAME ImageOps COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
   "CXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1}"
   ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/image_ops/run_image_ops.py)
+add_test(NAME GitBranchVersion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_git_branch_version.py)
 add_test(NAME EegoDisplayIdle COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_display_idle.py)
 add_test(NAME EegoImageFullTone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_image_full_tone.py)
 add_test(NAME transfer_callbacks COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_transfer_callbacks.py)
