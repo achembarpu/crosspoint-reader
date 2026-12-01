@@ -42,6 +42,7 @@
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
+#include "PluginWebMetadata.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
@@ -1974,31 +1975,53 @@ bool CrossPointWebServer::rejectIfPluginsDisabled() const {
   return true;
 }
 
-// GET /api/plugins -> [{ "name", "title", "mount" }, ...]. Only plugins with a
-// plugin.js are listed (the page loads it); optional manifest.json supplies the
-// title and mount point.
+// GET /api/plugins -> all installed plugins, including native-only plugins.
+// Browser hosts check hasPluginJs before loading a script.
 void CrossPointWebServer::handlePluginList() const {
-  JsonDocument doc;
-  JsonArray arr = doc.to<JsonArray>();
-
-  for (const auto& e : PluginLocations::scanPlugins()) {
-    if (!e.hasPluginJs) continue;
-    JsonObject obj = arr.add<JsonObject>();
-    obj["name"] = e.name;
-    obj["dir"] = e.dir;         // the plugin keeps its own files here
-    obj["title"] = e.name;      // overridden by manifest below
-    obj["mount"] = "settings";  // default mount point
-    std::string manifest;
-    if (e.hasManifest && Storage.readFileToString("WEB", e.dir + "/manifest.json", 64 * 1024, manifest)) {
-      JsonDocument m;
-      if (deserializeJson(m, manifest) == DeserializationError::Ok) {
-        if (m["title"].is<const char*>()) obj["title"] = m["title"];
-        if (m["mount"].is<const char*>()) obj["mount"] = m["mount"];
-      }
-    }
+  struct ListContext {
+    WebServer* server;
+    bool first;
+  };
+  ListContext context{server.get(), true};
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "application/json", "");
+  server->sendContent("[");
+  const bool completed = PluginLocations::visitPlugins(
+      +[](const PluginLocations::Entry& e, void* opaque) {
+        auto& ctx = *static_cast<ListContext*>(opaque);
+        if (!safeComponent(String(e.name.c_str()))) return true;
+        PluginWebMetadata::BudgetAllocator budget(8192);
+        JsonDocument doc(&budget);
+        JsonObject obj = doc.to<JsonObject>();
+        obj["name"] = e.name;
+        obj["dir"] = e.dir;
+        obj["title"] = e.name;
+        obj["mount"] = "settings";
+        obj["hasPluginJs"] = e.hasPluginJs;
+        const auto applyMetadata = [&](const char* name, size_t maxBytes) {
+          HalFile file;
+          if (Storage.openFileForRead("WEB", e.dir + "/" + name, file)) PluginWebMetadata::apply(file, maxBytes, obj);
+        };
+        if (e.hasManifest) applyMetadata("manifest.json", 64 * 1024);
+        if (e.hasDevice) applyMetadata("device.json", 8192);
+        if (doc.overflowed()) return false;
+        String output;
+        if (!output.reserve(measureJson(doc))) return false;
+        serializeJson(doc, output);
+        if (!ctx.first) ctx.server->sendContent(",");
+        ctx.first = false;
+        ctx.server->sendContent(output);
+        resetTaskWatchdogIfSubscribed();
+        return true;
+      },
+      &context);
+  if (!completed) {
+    LOG_ERR("WEB", "OOM: plugin list");
+    server->client().stop();  // Leave an incomplete JSON response for the caller to reject.
+    return;
   }
-
-  sendJson(doc);
+  server->sendContent("]");
+  server->sendContent("");
 }
 
 // GET /plugin?name=<plugin>&file=<file> -> serve /.crosspoint/plugins/<plugin>/<file>

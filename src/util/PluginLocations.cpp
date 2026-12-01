@@ -1,6 +1,8 @@
 #include "PluginLocations.h"
 
 #include <HalStorage.h>
+#include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 
@@ -47,6 +49,42 @@ std::vector<Entry> scanPlugins() {
                                }),
                 plugins.end());
   return plugins;
+}
+
+bool visitPlugins(const Visitor visitor, void* context) {
+  if (!SETTINGS.pluginsEnabled) return true;
+  const auto name = makeUniqueNoThrow<char[]>(128);
+  if (!name) {
+    LOG_ERR("PLUG", "OOM: 128-byte plugin name");
+    return false;
+  }
+  for (size_t r = 0; r < ROOT_COUNT; r++) {
+    HalFile root = Storage.open(ROOTS[r]);
+    if (!root || !root.isDirectory()) continue;
+    for (HalFile entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+      if (!entry.isDirectory()) continue;
+      if (entry.getName(name.get(), 128) == 0 || name[0] == '.') continue;
+      bool shadowed = false;
+      for (size_t prior = 0; prior < r; ++prior) {
+        if (Storage.exists((std::string(ROOTS[prior]) + "/" + name.get()).c_str())) {
+          shadowed = true;
+          break;
+        }
+      }
+      if (shadowed) continue;
+      Entry plugin;
+      plugin.name = name.get();
+      plugin.dir = std::string(ROOTS[r]) + "/" + name.get();
+      plugin.hasPluginJs = Storage.exists((plugin.dir + "/plugin.js").c_str());
+      plugin.hasDevice = Storage.exists((plugin.dir + "/device.json").c_str());
+      plugin.hasManifest = Storage.exists((plugin.dir + "/manifest.json").c_str());
+      if (!isDiscoverableEntry(isPluginQuarantined(plugin.dir), plugin.hasPluginJs, plugin.hasDevice,
+                               plugin.hasManifest))
+        continue;
+      if (!visitor(plugin, context)) return false;
+    }
+  }
+  return true;
 }
 
 bool anyPluginInstalledOnDisk() {
