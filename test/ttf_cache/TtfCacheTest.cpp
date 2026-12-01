@@ -12,6 +12,24 @@
 #include "Utf8.h"
 #include "esp_heap_caps.h"
 
+namespace {
+int failTtfNewAfter = -1;
+}
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  if (size == sizeof(TtfEpdFont) && failTtfNewAfter >= 0) {
+    if (failTtfNewAfter-- == 0) {
+      failTtfNewAfter = -1;
+      return nullptr;
+    }
+  }
+  try {
+    return ::operator new(size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void operator delete(void* pointer, const std::nothrow_t&) noexcept { ::operator delete(pointer); }
+
 extern "C" void* fiFontMalloc(size_t size) {
   ++ttfTest::allocations;
   auto* block = static_cast<size_t*>(std::malloc(size + sizeof(size_t)));
@@ -769,4 +787,39 @@ TEST_F(TtfCacheTest, ColdFacesResolveEveryRecordedStyleAndFallback) {
   EXPECT_EQ(validate(), shapedFontManifest::Result::Changed);
   cold.fallback = nullptr;
   EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
+}
+
+TEST_F(TtfCacheTest, ShapingFamilyPreparationIsAtomicAcrossBorrowingVariants) {
+  std::vector<uint8_t> source(4097, 0x52);
+  TtfEpdFont master, first, second;
+  master.addResidentSource(TtfEpdFont::Regular, source.data(), source.size());
+  ASSERT_TRUE(master.load(14, true, 8192, 128));
+  ASSERT_TRUE(first.loadVariantOf(master, 10, true, 4096, 64));
+  ASSERT_TRUE(second.loadVariantOf(master, 18, true, 16384, 256));
+  TtfEpdFont* variants[] = {&first, &second};
+  std::unique_ptr<TtfEpdFont> replacement, staged[2];
+  shapedFontIdentity::Digest regular, style;
+  regular.fill(0xa5);
+  style.fill(0x5a);
+  const auto beforeRegular = regular, beforeStyle = style;
+  failTtfNewAfter = 2;  // Master and first variant succeed; second fails.
+  EXPECT_FALSE(master.prepareShapedFamily(0, variants, 2, replacement, staged, regular, style));
+  EXPECT_EQ(failTtfNewAfter, -1);
+  EXPECT_EQ(replacement, nullptr);
+  EXPECT_EQ(staged[0], nullptr);
+  EXPECT_EQ(staged[1], nullptr);
+  EXPECT_EQ(regular, beforeRegular);
+  EXPECT_EQ(style, beforeStyle);
+  shapedFontIdentity::Digest oldIdentity{};
+  EXPECT_TRUE(first.shapedFaceIdentity(0, oldIdentity));
+  EXPECT_TRUE(second.shapedFaceIdentity(0, oldIdentity));
+  ASSERT_TRUE(master.prepareShapedFamily(0, variants, 2, replacement, staged, regular, style));
+  ASSERT_NE(replacement, nullptr);
+  ASSERT_NE(staged[0], nullptr);
+  ASSERT_NE(staged[1], nullptr);
+  shapedFontIdentity::Digest firstIdentity{}, secondIdentity{};
+  ASSERT_TRUE(staged[0]->shapedFaceIdentity(0, firstIdentity));
+  ASSERT_TRUE(staged[1]->shapedFaceIdentity(0, secondIdentity));
+  EXPECT_EQ(firstIdentity, regular);
+  EXPECT_EQ(secondIdentity, regular);
 }

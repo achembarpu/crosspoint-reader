@@ -843,6 +843,42 @@ bool TtfEpdFont::prepareShapedReplacement(uint8_t style, std::unique_ptr<TtfEpdF
   return true;
 }
 
+bool TtfEpdFont::prepareShapedFamily(uint8_t style, TtfEpdFont* const* variants, size_t count,
+                                     std::unique_ptr<TtfEpdFont>& replacement,
+                                     std::unique_ptr<TtfEpdFont>* replacements,
+                                     shapedFontIdentity::Digest& regularDigest,
+                                     shapedFontIdentity::Digest& styleDigest) const {
+  if (replacement || count > MAX_SHAPED_VARIANTS || (count && (!variants || !replacements))) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!variants[i] || variants[i]->master_ != this || replacements[i]) return false;
+    for (size_t j = 0; j < i; ++j)
+      if (variants[i] == variants[j]) return false;
+  }
+  std::unique_ptr<TtfEpdFont> master;
+  std::unique_ptr<TtfEpdFont> staged[MAX_SHAPED_VARIANTS];
+  shapedFontIdentity::Digest regular{}, selected{}, regularAfter{}, selectedAfter{};
+  if (!prepareShapedReplacement(style, master, regular, selected)) return false;
+  for (size_t i = 0; i < count; ++i) {
+    staged[i].reset(new (std::nothrow) TtfEpdFont());
+    const Face& oldRegular = variants[i]->faces_[Regular];
+    if (!staged[i] || !staged[i]->loadVariantOf(*master, variants[i]->pointSize_, oldRegular.twoBit, oldRegular.cap,
+                                                oldRegular.maxGlyphs))
+      return false;
+    staged[i]->usePrivateShapingFaces();
+  }
+  if (!master->shapedFaceIdentity(Regular, regularAfter)) return false;
+  if (master->faces_[Regular].srcIndex == master->faces_[style].srcIndex)
+    selectedAfter = regularAfter;
+  else if (!master->shapedFaceIdentity(style, selectedAfter))
+    return false;
+  if (regular != regularAfter || selected != selectedAfter) return false;
+  for (size_t i = 0; i < count; ++i) replacements[i] = std::move(staged[i]);
+  replacement = std::move(master);
+  regularDigest = regular;
+  styleDigest = selected;
+  return true;
+}
+
 bool TtfEpdFont::build(const char* utf8, const uint8_t style, const bool glyphTokens) {
   if (!loaded_ || style >= 4) return false;
   flushFace(faces_[style]);

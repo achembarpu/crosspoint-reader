@@ -89,6 +89,12 @@ class TtfEpdFont {
   bool prepareShapedReplacement(uint8_t style, std::unique_ptr<TtfEpdFont>& replacement,
                                 shapedFontIdentity::Digest& regularDigest,
                                 shapedFontIdentity::Digest& styleDigest) const;
+  static constexpr size_t MAX_SHAPED_VARIANTS = 8;
+  // Prepare a master and every borrowed variant as one transaction. All output
+  // slots must be empty; none are filled unless every replacement succeeds.
+  bool prepareShapedFamily(uint8_t style, TtfEpdFont* const* variants, size_t count,
+                           std::unique_ptr<TtfEpdFont>& replacement, std::unique_ptr<TtfEpdFont>* replacements,
+                           shapedFontIdentity::Digest& regularDigest, shapedFontIdentity::Digest& styleDigest) const;
   // Refreshed faces must not share shaping tables through the short head hash.
   void usePrivateShapingFaces();
 
