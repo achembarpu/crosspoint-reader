@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "SectionCacheHeader.h"
 #include "ShapedFontIdentity.h"
 #include "ShapedFontManifest.h"
 
@@ -344,4 +345,94 @@ TEST(ShapedFontManifest, CollectorWritesAValidatedManifestAndReportsShortWrites)
   Sink untouched;
   EXPECT_FALSE(shapedFontManifest::write(empty, write, &untouched));
   EXPECT_TRUE(untouched.bytes.empty());
+}
+
+TEST(ShapedFontManifest, SectionHeaderChecksRealManifestBeforeExposingCachedPages) {
+  struct File {
+    std::vector<uint8_t> bytes;
+    size_t cursor = 0;
+    int read(void* output, size_t count) {
+      if (cursor > bytes.size() || count > bytes.size() - cursor) return -1;
+      memcpy(output, bytes.data() + cursor, count);
+      cursor += count;
+      return count;
+    }
+    bool seek(size_t at) {
+      if (at > bytes.size()) return false;
+      cursor = at;
+      return true;
+    }
+    size_t size() const { return bytes.size(); }
+  } file;
+  const auto append = [&](const auto& value) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&value);
+    file.bytes.insert(file.bytes.end(), p, p + sizeof(value));
+  };
+  ReaderRenderSpec spec;
+  const uint32_t lut = sectionCache::HEADER_SIZE, anchors = lut + 4, paragraphs = anchors + 2,
+                 listItems = paragraphs + 4, visible = listItems + 2, manifestOffset = visible + 4,
+                 manifestLength = shapedFontManifest::HEADER_BYTES + shapedFontManifest::ENTRY_BYTES;
+  append(uint8_t(80));
+  append(spec.fontId);
+  append(spec.lineCompression);
+  append(spec.extraParagraphSpacing);
+  append(spec.paragraphIndentSpaces);
+  append(spec.paragraphAlignment);
+  append(spec.viewportWidth);
+  append(spec.viewportHeight);
+  append(spec.hyphenationEnabled);
+  append(spec.embeddedStyle);
+  append(spec.imageRendering);
+  append(spec.focusReadingEnabled);
+  append(spec.characterSpacing);
+  append(spec.wordSpacingPercent);
+  append(spec.cssGeneration);
+  append(READER_LAYOUT_REVISION);
+  append(sectionCache::HAS_SHAPED_MANIFEST);
+  append(manifestOffset);
+  append(manifestLength);
+  append(uint16_t(1));
+  append(lut);
+  append(anchors);
+  append(paragraphs);
+  append(listItems);
+  append(visible);
+  ASSERT_EQ(file.bytes.size(), sectionCache::HEADER_SIZE);
+  file.bytes.resize(manifestOffset);
+  Manifest source;
+  source.current.push_back({42, 0, {}});
+  source.current[0].digest[0] = 77;
+  shapedFontManifest::Collector collector;
+  ASSERT_TRUE(collector.record(42, 0, resolveManifest, &source));
+  const auto write = [](void* context, const uint8_t* bytes, size_t count) {
+    auto& output = *static_cast<File*>(context);
+    output.bytes.insert(output.bytes.end(), bytes, bytes + count);
+    return true;
+  };
+  ASSERT_TRUE(shapedFontManifest::write(collector, write, &file));
+  const auto validate = [](File& input, uint32_t offset, uint32_t length, void* context) {
+    const auto read = [](void* fileContext, uint64_t position, uint8_t* out, size_t count) {
+      auto& f = *static_cast<File*>(fileContext);
+      return position <= SIZE_MAX && f.seek(position) && f.read(out, count) == static_cast<int>(count);
+    };
+    switch (shapedFontManifest::validate(read, &input, offset, length, resolveManifest, context)) {
+      case shapedFontManifest::Result::Valid:
+        return sectionCache::LoadResult::Loaded;
+      case shapedFontManifest::Result::Changed:
+        return sectionCache::LoadResult::Rebuild;
+      default:
+        return sectionCache::LoadResult::Unavailable;
+    }
+  };
+  sectionCache::Header header;
+  ASSERT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validate, &source),
+            sectionCache::LoadResult::Loaded);
+  source.current[0].digest[0] ^= 1;
+  file.cursor = 0;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validate, &source),
+            sectionCache::LoadResult::Rebuild);
+  source.failResolve = true;
+  file.cursor = 0;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validate, &source),
+            sectionCache::LoadResult::Unavailable);
 }
