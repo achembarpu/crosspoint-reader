@@ -9,11 +9,14 @@
 namespace sectionCache {
 
 constexpr size_t LEGACY_HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) + sizeof(bool) + sizeof(uint8_t) +
-                                      sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(bool) + sizeof(bool) +
-                                      sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 + sizeof(int8_t) +
-                                      sizeof(uint8_t) + sizeof(uint8_t);
+                                      sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(bool) +
+                                      sizeof(bool) + sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 +
+                                      sizeof(int8_t) + sizeof(uint8_t) + sizeof(uint8_t);
 constexpr size_t GENERATION_BYTES = 16;
-constexpr size_t HEADER_SIZE = LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION);
+constexpr size_t SHAPED_IDENTITY_BYTES = sizeof(uint8_t) + 2 * sizeof(uint32_t);
+constexpr uint8_t HAS_SHAPED_MANIFEST = 1;
+constexpr size_t HEADER_SIZE =
+    LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) + SHAPED_IDENTITY_BYTES;
 
 // v80 and its partial sentinel are the first generation-bound headers.
 constexpr size_t headerSize(uint8_t version) {
@@ -25,7 +28,7 @@ constexpr size_t headerSize(uint8_t version) {
 // an extra stack frame on embedded targets.
 template <typename File>
 __attribute__((always_inline)) inline bool seekToPage(File& file, uint32_t page, uint32_t& visibleTextOffset,
-                                                    size_t headerBytes = HEADER_SIZE) {
+                                                      size_t headerBytes = HEADER_SIZE) {
   const size_t fileSize = file.size();
   uint32_t offsets[5];
   if (!file.seek(headerBytes - sizeof(offsets)) ||
@@ -61,6 +64,12 @@ __attribute__((always_inline)) inline bool readVisibleTextHeader(File& file, uin
   if (fileSize < headerBytes || file.read(header, headerBytes) != static_cast<int>(headerBytes) ||
       (header[0] != version && header[0] != partialVersion))
     return false;
+  if (headerBytes == HEADER_SIZE) {
+    constexpr size_t flagsOffset = LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + GENERATION_BYTES +
+                                   sizeof(READER_LAYOUT_REVISION);
+    for (size_t i = 0; i < SHAPED_IDENTITY_BYTES; ++i)
+      if (header[flagsOffset + i] != 0) return false;
+  }
   std::memcpy(&out.pageCount, header + headerBytes - sizeof(uint32_t) * 5 - sizeof(uint16_t), sizeof(out.pageCount));
   std::memcpy(&out.tableOffset, header + headerBytes - sizeof(uint32_t), sizeof(out.tableOffset));
   out.partial = header[0] == partialVersion;
@@ -88,6 +97,8 @@ struct Header {
   uint32_t partialBytesConsumed = 0;
   uint32_t partialTotalBytes = 0;
   uint8_t version = 0;
+  uint32_t manifestOffset = 0;
+  uint32_t manifestLength = 0;
 };
 
 // A complete cache covers the chapter. Prefer a peer partial only if it
@@ -124,6 +135,9 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   ReaderRenderSpec cached;
   uint8_t extraSpacing = 0, hyphenation = 0, embeddedStyle = 0, focus = 0;
   uint32_t lut = 0, anchors = 0, paragraphs = 0, listItems = 0, visible = 0;
+  uint8_t identityFlags = 0;
+  out.manifestOffset = 0;
+  out.manifestLength = 0;
   read(fileVersion);
   out.version = fileVersion;
   read(cached.fontId);
@@ -145,6 +159,12 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     uint8_t layoutRevision = 0;
     read(layoutRevision);
     if (!ignoreGeneration && layoutRevision != READER_LAYOUT_REVISION) return LoadResult::Rebuild;
+    read(identityFlags);
+    read(out.manifestOffset);
+    read(out.manifestLength);
+    // No reader may expose a shaped section until it can resolve and verify
+    // every face. The writer does not yet publish these fields.
+    if (identityFlags != 0 || out.manifestOffset != 0 || out.manifestLength != 0) return LoadResult::Unavailable;
   }
   read(out.pageCount);
   read(lut);

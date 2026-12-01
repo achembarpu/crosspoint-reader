@@ -207,19 +207,19 @@ SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec
   if (cached.isDirectory()) return slot;
   slot.hasData = cached.size() != 0;
   slot.result = !slot.hasData ? LoadResult::Rebuild
-                : legacyOnly ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
-                             : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
-                                                        SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout,
-                                                        allowPrevious);
+                : legacyOnly
+                    ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
+                    : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION,
+                                               slot.header, ignoreLayout, allowPrevious);
   // Versions 78 and 79 use the same page encoding. Read them only for
   // recovery; a generated section must match all CSS generation bytes.
   if (allowPrevious && ignoreLayout && slot.hasData && slot.result == LoadResult::Rebuild) {
     if (!legacyOnly)
-      slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
-                                   : LoadResult::Unavailable;
+      slot.result =
+          cached.seek(0) ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true) : LoadResult::Unavailable;
     if (slot.result == LoadResult::Rebuild)
-      slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 78, 204, slot.header, true)
-                                   : LoadResult::Unavailable;
+      slot.result =
+          cached.seek(0) ? sectionCache::readHeader(cached, spec, 78, 204, slot.header, true) : LoadResult::Unavailable;
   }
   if (!cached.close()) slot.result = LoadResult::Unavailable;
   return slot;
@@ -274,15 +274,16 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
     LOG_DBG("SCT", "File not open for writing header");
     return false;
   }
-  static_assert(HEADER_SIZE == sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
-                                   sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
-                                   sizeof(spec.paragraphAlignment) + sizeof(spec.viewportWidth) +
-                                   sizeof(spec.viewportHeight) + sizeof(pageCount) + sizeof(spec.hyphenationEnabled) +
-                                   sizeof(spec.embeddedStyle) + sizeof(spec.imageRendering) +
-                                   sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
-                                   sizeof(spec.wordSpacingPercent) + sizeof(spec.cssGeneration) + sizeof(READER_LAYOUT_REVISION) + sizeof(uint32_t) + sizeof(uint32_t) +
-                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
-                "Header size mismatch");
+  static_assert(
+      HEADER_SIZE == sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
+                         sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
+                         sizeof(spec.paragraphAlignment) + sizeof(spec.viewportWidth) + sizeof(spec.viewportHeight) +
+                         sizeof(pageCount) + sizeof(spec.hyphenationEnabled) + sizeof(spec.embeddedStyle) +
+                         sizeof(spec.imageRendering) + sizeof(spec.focusReadingEnabled) +
+                         sizeof(spec.characterSpacing) + sizeof(spec.wordSpacingPercent) + sizeof(spec.cssGeneration) +
+                         sizeof(READER_LAYOUT_REVISION) + sectionCache::SHAPED_IDENTITY_BYTES + sizeof(uint32_t) +
+                         sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
+      "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
   return serialization::tryWritePod(file, SECTION_FILE_INCOMPLETE_VERSION) &&
@@ -298,8 +299,11 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
          serialization::tryWritePod(file, spec.focusReadingEnabled) &&
          serialization::tryWritePod(file, spec.characterSpacing) &&
          serialization::tryWritePod(file, spec.wordSpacingPercent) &&
-         serialization::tryWritePod(file, spec.cssGeneration) && serialization::tryWritePod(file, READER_LAYOUT_REVISION) &&
-         serialization::tryWritePod(file, pageCount) &&
+         serialization::tryWritePod(file, spec.cssGeneration) &&
+         serialization::tryWritePod(file, READER_LAYOUT_REVISION) &&
+         serialization::tryWritePod(file, static_cast<uint8_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
+         serialization::tryWritePod(file, static_cast<uint32_t>(0)) && serialization::tryWritePod(file, pageCount) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
@@ -575,8 +579,8 @@ bool Section::startBuild(const ReaderRenderSpec& requestedSpec, const std::funct
   ctx->contentBase = (lastSlash != std::string::npos) ? localPath.substr(0, lastSlash + 1) : "";
   ctx->imageBasePath = epub->getCachePath() + "/img_" + std::to_string(spineIndex) + "_";
 
-  if (spec.embeddedStyle && std::any_of(spec.cssGeneration.begin(), spec.cssGeneration.end(),
-                                        [](uint8_t value) { return value != 0; })) {
+  if (spec.embeddedStyle &&
+      std::any_of(spec.cssGeneration.begin(), spec.cssGeneration.end(), [](uint8_t value) { return value != 0; })) {
     ctx->cssParser = epub->getCssParser();
     if (ctx->cssParser) {
       // Do not hydrate one generation and stamp another if a concurrent
@@ -1117,7 +1121,8 @@ std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int pag
 
   uint32_t visibleTextOffset = 0;
   if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset,
-                                legacy ? sectionCache::LEGACY_HEADER_SIZE : HEADER_SIZE)) return nullptr;
+                                legacy ? sectionCache::LEGACY_HEADER_SIZE : HEADER_SIZE))
+    return nullptr;
   auto p = Page::deserialize(f, epub->getCachePath());
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
@@ -1176,9 +1181,9 @@ bool Section::hasUnresolvedBuildFile() const {
   const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
   const auto legacyBackup = makeSectionBackupPath(legacy);
   const auto legacyTemporary = legacy + ".part";
-  return !legacyBackup || (!storage.definitelyAbsentBoth(legacyBackup.get(), legacyTemporary.c_str()) &&
-                           (!storage.definitelyAbsent(legacyBackup.get()) ||
-                            !storage.definitelyAbsent(legacyTemporary.c_str())));
+  return !legacyBackup ||
+         (!storage.definitelyAbsentBoth(legacyBackup.get(), legacyTemporary.c_str()) &&
+          (!storage.definitelyAbsent(legacyBackup.get()) || !storage.definitelyAbsent(legacyTemporary.c_str())));
 }
 
 bool Section::isSectionDefinitelyAbsent() const {

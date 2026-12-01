@@ -60,7 +60,7 @@ def main() -> None:
     restored = read_saved_progress(cache / "progress.bin")
     page = int.from_bytes(restored[2:4], "little")
     current = published_section(cache, 0).read_bytes()
-    count = struct.unpack_from("<H", current, 39)[0]
+    count = struct.unpack_from("<H", current, 48)[0]
     table = struct.unpack_from("<I", current, 57)[0]
     if page >= count or table + count * 4 > len(current):
         raise RuntimeError("cannot inspect recovered section's visible-text table")
