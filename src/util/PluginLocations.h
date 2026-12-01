@@ -90,6 +90,11 @@ struct Entry {
 // The physical scan still uses root priority and direct child folders only.
 std::vector<Entry> scanPlugins();
 
+// Visit enabled, non-quarantined plugins one at a time in root order.
+// Returns false when the visitor stops; no list of names is retained.
+using Visitor = bool (*)(const Entry&, void*);
+bool visitPlugins(Visitor visitor, void* context);
+
 // Raw on-disk probes used only for migration/bootstrap UI. These ignore the
 // global Plugin System switch and installation quarantine so recovery can still
 // detect pre-existing or interrupted plugin directories.
