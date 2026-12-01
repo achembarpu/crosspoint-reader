@@ -29,6 +29,8 @@ class PublisherFontPrepass {
   uint8_t styles() const;
   size_t expatPeakBytes() const;
   size_t expatLiveBytes() const;
+  // Diagnostic: exact ancestor storage is released before font extraction.
+  size_t ancestorRetainedBytes() const;
 
  private:
   struct Impl;

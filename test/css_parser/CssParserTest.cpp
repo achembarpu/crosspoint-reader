@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "CssParser.h"
+#include "CssExactAncestors.h"
 #include "CssCacheTransaction.h"
 
 namespace fs = std::filesystem;
@@ -2124,6 +2125,103 @@ TEST_F(CssParserTest, PublisherPrepassConservativelyDiscoversRequestedStyles) {
   ASSERT_EQ(focus.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
             PublisherFontPrepass::Status::Complete);
   EXPECT_EQ(focus.styles(), 0xf);
+}
+
+TEST_F(CssParserTest, PublisherPrepassUsesExactAncestorsForCollidingClasses) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    "@font-face{font-family:A;src:url(a.ttf)}@font-face{font-family:B;src:url(b.ttf)}"
+                    ".qvfppvbfh p{font-family:A}.wccbhyexz p{font-family:B}"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.hasContextualRules());
+  const auto a = parser.publisherFonts()->findFamily("A");
+  const auto b = parser.publisherFonts()->findFamily("B");
+  ASSERT_NE(a, b);
+  const CssAncestor hashed[] = {CssParser::makeAncestor("div", "qvfppvbfh", "")};
+  EXPECT_EQ(parser.resolveStyle("p", "", "", hashed, 1).fontFamily, b); // Existing non-publisher behavior.
+  CssExactAncestors exact;
+  ASSERT_EQ(exact.push("div", "", "qvfppvbfh"), CssExactAncestors::Result::Ready);
+  CssStyle output;
+  ASSERT_TRUE(parser.resolvePublisherStyle("p", "", "", exact, 1, output));
+  EXPECT_EQ(output.fontFamily, a);
+  EXPECT_FALSE(parser.resolvePublisherStyle("p", "", "", exact, 0, output));
+  const std::string html = "<div class='qvfppvbfh'><p>text</p></div>";
+  PublisherFontPrepass pass(parser, false);
+  ASSERT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+            PublisherFontPrepass::Status::Complete);
+  EXPECT_EQ(pass.families(), uint64_t(1) << (a - 1));
+}
+
+TEST_F(CssParserTest, PublisherExactContextMatchesNestedChildAndCaseInsensitively) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face{font-family:A;src:url(a.ttf)} .outer > div.inner p{font-family:A}"),
+            CssParser::ParseResult::Complete);
+  CssExactAncestors exact;
+  ASSERT_EQ(exact.push("section", "", "OUTER"), CssExactAncestors::Result::Ready);
+  ASSERT_EQ(exact.push("DIV", "", "INNER"), CssExactAncestors::Result::Ready);
+  CssStyle output;
+  ASSERT_TRUE(parser.resolvePublisherStyle("p", "", "", exact, 2, output));
+  EXPECT_EQ(output.fontFamily, parser.publisherFonts()->findFamily("A"));
+  EXPECT_TRUE(exact.pop());
+  ASSERT_TRUE(parser.resolvePublisherStyle("p", "", "", exact, 1, output));
+  EXPECT_EQ(output.fontFamily, 0);
+}
+
+TEST_F(CssParserTest, PublisherPrepassWithoutContextDoesNotApplyAncestorLimits) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face{font-family:A;src:url(a.ttf)} p{font-family:A}"),
+            CssParser::ParseResult::Complete);
+  ASSERT_FALSE(parser.hasContextualRules());
+  std::string html;
+  for (int i = 0; i < 17; ++i) html += "<div class='a b c d e'>";
+  html += "<p>text</p>";
+  for (int i = 0; i < 17; ++i) html += "</div>";
+  PublisherFontPrepass pass(parser, false);
+  ASSERT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+            PublisherFontPrepass::Status::Complete);
+  EXPECT_NE(pass.families(), 0u);
+  EXPECT_EQ(pass.ancestorRetainedBytes(), 0u);
+}
+
+TEST_F(CssParserTest, PublisherPrepassRejectsUnrepresentableAncestorContext) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face{font-family:A;src:url(a.ttf)} div p{font-family:A}"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto oldCache = readCache();
+  std::string deep;
+  for (int i = 0; i < 17; ++i) deep += "<div>";
+  deep += "<p>text</p>";
+  for (int i = 0; i < 17; ++i) deep += "</div>";
+  for (const std::string input : {std::string("<div class='a b c d e'><p>text</p></div>"), deep}) {
+    PublisherFontPrepass pass(parser, false);
+    EXPECT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(input.data()), input.size(), true),
+              PublisherFontPrepass::Status::Unavailable);
+    EXPECT_EQ(pass.families(), 0u);
+    EXPECT_EQ(readCache(), oldCache);
+  }
+}
+
+TEST_F(CssParserTest, PublisherPrepassReleasesAncestorStorageBeforeFontLoading) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face{font-family:A;src:url(a.ttf)} div p{font-family:A}"),
+            CssParser::ParseResult::Complete);
+  const std::string start = "<div>", finish = "<p>text</p></div>";
+  for (bool valid : {false, true}) {
+    PublisherFontPrepass pass(parser, false);
+    ASSERT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(start.data()), start.size(), false),
+              PublisherFontPrepass::Status::Active);
+    EXPECT_GT(pass.ancestorRetainedBytes(), 0u);
+    const std::string tail = valid ? finish : "<p class='a b c d e'>text</p></div>";
+    EXPECT_EQ(pass.feed(reinterpret_cast<const uint8_t*>(tail.data()), tail.size(), true),
+              valid ? PublisherFontPrepass::Status::Complete : PublisherFontPrepass::Status::Unavailable);
+    EXPECT_EQ(pass.ancestorRetainedBytes(), 0u);
+    EXPECT_EQ(pass.expatLiveBytes(), 0u);
+  }
 }
 
 TEST_F(CssParserTest, PublisherPrepassMemoryFailureDiscardsPartialResultsAndCanRetry) {

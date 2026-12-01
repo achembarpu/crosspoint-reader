@@ -1,5 +1,6 @@
 #include "CssParser.h"
 #include "CssCacheTransaction.h"
+#include "CssExactAncestors.h"
 #include "PublisherFontCache.h"
 
 #include <AsciiText.h>
@@ -171,13 +172,33 @@ bool compoundMatches(const CompoundSelector& compound, const CssAncestor& ancest
   return true;
 }
 
+bool compoundMatchesExact(const CompoundSelector& compound, const CssExactAncestors& ancestors, size_t index) {
+  const auto same = [](std::string_view left, std::string_view right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i)
+      if (asciiToLower(left[i]) != asciiToLower(right[i])) return false;
+    return true;
+  };
+  if (!compound.tag.empty() && !same(compound.tag, ancestors.tag(index))) return false;
+  if (!compound.id.empty() && !same(compound.id, ancestors.id(index))) return false;
+  for (uint8_t i = 0; i < compound.classCount; ++i) {
+    bool found = false;
+    for (size_t j = 0; j < ancestors.classCount(index); ++j)
+      found |= same(compound.classes[i], ancestors.classAt(index, j));
+    if (!found) return false;
+  }
+  return true;
+}
+
 // Match a contiguous chain of child combinators at one ancestor position.
 // Leave context and candidates at the next descendant step on success.
-bool matchChildChain(std::string_view& context, const CssAncestor* ancestors, size_t& candidates) {
+bool matchChildChain(std::string_view& context, const CssAncestor* ancestors, size_t& candidates,
+                     const CssExactAncestors* exact) {
   do {
     CompoundSelector compound;
     if (!parseCompound(popTrailingCompound(context), compound) || candidates == 0 ||
-        !compoundMatches(compound, ancestors[candidates - 1])) {
+        !(exact ? compoundMatchesExact(compound, *exact, candidates - 1)
+                : compoundMatches(compound, ancestors[candidates - 1]))) {
       return false;
     }
     --candidates;
@@ -186,12 +207,13 @@ bool matchChildChain(std::string_view& context, const CssAncestor* ancestors, si
 }
 
 // Match right to left, retrying a whole child chain at each descendant candidate.
-bool ancestorsMatch(std::string_view context, const CssAncestor* ancestors, size_t candidates) {
+bool ancestorsMatch(std::string_view context, const CssAncestor* ancestors, size_t candidates,
+                    const CssExactAncestors* exact) {
   bool child = popTrailingCombinator(context);
   while (!context.empty()) {
     std::string_view remaining = context;
     size_t remainingCandidates = candidates;
-    if (matchChildChain(remaining, ancestors, remainingCandidates)) {
+    if (matchChildChain(remaining, ancestors, remainingCandidates, exact)) {
       context = remaining;
       candidates = remainingCandidates;
       child = false;
@@ -1878,9 +1900,18 @@ CssAncestor CssParser::makeAncestor(const std::string_view tagName, const std::s
   return ancestor;
 }
 
-CssStyle CssParser::resolveStyle(const std::string_view tagName, const std::string_view classAttr,
-                                 const std::string_view idAttr, const CssAncestor* ancestors,
-                                 const size_t ancestorCount, const bool firstLetter) const {
+bool CssParser::resolvePublisherStyle(const std::string_view tagName, const std::string_view classAttr,
+                                      const std::string_view idAttr, const CssExactAncestors& ancestors,
+                                      const size_t ancestorCount, CssStyle& output, const bool firstLetter) const {
+  if (ancestorCount != ancestors.depth()) return false;
+  output = resolveStyleImpl(tagName, classAttr, idAttr, nullptr, ancestorCount, firstLetter, &ancestors);
+  return true;
+}
+
+CssStyle CssParser::resolveStyleImpl(const std::string_view tagName, const std::string_view classAttr,
+                                     const std::string_view idAttr, const CssAncestor* ancestors,
+                                     const size_t ancestorCount, const bool firstLetter,
+                                     const CssExactAncestors* exactAncestors) const {
   // Lookup borrows the stored rules and merges scalar fields without allocating.
   CssStyle result;
   if (entryCount_ == 0 || (firstLetter && !hasFirstLetterRules_)) return result;
@@ -1931,7 +1962,7 @@ CssStyle CssParser::resolveStyle(const std::string_view tagName, const std::stri
     if (!hasContextualRules_ || ancestorCount == 0 || !key.add(CONTEXT_SEPARATOR)) return;
     for (size_t i = lowerBound(key, exact); i < entryCount_ && compareEntryToPieces(entries_[i], key, true) == 0; ++i) {
       const std::string_view context = selectorAt(i).substr(key.length);
-      if (ancestorsMatch(context, ancestors, ancestorCount)) {
+      if (ancestorsMatch(context, ancestors, ancestorCount, exactAncestors)) {
         addMatch(specificity + contextSpecificity(context), static_cast<uint16_t>(i));
       }
     }

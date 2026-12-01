@@ -3,6 +3,7 @@
 
 #include "CssParser.h"
 #include "PublisherFontSources.h"
+#include "PublisherFontPrepass.h"
 
 namespace { bool failNextNothrow = false; bool failNextArrayNothrow = false; int failArrayAfter = -1; }
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
@@ -184,4 +185,80 @@ TEST(CssParserStream, RuleOrderTableIsLazyAndOnlyUsedForPublisherDuplicates) {
       failNextArrayNothrow = false;
     }
   }
+}
+
+#include "CssExactAncestors.h"
+
+TEST(CssExactAncestors, AllocationFailurePreservesExistingFramesAndCanRetry) {
+  CssExactAncestors stack;
+  ASSERT_EQ(stack.push("div", "id", "a b"), CssExactAncestors::Result::Ready);
+  EXPECT_EQ(stack.depth(), 1u);
+  EXPECT_EQ(stack.tag(0), "div");
+  EXPECT_EQ(stack.classAt(0, 1), "b");
+  const auto used = stack.usedBytes();
+  failNextArrayNothrow = true;
+  std::string large(256, 'x');
+  EXPECT_EQ(stack.push(large, large, ""), CssExactAncestors::Result::OutOfMemory);
+  EXPECT_FALSE(failNextArrayNothrow);
+  EXPECT_EQ(stack.depth(), 1u);
+  EXPECT_EQ(stack.usedBytes(), used);
+  EXPECT_EQ(stack.id(0), "id");
+  ASSERT_EQ(stack.push(large, large, ""), CssExactAncestors::Result::Ready);
+  EXPECT_EQ(stack.tag(0), "div");
+  EXPECT_EQ(stack.tag(1), large);
+  EXPECT_TRUE(stack.pop());
+  EXPECT_EQ(stack.depth(), 1u);
+  EXPECT_EQ(stack.usedBytes(), used);
+}
+
+TEST(CssExactAncestors, BoundedDepthClassesAndLongTokensFailClosed) {
+  CssExactAncestors stack;
+  EXPECT_EQ(stack.push("div", "", "a b c d e"), CssExactAncestors::Result::Limit);
+  EXPECT_EQ(stack.depth(), 0u);
+  const std::string longName(257, 'x');
+  ASSERT_EQ(stack.push(longName, longName, longName), CssExactAncestors::Result::Ready);
+  EXPECT_TRUE(stack.tag(0).empty());
+  EXPECT_TRUE(stack.id(0).empty());
+  EXPECT_TRUE(stack.classAt(0, 0).empty());
+  for (size_t i = 1; i < CssExactAncestors::MAX_DEPTH; ++i)
+    ASSERT_EQ(stack.push("div", "", ""), CssExactAncestors::Result::Ready);
+  EXPECT_EQ(stack.push("div", "", ""), CssExactAncestors::Result::Limit);
+  EXPECT_EQ(stack.depth(), CssExactAncestors::MAX_DEPTH);
+  EXPECT_LE(stack.capacityBytes(), CssExactAncestors::MAX_BYTES);
+}
+
+TEST(CssExactAncestors, MaximumDepthAndTokensStayWithinArenaBudget) {
+  CssExactAncestors stack;
+  const std::string token(CssExactAncestors::MAX_TOKEN, 'x');
+  const std::string classes = token + " " + token + " " + token + " " + token;
+  for (size_t i = 0; i < CssExactAncestors::MAX_DEPTH; ++i)
+    ASSERT_EQ(stack.push(token, token, classes), CssExactAncestors::Result::Ready);
+  EXPECT_EQ(stack.usedBytes(), CssExactAncestors::MAX_BYTES);
+  EXPECT_EQ(stack.capacityBytes(), CssExactAncestors::MAX_BYTES);
+  EXPECT_EQ(stack.tag(0), token);
+  EXPECT_EQ(stack.classAt(CssExactAncestors::MAX_DEPTH - 1, 3), token);
+  EXPECT_EQ(stack.push("div", "", ""), CssExactAncestors::Result::Limit);
+}
+
+TEST(CssExactAncestors, PrepassAllocationFailureDiscardsDiscoveryAndCanRetry) {
+  CssParser parser("unused");
+  parser.enablePublisherFontCollection();
+  std::string css = "@font-face{font-family:A;src:url(a.ttf)} div p{font-family:A}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<const std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(parser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  const std::string html = "<div><p>text</p></div>";
+  PublisherFontPrepass failed(parser, false);
+  failNextArrayNothrow = true;
+  EXPECT_EQ(failed.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+            PublisherFontPrepass::Status::Unavailable);
+  EXPECT_FALSE(failNextArrayNothrow);
+  EXPECT_EQ(failed.families(), 0u);
+  EXPECT_EQ(failed.expatLiveBytes(), 0u);
+  PublisherFontPrepass retry(parser, false);
+  ASSERT_EQ(retry.feed(reinterpret_cast<const uint8_t*>(html.data()), html.size(), true),
+            PublisherFontPrepass::Status::Complete);
+  EXPECT_NE(retry.families(), 0u);
 }

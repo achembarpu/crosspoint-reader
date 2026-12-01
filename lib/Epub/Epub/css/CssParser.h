@@ -29,6 +29,8 @@
  *   - Media queries (content is skipped)
  *   - @import, @font-face, etc.
  */
+class CssExactAncestors;
+
 // Hashed identity of an open element, used to match descendant/child selectors.
 struct CssAncestor {
   static constexpr uint8_t MAX_CLASSES = 4;  // classes past the fourth are not matchable
@@ -117,7 +119,16 @@ class CssParser {
    */
   [[nodiscard]] CssStyle resolveStyle(std::string_view tagName, std::string_view classAttr,
                                       std::string_view idAttr = {}, const CssAncestor* ancestors = nullptr,
-                                      size_t ancestorCount = 0, bool firstLetter = false) const;
+                                      size_t ancestorCount = 0, bool firstLetter = false) const {
+    return resolveStyleImpl(tagName, classAttr, idAttr, ancestors, ancestorCount, firstLetter, nullptr);
+  }
+
+  // Publisher layout must never select a contextual family by a hash alone.
+  // `ancestors` owns every open ancestor and must match ancestorCount exactly.
+  [[nodiscard]] bool resolvePublisherStyle(std::string_view tagName, std::string_view classAttr,
+                                           std::string_view idAttr, const CssExactAncestors& ancestors,
+                                           size_t ancestorCount, CssStyle& output, bool firstLetter = false) const;
+  [[nodiscard]] bool hasContextualRules() const { return hasContextualRules_; }
 
   /** True when any ::first-letter rule is stored, so callers can skip that lookup. */
   [[nodiscard]] bool hasFirstLetterRules() const { return hasFirstLetterRules_; }
@@ -262,6 +273,10 @@ class CssParser {
   mutable bool validatedGenerationValid_ = false;
 
   // Internal parsing helpers
+  [[nodiscard]] CssStyle resolveStyleImpl(std::string_view tagName, std::string_view classAttr,
+                                           std::string_view idAttr, const CssAncestor* ancestors,
+                                           size_t ancestorCount, bool firstLetter,
+                                           const CssExactAncestors* exactAncestors) const;
   void processRuleBlockWithStyle(std::string_view selectorGroup, const CssStyle& style);
   [[nodiscard]] int compareEntryToPieces(const SelectorEntry& entry, const KeyPieces& key,
                                          bool prefixOnly = false) const;
