@@ -21,6 +21,7 @@
 #include "Page.h"
 #include "SectionPath.h"
 #include "SectionReplacement.h"
+#include "SectionShapedManifest.h"
 #include "SectionTableWriter.h"
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
@@ -1022,6 +1023,14 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     return failCommit();
   }
 
+  const auto resolveFace = [](void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& digest) {
+    return static_cast<GfxRenderer*>(context)->prepareShapedFace(fontId, style, digest);
+  };
+  if (!sectionCache::writeShapedManifest(file, build_->shapedFaces, resolveFace, &renderer)) {
+    LOG_ERR("SCT", "Could not verify or write shaped face identities");
+    return failCommit();
+  }
+
   // Write the version last so an interrupted header patch remains incomplete.
   if (!file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_)) ||
       !serialization::tryWritePod(file, builtPageCount_) || !serialization::tryWritePod(file, lutOffset) ||
@@ -1042,6 +1051,7 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     // after proving it is ours and not cross-linked to a recovery layout.
   }
   hasPublishedCache_ = true;
+  hasShapedManifest_ = build_->shapedFaces.size() != 0;
   return true;
 }
 

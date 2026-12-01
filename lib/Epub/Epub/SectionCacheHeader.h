@@ -15,6 +15,8 @@ constexpr size_t LEGACY_HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(flo
 constexpr size_t GENERATION_BYTES = 16;
 constexpr size_t SHAPED_IDENTITY_BYTES = sizeof(uint8_t) + 2 * sizeof(uint32_t);
 constexpr uint8_t HAS_SHAPED_MANIFEST = 1;
+constexpr size_t SHAPED_IDENTITY_OFFSET = LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) +
+                                          GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION);
 constexpr size_t HEADER_SIZE =
     LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) + SHAPED_IDENTITY_BYTES;
 
@@ -73,8 +75,7 @@ __attribute__((always_inline)) inline bool readVisibleTextHeader(File& file, uin
   uint8_t flags = 0;
   uint32_t manifestOffset = 0, manifestLength = 0;
   if (headerBytes == HEADER_SIZE) {
-    constexpr size_t flagsOffset = LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + GENERATION_BYTES +
-                                   sizeof(READER_LAYOUT_REVISION);
+    constexpr size_t flagsOffset = SHAPED_IDENTITY_OFFSET;
     flags = header[flagsOffset];
     std::memcpy(&manifestOffset, header + flagsOffset + 1, sizeof(manifestOffset));
     std::memcpy(&manifestLength, header + flagsOffset + 1 + sizeof(manifestOffset), sizeof(manifestLength));
