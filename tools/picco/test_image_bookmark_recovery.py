@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 import smoke
+from bookmark_fixture import owned_bookmark
 from progress_fixture import read_saved_progress
 from test_image_reflow import make_fixture
 
@@ -31,16 +32,16 @@ def main() -> None:
     original = read_saved_progress(cache / "progress.bin")
     if len(original) != 27:
         raise RuntimeError("bookmark fixture did not land on an image page")
-    base = sd / ".crosspoint/bookmarks/books_sample.json"
+    base = owned_bookmark(sd, "/books/sample.epub")
     if not (base.parent / (base.name + ".owner")).is_file():
         raise RuntimeError("bookmark owner marker is missing")
     snapshots = [p for p in (Path(str(base) + ".0"), Path(str(base) + ".1")) if p.is_file()]
     if not snapshots:
         raise RuntimeError("bookmark snapshot is missing")
     raw = snapshots[-1].read_bytes()
-    if raw[:4] != b"BKS1" or len(raw) != 32 + struct.unpack_from("<I", raw, 24)[0]:
+    if raw[:4] != b"BKS2" or len(raw) != 36 + struct.unpack_from("<I", raw, 24)[0]:
         raise RuntimeError("invalid bookmark snapshot")
-    records = json.loads(raw[32:])["bookmarks"]
+    records = json.loads(raw[36:])["bookmarks"]
     if len(records) != 1 or any(records[0].get(key) != int.from_bytes(original[pos:pos + 4], "little")
                                 for key, pos in (("io", 11), ("ii", 15), ("ic", 19), ("iz", 23))):
         raise RuntimeError("bookmark image identity does not match saved progress")

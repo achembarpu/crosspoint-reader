@@ -66,36 +66,16 @@ bool writeBookmarkJson(void* context, HalFile& file, uint32_t& checksum) {
 }
 }  // namespace
 
-BookmarkFile::LoadResult BookmarkFile::load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks) {
-  bookmarks.clear();
-
-  // The old JSON remains a recovery fallback until a checked snapshot exists.
-  const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
-  HalStorage::ExclusiveStorage storageLock;
-  const std::string directory = "/.crosspoint/bookmarks";
-  if (!Storage.exists(directory.c_str())) {
-    return Storage.isPathDefinitelyAbsent(directory) ? LoadResult::Missing : LoadResult::Unavailable;
-  }
-  JsonDocument doc;
-  HalFile snapshotFile;
-  size_t snapshotSize = 0;
-  const auto snapshot = bookmarkSlots::open(path, bookPath, snapshotFile, snapshotSize);
-  if (snapshot == bookmarkSlots::ReadResult::Unavailable) return LoadResult::Unavailable;
-  if (snapshot == bookmarkSlots::ReadResult::Loaded) {
-    BookmarkJsonReader reader(snapshotFile, snapshotSize);
-    const auto error = deserializeJson(doc, reader);
-    if (error || doc.overflowed() || !reader.finish() || !snapshotFile.close()) return LoadResult::Unavailable;
-  } else if (!PersistableStoreBase::readDocFromFile(path.c_str(), doc)) {
-    return Storage.isPathDefinitelyAbsent(path) ? LoadResult::Missing : LoadResult::Unavailable;
-  }
-
-  if (doc.overflowed()) return LoadResult::Unavailable;
+namespace {
+bool appendBookmarkDocument(JsonDocument& doc, std::vector<BookmarkEntry>& bookmarks, bool unverified) {
+  if (doc.overflowed()) return false;
   JsonArray arr = doc["bookmarks"].as<JsonArray>();
-  if (arr.isNull()) return LoadResult::Unavailable;
+  if (arr.isNull()) return false;
   bookmarks.reserve(arr.size());
   for (JsonObject obj : arr) {
     bookmarks.emplace_back();
     auto& bookmark = bookmarks.back();
+    bookmark.unverifiedOwnership = unverified;
     bookmark.xpath = obj["xpath"] | "";
     bookmark.percentage = obj["percentage"] | static_cast<float>(0);
     bookmark.summary = obj["summary"] | "";
@@ -124,12 +104,64 @@ BookmarkFile::LoadResult BookmarkFile::load(const std::string& bookPath, std::ve
     }
   }
 
-  LOG_DBG("BKM", "Loaded %zu bookmarks from file", bookmarks.size());
-  return LoadResult::Loaded;
+  return true;
+}
+}  // namespace
+
+BookmarkFile::LoadResult BookmarkFile::load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks) {
+  bookmarks.clear();
+  HalStorage::ExclusiveStorage storageLock;
+  bool loaded = false, warning = false, recovered = false;
+
+  const auto ownedDir = BookmarkUtil::getOwnedBookmarksDir();
+  if (Storage.exists(ownedDir.c_str())) {
+    const auto path = BookmarkUtil::getOwnedBookmarkPath(bookPath);
+    // The base name itself is never used by this format; do not adopt an
+    // unrelated file that happens to occupy it.
+    if (!Storage.isPathDefinitelyAbsent(path)) return LoadResult::Unavailable;
+    JsonDocument doc;
+    HalFile file;
+    size_t size = 0;
+    const auto status = bookmarkSlots::open(path, bookPath, file, size);
+    if (status == bookmarkSlots::ReadResult::Unavailable) return LoadResult::Unavailable;
+    if (status == bookmarkSlots::ReadResult::Loaded || status == bookmarkSlots::ReadResult::Recovered ||
+        status == bookmarkSlots::ReadResult::LoadedWithWarning) {
+      warning = status == bookmarkSlots::ReadResult::LoadedWithWarning;
+      recovered = status == bookmarkSlots::ReadResult::Recovered;
+      BookmarkJsonReader reader(file, size);
+      const auto error = deserializeJson(doc, reader);
+      if (error || doc.overflowed() || !reader.finish() || !file.close() ||
+          !appendBookmarkDocument(doc, bookmarks, false)) return LoadResult::Unavailable;
+      loaded = true;
+    }
+  } else if (!Storage.isPathDefinitelyAbsent(ownedDir)) {
+    return LoadResult::Unavailable;
+  }
+
+  // The flattened legacy name can map to multiple book paths. Present its
+  // contents read-only, with an explicit unverified label, and never adopt it.
+  const std::string legacyDir = "/.crosspoint/bookmarks";
+  if (Storage.exists(legacyDir.c_str())) {
+    const auto legacyPath = BookmarkUtil::getBookmarkPath(bookPath);
+    if (Storage.exists(legacyPath.c_str())) {
+      JsonDocument doc;
+      if (!PersistableStoreBase::readDocFromFile(legacyPath.c_str(), doc) ||
+          !appendBookmarkDocument(doc, bookmarks, true)) return LoadResult::Unavailable;
+      loaded = true;
+    } else if (!Storage.isPathDefinitelyAbsent(legacyPath)) {
+      return LoadResult::Unavailable;
+    }
+  } else if (!Storage.isPathDefinitelyAbsent(legacyDir)) {
+    return LoadResult::Unavailable;
+  }
+  LOG_DBG("BKM", "Loaded %zu bookmarks", bookmarks.size());
+  return warning ? LoadResult::LoadedWithWarning : recovered ? LoadResult::Recovered
+                    : loaded ? LoadResult::Loaded : LoadResult::Missing;
 }
 
 bool BookmarkFile::save(const std::string& bookPath, const std::vector<BookmarkEntry>& bookmarks) {
   for (const auto& bookmark : bookmarks) {
+    if (bookmark.unverifiedOwnership) continue;
     if (bookmark.name.size() > BookmarkEntry::MAX_NAME_LENGTH) {
       LOG_ERR("BKM", "Bookmark name exceeds %zu bytes", BookmarkEntry::MAX_NAME_LENGTH);
       return false;
@@ -141,25 +173,18 @@ bool BookmarkFile::save(const std::string& bookPath, const std::vector<BookmarkE
   }
 
   HalStorage::ExclusiveStorage storageLock;
-  const std::string directory = "/.crosspoint/bookmarks";
+  const auto directory = BookmarkUtil::getOwnedBookmarksDir();
   if (!Storage.exists(directory.c_str()) &&
       (!Storage.isPathDefinitelyAbsent(directory) || !Storage.mkdir(directory.c_str()))) return false;
-  const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
-  {
-    HalFile previous;
-    size_t previousSize = 0;
-    const auto status = bookmarkSlots::open(path, bookPath, previous, previousSize);
-    if (status == bookmarkSlots::ReadResult::Unavailable) return false;
-    if (status == bookmarkSlots::ReadResult::Loaded && !previous.close()) return false;
-    if (status == bookmarkSlots::ReadResult::Missing) {
-      if (Storage.exists(path.c_str())) {
-        JsonDocument legacy;
-        if (!PersistableStoreBase::readDocFromFile(path.c_str(), legacy)) return false;
-      } else if (!Storage.isPathDefinitelyAbsent(path)) {
-        return false;
-      }
-    }
-  }
+  const auto path = BookmarkUtil::getOwnedBookmarkPath(bookPath);
+  if (!Storage.isPathDefinitelyAbsent(path)) return false;
+  HalFile previous;
+  size_t previousSize = 0;
+  const auto status = bookmarkSlots::open(path, bookPath, previous, previousSize);
+  if (status == bookmarkSlots::ReadResult::LoadedWithWarning) { previous.close(); return false; }
+  if (status == bookmarkSlots::ReadResult::Unavailable ||
+      ((status == bookmarkSlots::ReadResult::Loaded || status == bookmarkSlots::ReadResult::Recovered) &&
+       !previous.close())) return false;
   JsonDocument doc;
   if (!populateBookmarkJson(doc, bookmarks)) return false;
   const size_t jsonSize = measureJson(doc);

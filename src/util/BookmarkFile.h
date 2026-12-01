@@ -8,7 +8,7 @@
 // derivation (BookmarkUtil) and directory creation are hidden inside.
 namespace BookmarkFile {
 
-enum class LoadResult { Missing, Loaded, Unavailable };
+enum class LoadResult { Missing, Loaded, Recovered, LoadedWithWarning, Unavailable };
 // The vector is cleared first. Unavailable preserves all files and must not
 // be presented as an empty bookmark list or overwritten on a later save.
 LoadResult load(const std::string& bookPath, std::vector<BookmarkEntry>& bookmarks);

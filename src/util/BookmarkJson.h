@@ -10,6 +10,7 @@
 inline bool populateBookmarkJson(JsonDocument& doc, const std::vector<BookmarkEntry>& bookmarks) {
   JsonArray arr = doc["bookmarks"].to<JsonArray>();
   for (const auto& bookmark : bookmarks) {
+    if (bookmark.unverifiedOwnership) continue;
     JsonObject obj = arr.add<JsonObject>();
     obj["xpath"] = bookmark.xpath;
     obj["percentage"] = bookmark.percentage;
