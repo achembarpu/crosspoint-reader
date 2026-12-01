@@ -1740,7 +1740,7 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
   std::string_view rawName, src;
   uint8_t style = 0;
   uint16_t weight = 400;
-  bool supported = true;
+  bool weightSupported = true, styleSupported = true, stretchSupported = true, rangeSupported = true;
   if (!forEachPublisherDeclaration(declarations, [&](std::string_view decl) {
         const auto colon = decl.find(':');
         if (colon == std::string_view::npos) return;
@@ -1753,25 +1753,28 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
           if (iequalsAscii(value, "normal")) numeric = 400;
           else if (iequalsAscii(value, "bold")) numeric = 700;
           else if (!tryParseNumber(value, numeric) || numeric < 1 || numeric > 1000) {
-            supported = false;
+            weightSupported = false;
             return;
           }
+          weightSupported = true;
           weight = static_cast<uint16_t>(numeric);
           if (weight >= 700) style |= 1;
           else style &= ~1;
         } else if (iequalsAscii(property, "font-style")) {
+          styleSupported = true;
           if (iequalsAscii(value, "italic") || iequalsAscii(value, "oblique")) style |= 2;
           else if (iequalsAscii(value, "normal")) style &= ~2;
-          else supported = false;
-        } else if (iequalsAscii(property, "unicode-range") ||
-                   (iequalsAscii(property, "font-stretch") && !iequalsAscii(value, "normal"))) {
-          // Range- and stretch-aware selection is not implemented. Do not
-          // bind a restricted or condensed face as if it covered all text.
-          supported = false;
+          else styleSupported = false;
+        } else if (iequalsAscii(property, "unicode-range")) {
+          // Range-aware selection is not implemented.
+          rangeSupported = false;
+        } else if (iequalsAscii(property, "font-stretch")) {
+          // Do not bind a condensed or expanded face as normal width.
+          stretchSupported = iequalsAscii(value, "normal");
         } else if (iequalsAscii(property, "src"))
           src = value;
       })) { ruleGrowthStopped_ = true; return; }
-  if (rawName.empty() || !supported) return;
+  if (rawName.empty() || !weightSupported || !styleSupported || !stretchSupported || !rangeSupported) return;
   char name[PublisherFontTable::MAX_NAME];
   size_t nameLength = 0;
   bool quoted = false;

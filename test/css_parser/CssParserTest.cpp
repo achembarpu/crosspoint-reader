@@ -1864,6 +1864,25 @@ TEST_F(CssParserTest, PublisherRestrictedFacesAreNotUsedAsUnrestrictedFonts) {
   EXPECT_EQ(parser.publisherFonts()->source(*parser.publisherFonts()->face(0)), "full.ttf");
 }
 
+TEST_F(CssParserTest, PublisherFaceUsesFinalSupportedDescriptorValues) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    "@font-face { font-family: A; font-weight: 100 900; font-weight: 700; "
+                    "font-style: oblique 15deg; font-style: italic; "
+                    "font-stretch: condensed; font-stretch: normal; src: url(valid.ttf); }"
+                    "@font-face { font-family: A; font-weight: 400; font-weight: 100 900; src: url(range.ttf); }"
+                    "@font-face { font-family: A; font-style: normal; font-style: oblique 15deg; src: url(angle.ttf); }"
+                    "@font-face { font-family: A; font-stretch: normal; font-stretch: condensed; src: url(narrow.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
+  const auto* face = parser.publisherFonts()->face(0);
+  EXPECT_EQ(parser.publisherFonts()->source(*face), "valid.ttf");
+  EXPECT_EQ(face->weight, 700);
+  EXPECT_EQ(face->style, 3);
+}
+
 TEST_F(CssParserTest, UnsupportedPublisherFaceFallsThroughToAvailableFamilyAfterCacheReload) {
   CssParser parser(cachePath());
   parser.enablePublisherFontCollection();
