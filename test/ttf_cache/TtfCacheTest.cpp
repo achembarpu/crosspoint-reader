@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "FtFont.h"
@@ -542,4 +544,61 @@ TEST_F(TtfCacheTest, LiteralPrivateUseAndShapedGlyphFaultSeparately) {
   ASSERT_TRUE(font.addCoverage(text.c_str()));
   EXPECT_EQ(ttfTest::rasterCalls[7], 2u);
   EXPECT_EQ(ttfTest::rasterCalls[2], 2u);
+}
+
+TEST_F(TtfCacheTest, ShapesIndicWithLazyResidentTables) {
+  std::ifstream input(std::string(SHAPING_FIXTURE_DIR) + "/NotoSansBengali-Regular.layout", std::ios::binary);
+  std::vector<uint8_t> source((std::istreambuf_iterator<char>(input)), {});
+  ASSERT_FALSE(source.empty());
+  TtfEpdFont indicFont;
+  indicFont.addResidentSource(TtfEpdFont::Regular, source.data(), source.size());
+  ASSERT_TRUE(indicFont.load(14, true, 8192, 128));
+  const auto* data = indicFont.family().getData(EpdFontFamily::REGULAR);
+  ASSERT_NE(data->shapeHandler, nullptr);
+  TextBuffer output;
+  ASSERT_TRUE(data->shapeHandler(data->glyphMissCtx, "কি", &output));
+  const auto* cursor = reinterpret_cast<const unsigned char*>(output.c_str());
+  shaping::PendingGlyph pending;
+  bool found = false;
+  while (uint32_t cp = utf8NextCodepoint(&cursor)) {
+    if (pending.consume(cp)) continue;
+    if (pending.isGlyph(cp) && shaping::glyphTokenId(cp) == 57) found = true;
+    pending.reset();
+  }
+  EXPECT_TRUE(found);
+}
+
+TEST_F(TtfCacheTest, ShapingAllocationFailureStopsLayout) {
+  std::ifstream input(std::string(SHAPING_FIXTURE_DIR) + "/NotoSansBengali-Regular.layout", std::ios::binary);
+  std::vector<uint8_t> source((std::istreambuf_iterator<char>(input)), {});
+  ASSERT_FALSE(source.empty());
+  TtfEpdFont indicFont;
+  indicFont.addResidentSource(TtfEpdFont::Regular, source.data(), source.size());
+  ASSERT_TRUE(indicFont.load(14, true, 8192, 128));
+  const auto* data = indicFont.family().getData(EpdFontFamily::REGULAR);
+  ASSERT_NE(data->shapeHandler, nullptr);
+  ComplexShaper::setMemoryBudget(1);
+  ComplexShaper::beginMemo();
+  TextBuffer output;
+  EXPECT_FALSE(data->shapeHandler(data->glyphMissCtx, "কি", &output));
+  EXPECT_TRUE(ComplexShaper::layoutFailed());
+  ComplexShaper::endMemo();
+  ComplexShaper::setMemoryBudget(1024 * 1024);
+}
+
+TEST_F(TtfCacheTest, ShapingCoverageReadFailureStopsLayout) {
+  int failures = 0;
+  TtfEpdFont streamed;
+  streamed.addStreamSource(TtfEpdFont::Regular, fakeStreamRead, &failures, 4096);
+  ASSERT_TRUE(streamed.load(14, true, 8192, 128));
+  const auto* data = streamed.family().getData(EpdFontFamily::REGULAR);
+  ASSERT_NE(data->shapeHandler, nullptr);
+  ttfTest::probeStreamCmap = true;
+  failures = 1;
+  ComplexShaper::beginMemo();
+  TextBuffer output;
+  EXPECT_FALSE(data->shapeHandler(data->glyphMissCtx, "কি", &output));
+  EXPECT_TRUE(ComplexShaper::layoutFailed());
+  ComplexShaper::endMemo();
+  ttfTest::probeStreamCmap = false;
 }

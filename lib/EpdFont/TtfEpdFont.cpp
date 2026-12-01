@@ -5,12 +5,15 @@
 
 #if CROSSPOINT_VECTOR_FONTS
 
+#include <IndicScripts.h>
 #include <Logging.h>
+#include <OtTable.h>
 #include <MemoryManager.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
 
 #include <algorithm>
+#include <mutex>
 
 namespace {
 
@@ -40,6 +43,8 @@ bool reserveChecked(V& v, const size_t need, const size_t step, const size_t cei
 
 void TtfEpdFont::addResidentSource(const uint8_t style, const uint8_t* data, const uint32_t len) {
   if (style >= 4 || data == nullptr || len == 0) return;
+  for (auto& shaper : shapers_) shaper.reset();
+  std::fill(std::begin(shapingCoverage_), std::end(shapingCoverage_), 0);
   Source& s = sources_[style];
   s = Source{};
   s.present = true;
@@ -51,6 +56,8 @@ void TtfEpdFont::addResidentSource(const uint8_t style, const uint8_t* data, con
 void TtfEpdFont::addStreamSource(const uint8_t style, const freeink::font::FtFont::ReadFn read, void* ctx,
                                  const unsigned long fileSize) {
   if (style >= 4 || read == nullptr || fileSize == 0) return;
+  for (auto& shaper : shapers_) shaper.reset();
+  std::fill(std::begin(shapingCoverage_), std::end(shapingCoverage_), 0);
   Source& s = sources_[style];
   s = Source{};
   s.present = true;
@@ -116,6 +123,8 @@ void TtfEpdFont::resolveFaces() {
 bool TtfEpdFont::load(const uint16_t pointSize, const bool twoBit, const size_t glyphCacheBytes,
                       const uint16_t maxGlyphs) {
   loaded_ = false;
+  for (auto& shaper : shapers_) shaper.reset();
+  std::fill(std::begin(shapingCoverage_), std::end(shapingCoverage_), 0);
   pendingFrameRetry_ = false;
   retryDeferred_ = false;
   glyphRetryDelay_ = glyphRetryWait_ = 0;
@@ -163,6 +172,8 @@ bool TtfEpdFont::load(const uint16_t pointSize, const bool twoBit, const size_t 
 bool TtfEpdFont::loadVariantOf(TtfEpdFont& master, const uint16_t pointSize, const bool twoBit,
                                const size_t glyphCacheBytes, const uint16_t maxGlyphs) {
   loaded_ = false;
+  for (auto& shaper : shapers_) shaper.reset();
+  std::fill(std::begin(shapingCoverage_), std::end(shapingCoverage_), 0);
   pendingFrameRetry_ = false;
   retryDeferred_ = false;
   glyphRetryDelay_ = glyphRetryWait_ = 0;
@@ -352,6 +363,7 @@ void TtfEpdFont::setupFace(Face& f) {
   f.data.ligaturePairs = f.ligPairCount ? f.ligPairs : nullptr;
   f.data.ligaturePairCount = f.ligPairCount;
   f.data.kernHandler = &TtfEpdFont::kernThunk;
+  f.data.shapeHandler = &TtfEpdFont::shapeThunk;
 }
 
 void TtfEpdFont::flushFace(Face& f) {
@@ -422,6 +434,8 @@ void TtfEpdFont::finishRenderScope() {
 
 void TtfEpdFont::releaseResidentCaches() {
   if (evictionLocked_) return;  // mid-fault: this font's faces are live
+  for (auto& shaper : shapers_)
+    if (shaper) shaper->release();
   for (int i = 0; i < 4; ++i) {
     Face& f = faces_[i];
     f.initFailures = 0;
@@ -634,6 +648,117 @@ int8_t TtfEpdFont::kernThunk(void* ctx, const uint32_t leftCp, const uint32_t ri
   Face* f = static_cast<Face*>(ctx);
   return f->owner->faultKern(*f, leftCp, rightCp);
 }
+bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, TextBuffer* out) {
+  Face* face = static_cast<Face*>(ctx);
+  TtfEpdFont* owner = face->owner;
+  TtfEpdFont* sourceOwner = owner->master_ ? owner->master_ : owner;
+  Source& source = sourceOwner->sources_[face->srcIndex];
+  const size_t faceIndex = static_cast<size_t>(face - owner->faces_);
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (owner->shapingCoverage_[face->srcIndex] == 0) {
+    Face* probe = face->srcIndex == owner->faces_[0].srcIndex ? &owner->faces_[0] : face;
+    if (!probe->inited || (owner->master_ && !owner->master_->faces_[probe - owner->faces_].ready))
+      owner->initFace(*probe);
+    if (!probe->ready) {
+      ComplexShaper::noteLayoutFailure();
+      return false;
+    }
+    source.readFailed = false;
+    const bool drawsIndic = std::any_of(std::begin(indic::SCRIPTS), std::end(indic::SCRIPTS),
+                                        [probe](const indic::ScriptInfo& script) { return probe->ft->hasGlyph(script.probe); });
+    if (source.readFailed) {
+      ComplexShaper::noteLayoutFailure();
+      owner->pendingFrameRetry_ = true;
+      return false;
+    }
+    owner->shapingCoverage_[face->srcIndex] = drawsIndic ? 1 : 2;
+  }
+  if (owner->shapingCoverage_[face->srcIndex] != 1) return false;
+  if (!face->inited || (owner->master_ && !owner->master_->faces_[faceIndex].ready)) owner->initFace(*face);
+  if (!face->ready) {
+    ComplexShaper::noteLayoutFailure();
+    return false;
+  }
+  auto& shaper = owner->shapers_[faceIndex];
+  if (!shaper) {
+    shaper.reset(new (std::nothrow) ComplexShaper());
+    if (!shaper) {
+      ComplexShaper::noteLayoutFailure();
+      return false;
+    }
+    shaper->setTableSource(&TtfEpdFont::loadShapeTable, &source);
+    shaper->setAdvanceSource(face->weight != 400 ? &TtfEpdFont::shapeAdvance : nullptr, face);
+    shaper->setScale(owner->size26_6_);
+  }
+  return shaper->shape(utf8, *out);
+}
+
+int32_t TtfEpdFont::shapeAdvance(void* ctx, uint32_t glyph) {
+  Face* face = static_cast<Face*>(ctx);
+  freeink::font::FtFont::GlyphMetrics metrics;
+  TtfEpdFont* owner = face->owner;
+  TtfEpdFont* sourceOwner = owner->master_ ? owner->master_ : owner;
+  Source& source = sourceOwner->sources_[face->srcIndex];
+  source.readFailed = false;
+  FaceLock lock(owner, static_cast<size_t>(face - owner->faces_));
+  const bool valid = face->ready && face->ft->metricsGlyph26_6(glyph, owner->size26_6_, metrics);
+  if (!valid || source.readFailed) {
+    ComplexShaper::noteSourceUnavailable();
+    owner->pendingFrameRetry_ = true;
+    return -1;
+  }
+  return metrics.advance26_6;
+}
+
+bool TtfEpdFont::readShapeSource(const Source& source, uint32_t offset, uint8_t* buffer, uint32_t count) {
+  if (!source.present) return false;
+  if (!source.streamed) {
+    if (offset > source.len || count > source.len - offset) return false;
+    memcpy(buffer, source.data + offset, count);
+    return true;
+  }
+  if (offset > source.fileSize || count > source.fileSize - offset) return false;
+  if (source.read(source.ctx, offset, buffer, count) == count) return true;
+  ComplexShaper::noteSourceUnavailable();
+  return false;
+}
+
+bool TtfEpdFont::readSfntHeader(const Source& source, uint32_t* base, uint8_t (&header)[12]) {
+  *base = 0;
+  if (!readShapeSource(source, 0, header, sizeof(header))) return false;
+  if (ot::Table(header, sizeof(header)).u32(0) != ot::tag("ttcf")) return true;
+  uint8_t first[4];
+  if (!readShapeSource(source, 12, first, sizeof(first))) return false;
+  *base = ot::Table(first, sizeof(first)).u32(0);
+  return readShapeSource(source, *base, header, sizeof(header));
+}
+
+uint8_t* TtfEpdFont::loadShapeTable(void* ctx, uint32_t tag, uint32_t* length) {
+  const auto& source = *static_cast<const Source*>(ctx);
+  uint32_t base;
+  uint8_t header[12];
+  if (!readSfntHeader(source, &base, header)) return nullptr;
+  const uint16_t tables = ot::Table(header, sizeof(header)).u16(4);
+  if (tables > 256 || static_cast<uint64_t>(base) + 12 + 16ull * tables > UINT32_MAX) return nullptr;
+  for (uint16_t i = 0; i < tables; ++i) {
+    uint8_t record[16];
+    if (!readShapeSource(source, base + 12 + 16u * i, record, sizeof(record))) return nullptr;
+    const ot::Table entry(record, sizeof(record));
+    if (entry.u32(0) != tag) continue;
+    const uint32_t offset = entry.u32(8), size = entry.u32(12);
+    auto* table = static_cast<uint8_t*>(ComplexShaper::allocate(size ? size : 1));
+    if (!table) return nullptr;
+    if (!readShapeSource(source, offset, table, size)) {
+      ComplexShaper::deallocate(table);
+      return nullptr;
+    }
+    *length = size;
+    return table;
+  }
+  return nullptr;
+}
+
 const uint8_t* TtfEpdFont::bitmapThunk(void* ctx, const EpdGlyph* glyph) {
   if (glyph == nullptr || glyph->dataLength == 0) return nullptr;
   return static_cast<Face*>(ctx)->bmp.data() + glyph->dataOffset;

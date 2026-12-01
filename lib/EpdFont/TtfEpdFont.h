@@ -42,11 +42,13 @@
 
 #if CROSSPOINT_VECTOR_FONTS
 
+#include "ComplexShaper.h"
 #include <FontPsram.h>
 #include <FtFont.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #include "EpdFont.h"
 #include "EpdFontData.h"
@@ -156,6 +158,11 @@ class TtfEpdFont {
   static const uint8_t* bitmapThunk(void* ctx, const EpdGlyph* glyph);
   static bool coverageThunk(void* ctx, uint32_t codepoint);
   static int8_t kernThunk(void* ctx, uint32_t leftCp, uint32_t rightCp);
+  static bool shapeThunk(void* ctx, const char* utf8, TextBuffer* out);
+  static int32_t shapeAdvance(void* ctx, uint32_t glyph);
+  static uint8_t* loadShapeTable(void* ctx, uint32_t tag, uint32_t* length);
+  static bool readShapeSource(const Source& src, uint32_t offset, uint8_t* buffer, uint32_t count);
+  static bool readSfntHeader(const Source& src, uint32_t* base, uint8_t (&header)[12]);
   static unsigned long sourceRead(void* ctx, unsigned long offset, unsigned char* buffer, unsigned long count);
 
   void resolveFaces();             // map the 4 faces onto the configured sources
@@ -183,6 +190,8 @@ class TtfEpdFont {
     size_t idx_;
   };
 
+  std::unique_ptr<ComplexShaper> shapers_[4];
+  uint8_t shapingCoverage_[4] = {};
   Source sources_[4];                    // indexed by Style role
   Face faces_[4];                        // 0=regular 1=bold 2=italic 3=bold-italic
   TtfEpdFont* master_ = nullptr;         // if non-null, this is a variant borrowing master's FT faces
