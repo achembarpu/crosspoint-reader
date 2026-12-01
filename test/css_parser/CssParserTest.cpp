@@ -1827,6 +1827,43 @@ TEST_F(CssParserTest, PublisherEscapedDelimitersDoNotEndUnquotedDeclarations) {
   EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
 }
 
+TEST_F(CssParserTest, RepeatedIdenticalPublisherFacesDoNotExhaustFaceBudget) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  std::string css;
+  for (int i = 0; i < 40; ++i)
+    css += "@font-face { font-family: A; font-weight: 400; src: url(font.ttf); }";
+  css += "@font-face { font-family: A; font-weight: 400; src: url(other.ttf); }";
+  ASSERT_EQ(loadCss(parser, css), CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 2);
+  EXPECT_EQ(parser.publisherFonts()->source(*parser.publisherFonts()->face(0)), "font.ttf");
+  EXPECT_EQ(parser.publisherFonts()->source(*parser.publisherFonts()->face(1)), "other.ttf");
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 2);
+}
+
+TEST_F(CssParserTest, PublisherFaceCoalescingKeepsDistinctBasesAndRuleOrder) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& css = *static_cast<const std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(css.data()), css.size());
+  };
+  std::string a = "@font-face { font-family: A; src: url(font.ttf); } p { font-weight: bold; }";
+  std::string b = "@font-face { font-family: A; src: url(font.ttf); } p { font-weight: normal; }";
+  ASSERT_EQ(parser.loadFromChunks(producer, &a, "a/"), CssParser::ParseResult::Complete);
+  ASSERT_EQ(parser.loadFromChunks(producer, &b, "b/"), CssParser::ParseResult::Complete);
+  ASSERT_EQ(parser.loadFromChunks(producer, &a, "a/"), CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 2);
+  EXPECT_EQ(parser.publisherFonts()->base(*parser.publisherFonts()->face(0)), "a/");
+  EXPECT_EQ(parser.publisherFonts()->base(*parser.publisherFonts()->face(1)), "b/");
+  EXPECT_EQ(parser.resolveStyle("p", "").fontWeight, CssFontWeight::Bold);
+}
+
 TEST_F(CssParserTest, PublisherFaceNumericWeightSurvivesCacheRoundTrip) {
   CssParser parser(cachePath());
   parser.enablePublisherFontCollection();

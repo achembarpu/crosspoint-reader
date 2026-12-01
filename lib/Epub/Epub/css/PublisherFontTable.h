@@ -130,6 +130,15 @@ class PublisherFontTable {
     }
     return 0;
   }
+  bool hasFace(uint8_t familyId, uint8_t style, std::string_view faceBase, std::string_view faceSource,
+               uint16_t weight) const {
+    for (uint8_t i = 0; i < faceCount_; ++i) {
+      const auto& candidate = faces_[i];
+      if (candidate.family == familyId && candidate.style == style && candidate.weight == weight &&
+          base(candidate) == faceBase && source(candidate) == faceSource) return true;
+    }
+    return false;
+  }
   Result addFace(uint8_t familyId, uint8_t style, std::string_view base, std::string_view source,
                  uint16_t weight = 0) {
     if (!weight) weight = (style & 1) ? 700 : 400;

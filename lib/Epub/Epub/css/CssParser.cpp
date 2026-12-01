@@ -1796,9 +1796,12 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
     if (!unsupported) {
       if (!publisherFonts_) publisherFonts_ = makeUniqueNoThrow<PublisherFontTable>();
       uint8_t id = 0;
-      if (!publisherFonts_ || publisherFonts_->internFamily({name, nameLength}, id) != PublisherFontTable::Result::Ok ||
-          publisherFonts_->addFace(id, style, baseDir, url, weight) != PublisherFontTable::Result::Ok)
+      if (!publisherFonts_ || publisherFonts_->internFamily({name, nameLength}, id) != PublisherFontTable::Result::Ok) {
         ruleGrowthStopped_ = true;
+      } else if (!publisherFonts_->hasFace(id, style, baseDir, url, weight) &&
+                 publisherFonts_->addFace(id, style, baseDir, url, weight) != PublisherFontTable::Result::Ok) {
+        ruleGrowthStopped_ = true;
+      }
       return;
     }
     pos = close + 1;
