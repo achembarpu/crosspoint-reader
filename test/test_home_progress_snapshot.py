@@ -13,7 +13,7 @@ harness = r'''
 #include <algorithm>
 #include <cassert>
 #include <string>
-bool protectionOk = true, snapshotOk = true, textFile = false, textOk = true;
+bool protectionOk = true, snapshotOk = true, textFile = false, textOk = true, malformedText = false;
 int protectionCalls = 0, snapshotCalls = 0, textCalls = 0;
 unsigned checkedSize = 0;
 struct BookMetadataCache {
@@ -21,7 +21,12 @@ struct BookMetadataCache {
   static bool readProgressSnapshot(const std::string&, int index, ProgressSnapshot& out) {
     ++snapshotCalls;
     if (!snapshotOk || index < 0 || index > 2) return false;
-    out = index == 0 ? ProgressSnapshot{2, 0, 20, 100} : ProgressSnapshot{2, 20, 60, 100};
+    if (textFile && !malformedText) {
+      if (index > 1) return false;
+      out = {1, 0, 100, 100};
+    } else {
+      out = index == 0 ? ProgressSnapshot{2, 0, 20, 100} : ProgressSnapshot{2, 20, 60, 100};
+    }
     return true;
   }
 };
@@ -46,8 +51,15 @@ int main() {
   protectionOk = true; snapshotOk = false;
   assert(!epub.readCachedProgress(1, .5f, value)); assert(value == 77 && textCalls == 0);
   snapshotOk = true; textFile = true; textOk = false;
-  assert(!epub.readCachedProgress(1, .5f, value)); assert(value == 77 && checkedSize == 100);
-  textOk = true; assert(epub.readCachedProgress(0, 0, value) && value == 0);
+  assert(!epub.readCachedProgress(0, .5f, value)); assert(value == 77 && checkedSize == 100);
+  const int validations = textCalls;
+  malformedText = true; textOk = true;
+  assert(!epub.readCachedProgress(0, .5f, value)); assert(value == 77 && textCalls == validations);
+  malformedText = false;
+  assert(epub.readCachedProgress(0, .5f, value) && value == 50);
+  assert(epub.readCachedProgress(1, 0, value) && value == 100);
+  textFile = false;
+  assert(epub.readCachedProgress(0, 0, value) && value == 0);
   assert(epub.readCachedProgress(1, .5f, value) && value == 40);
   assert(epub.readCachedProgress(1, -3.0f, value) && value == 20);
   assert(epub.readCachedProgress(1, 3.0f, value) && value == 60);
