@@ -1925,11 +1925,13 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   // Keep the exact shaped form used for measurement. If it cannot be
   // retained, abort the section rather than publish a differently drawn line.
   std::unique_ptr<TextBuffer[]> lineDisplay;
+  std::unique_ptr<int32_t[]> lineDisplayFonts;
   for (size_t i = 0; hasComplexWord && i < lineWordCount; i++) {
     if (!ComplexShaper::containsComplexScript(lineWords[i].c_str())) continue;
     if (!lineDisplay) {
       lineDisplay = makeUniqueNoThrow<TextBuffer[]>(lineWordCount);
-      if (!lineDisplay) {
+      lineDisplayFonts = makeUniqueNoThrow<int32_t[]>(lineWordCount);
+      if (!lineDisplay || !lineDisplayFonts) {
         LOG_ERR("PTX", "Display-form allocation failed");
         droppedWords = true;
         return;
@@ -1939,14 +1941,26 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     const size_t logical = lastBreakAt + (willReorder ? visualOrderScratch[i] : i);
     const int wordFont = wordFontId(logical, fontId);
     const EpdFontFamily::Style wordStyle = getWordStyleAt(logical);
+    const int resolvedFont = renderer.shapedFontLocator(wordFont, lineWords[i].c_str(), wordStyle);
+    if (!renderer.ensureFontLoaded(resolvedFont) ||
+        renderer.shapedFontLocator(wordFont, lineWords[i].c_str(), wordStyle) != resolvedFont) {
+      droppedWords = true;
+      return;
+    }
     const auto resolution = renderer.resolveForDisplay(wordFont, lineWords[i].c_str(), wordStyle, form);
     if (resolution == GfxRenderer::DisplayResolution::Failed || renderer.shapingLayoutFailed()) {
       droppedWords = true;
       return;
     }
     if (resolution == GfxRenderer::DisplayResolution::Unchanged) continue;
-    const int formWidth = renderer.getTextAdvanceX(
-        wordFont, GfxRenderer::LaidOutText{lineWords[i].c_str(), form.c_str()}, wordStyle, blockStyle.characterSpacing);
+    if (renderer.shapedFontLocator(wordFont, lineWords[i].c_str(), wordStyle) != resolvedFont) {
+      droppedWords = true;
+      return;
+    }
+    lineDisplayFonts[i] = resolvedFont;
+    const int formWidth =
+        renderer.getTextAdvanceX(resolvedFont, GfxRenderer::LaidOutText{lineWords[i].c_str(), form.c_str()}, wordStyle,
+                                 blockStyle.characterSpacing);
     const int textWidth =
         renderer.getTextAdvanceX(wordFont, lineWords[i].c_str(), wordStyle, blockStyle.characterSpacing);
     if (formWidth != textWidth || renderer.shapingLayoutFailed()) {
@@ -1965,15 +1979,14 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
       // A stored display form was measured for its original face. Never draw
       // its glyph IDs with the block face if the per-word table cannot fit.
       for (size_t i = 0; lineDisplay && i < lineWordCount; ++i) {
-        const size_t logical = lastBreakAt + (willReorder ? visualOrderScratch[i] : i);
-        if (!lineDisplay[i].empty() && wordFontId(logical, fontId) != fontId) return false;
+        if (!lineDisplay[i].empty() && lineDisplayFonts[i] != fontId) return false;
       }
       return true;  // Preserve the existing fallback for lines without stored forms.
     }
     bool mixed = false;
     for (size_t i = 0; i < lineWordCount; ++i) {
       const size_t logical = lastBreakAt + (willReorder ? visualOrderScratch[i] : i);
-      const int wordFont = wordFontId(logical, fontId);
+      const int wordFont = lineDisplay && !lineDisplay[i].empty() ? lineDisplayFonts[i] : wordFontId(logical, fontId);
       uint8_t slot = 0;
       if (wordFont != fontId) {
         for (slot = 1; slot <= TextBlock::MAX_WORD_FONTS; ++slot) {

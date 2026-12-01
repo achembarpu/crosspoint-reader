@@ -377,7 +377,9 @@ class GfxRenderer {
   // font as for any string, and `display` the form resolveForDisplay() made
   // of it, or nullptr when it made none. The overloads taking one draw and
   // measure a display form without shaping again, so a page turn draws what
-  // layout measured; without one they resolve `text` like any string.
+  // layout measured; its fontId is already the resolved face and is never
+  // redirected through a later fallback mapping. Without one they resolve
+  // `text` like any string.
   struct LaidOutText {
     const char* text;
     const char* display;

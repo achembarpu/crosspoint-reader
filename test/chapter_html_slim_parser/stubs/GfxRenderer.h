@@ -38,6 +38,11 @@ class GfxRenderer {
   static inline bool testDisplayFailed = false;
   static inline bool testStoreDisplay = false;
   static inline bool testDisplayMismatch = false;
+  static inline int testResolvedFont = -1;
+  static inline bool testStrictFontAvailability = false;
+  int shapedFontLocator(int fontId, const char*, EpdFontFamily::Style) const {
+    return testResolvedFont < 0 ? fontId : testResolvedFont;
+  }
   class ShapingMemoScope {
    public:
     explicit ShapingMemoScope(bool enabled = true) : enabled_(enabled) {}
@@ -132,7 +137,7 @@ class GfxRenderer {
   void setFontVariantProvider(const FontVariantProvider& provider) { fontVariantProvider_ = provider; }
   int resolveFontVariant(int fontId, float scale) const { return fontVariantProvider_.resolveFont(fontId, scale); }
   bool ensureFontLoaded(int fontId) const {
-    if (fontMap.count(fontId) != 0 || fontId == 0) return true;
+    if (fontMap.count(fontId) != 0 || (fontId == 0 && !testStrictFontAvailability)) return true;
     return fontVariantProvider_.load && fontVariantProvider_.load(fontVariantProvider_.ctx, fontId) &&
            fontMap.count(fontId) != 0;
   }

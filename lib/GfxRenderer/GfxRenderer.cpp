@@ -793,7 +793,7 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const Lai
   if (text.text == nullptr || *text.text == '\0') {
     return;
   }
-  const int resolvedFontId = resolveTextFontId(fontId, text.text, style);
+  const int resolvedFontId = text.display ? fontId : resolveTextFontId(fontId, text.text, style);
   std::string visual;
   const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
   drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
@@ -2313,7 +2313,7 @@ int GfxRenderer::getTextAdvanceX(const int fontId, const char* text, EpdFontFami
 int GfxRenderer::getTextAdvanceX(const int fontId, const LaidOutText& text, const EpdFontFamily::Style style,
                                  const int8_t tracking, const BidiUtils::BidiBaseDir baseDir,
                                  const TextMeasureMode mode) const {
-  const int resolvedFontId = resolveTextFontId(fontId, text.text, style);
+  const int resolvedFontId = text.display ? fontId : resolveTextFontId(fontId, text.text, style);
   std::string visual;
   const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
   return measureVisualText(resolvedFontId, visualText.text, visualText.shaped, style, tracking, mode);

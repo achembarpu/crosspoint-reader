@@ -162,4 +162,9 @@ TEST(TextBlockDisplay, RenderUsesTheStoredFormButKeepsLogicalText) {
   ASSERT_EQ(renderer.textDraws.size(), 1u);
   EXPECT_EQ(renderer.textDraws[0].text, "shaped");
   EXPECT_STREQ(block.wordText(0), "logical");
+  renderer.textDraws.clear();
+  renderer.fontCacheScanning = true;
+  block.render(renderer, 0, 0, 0);
+  ASSERT_EQ(renderer.textDraws.size(), 1u);
+  EXPECT_EQ(renderer.textDraws[0].text, "shaped");
 }

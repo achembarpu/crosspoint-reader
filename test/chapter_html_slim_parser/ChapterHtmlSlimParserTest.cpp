@@ -3187,3 +3187,63 @@ TEST_F(ChapterHtmlSlimParserTest, LongLineDoesNotDrawStoredDisplayWithWrongFont)
   EXPECT_TRUE(text.hadDroppedWords());
   EXPECT_EQ(lines, 0u);
 }
+
+TEST_F(ChapterHtmlSlimParserTest, StoredIndicFaceRemainsBoundWhenFallbackChanges) {
+  struct Reset {
+    ~Reset() {
+      GfxRenderer::testStoreDisplay = false;
+      GfxRenderer::testResolvedFont = -1;
+      GfxRenderer::testStrictFontAvailability = false;
+    }
+  } reset;
+  GfxRenderer::testStoreDisplay = true;
+  GfxRenderer::testResolvedFont = 42;
+  renderer.fontMap.emplace(42, EpdFontFamily(12, nullptr));
+  ParsedText text;
+  text.addWord("কি", EpdFontFamily::REGULAR);
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-bound-display.bin";
+  size_t lines = 0;
+  text.layoutAndExtractLines(renderer, 0, 480, [&](std::unique_ptr<TextBlock> line, uint32_t) {
+    ++lines;
+    ASSERT_EQ(line->wordFontId(0, 0), 42);
+    HalFile out;
+    ASSERT_TRUE(out.open(path.c_str(), "wb"));
+    ASSERT_TRUE(line->serialize(out, true));
+  });
+  ASSERT_EQ(lines, 1u);
+  HalFile in;
+  ASSERT_TRUE(in.open(path.c_str(), "rb"));
+  auto restored = TextBlock::deserialize(in, true);
+  ASSERT_NE(restored, nullptr);
+  GfxRenderer::testResolvedFont = 77;  // Current fallback no longer matches the stored face.
+  renderer.textDraws.clear();
+  restored->render(renderer, 0, 0, 0);
+  ASSERT_EQ(renderer.textDraws.size(), 1u);
+  EXPECT_EQ(renderer.textDraws[0].fontId, 42);
+  renderer.fontMap.erase(42);
+  GfxRenderer::testStrictFontAvailability = true;
+  EXPECT_EQ(restored->renderWordFontId(renderer, 0, 0), 0);
+  renderer.textDraws.clear();
+  restored->render(renderer, 0, 0, 0);
+  EXPECT_TRUE(renderer.textDraws.empty());
+  std::filesystem::remove(path);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, MissingIndicFaceDoesNotPublishALine) {
+  struct Reset {
+    ~Reset() {
+      GfxRenderer::testStoreDisplay = false;
+      GfxRenderer::testResolvedFont = -1;
+      GfxRenderer::testStrictFontAvailability = false;
+    }
+  } reset;
+  GfxRenderer::testStoreDisplay = true;
+  GfxRenderer::testResolvedFont = 42;
+  GfxRenderer::testStrictFontAvailability = true;
+  ParsedText text;
+  text.addWord("কি", EpdFontFamily::REGULAR);
+  size_t lines = 0;
+  text.layoutAndExtractLines(renderer, 0, 480, [&](std::unique_ptr<TextBlock>, uint32_t) { ++lines; });
+  EXPECT_TRUE(text.hadDroppedWords());
+  EXPECT_EQ(lines, 0u);
+}

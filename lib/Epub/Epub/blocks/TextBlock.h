@@ -141,6 +141,8 @@ class TextBlock final : public Block {
   }
   // fontId when it is (or can be) registered with the renderer, else the section font.
   static int renderFontId(const GfxRenderer& renderer, int fontId, int sectionFontId);
+  // Stored display glyphs must use their exact recorded face, or no face.
+  int renderWordFontId(const GfxRenderer& renderer, uint16_t i, int sectionFontId) const;
   // Ascent of the line's shared baseline: the tallest font among its words.
   int lineAscent(const GfxRenderer& renderer, int sectionFontId) const;
   // Offset from the line top at which to draw word i so every word shares the baseline.

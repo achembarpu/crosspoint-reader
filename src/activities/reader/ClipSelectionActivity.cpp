@@ -192,7 +192,7 @@ bool ClipSelectionActivity::extractWords() {
         if (!clippingText::hasVisibleText(text)) continue;
 
         const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
-        const int wordFont = TextBlock::renderFontId(renderer, block->wordFontId(i, fontId), fontId);
+        const int wordFont = block->renderWordFontId(renderer, i, fontId);
         int width = renderer.getTextAdvanceX(wordFont, GfxRenderer::LaidOutText{text, block->displayForm(i)}, style,
                                              characterSpacing);
         if (width <= 0) continue;

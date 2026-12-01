@@ -81,6 +81,7 @@ struct Block {
   int getRubyShift(int) const { return 0; }
   int blockFontId(int fallback) const { return fallback; }
   int wordFontId(uint16_t, int fallback) const { return fallback; }
+  int renderWordFontId(const Renderer&, uint16_t, int fallback) const { return fallback; }
   int wordYOffset(const Renderer&, int, uint16_t) const { return 0; }
   static int renderFontId(const Renderer&, int fontId, int) { return fontId; }
   uint16_t wordCount() const {

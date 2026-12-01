@@ -237,6 +237,14 @@ int TextBlock::wordFontId(const uint16_t i, const int sectionFontId) const {
   return font;
 }
 
+int TextBlock::renderWordFontId(const GfxRenderer& renderer, uint16_t i, int sectionFontId) const {
+  const int font = wordFontId(i, sectionFontId);
+  if (!displayForm(i)) return renderFontId(renderer, font, sectionFontId);
+  if (renderer.ensureFontLoaded(font)) return font;
+  LOG_ERR("TXB", "Stored display face %d is unavailable", font);
+  return 0;
+}
+
 int TextBlock::lineAscent(const GfxRenderer& renderer, const int sectionFontId) const {
   int ascent = renderer.getFontAscenderSize(renderFontId(renderer, blockFontId(sectionFontId), sectionFontId));
   if (!wordFontData) return ascent;
@@ -251,7 +259,7 @@ int TextBlock::lineAscent(const GfxRenderer& renderer, const int sectionFontId) 
 int TextBlock::wordYOffset(const GfxRenderer& renderer, const int sectionFontId, const uint16_t i) const {
   if (!wordFontData) return 0;
   return lineAscent(renderer, sectionFontId) -
-         renderer.getFontAscenderSize(renderFontId(renderer, wordFontId(i, sectionFontId), sectionFontId));
+         renderer.getFontAscenderSize(renderWordFontId(renderer, i, sectionFontId));
 }
 
 int TextBlock::extraAscent(const GfxRenderer& renderer, const int sectionFontId) const {
@@ -270,7 +278,8 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   const int8_t tracking = blockStyle.characterSpacing;
 
   const bool scanning = renderer.isFontCacheScanning();
-  if (scanning && fontId == blockFontId(sectionFontId) && !focusPresent && !wordFontData && !hasRuby()) {
+  if (scanning && fontId == blockFontId(sectionFontId) && !focusPresent && !wordFontData && !displayPresent &&
+      !hasRuby()) {
     // Prewarming records text only; positions and baseline metrics are unused.
     for (uint16_t i = 0; i < numWords; ++i) {
       const char* word = wordText(i);
@@ -415,7 +424,10 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
     const auto baseDir =
         static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, blockStyle.isRtl ? 1 : 0));
     const uint8_t boundary = focusBoundary(i);
-    const int wordFont = wordFontData ? renderFontId(renderer, wordFontId(i, sectionFontId), sectionFontId) : fontId;
+    const int wordFont =
+        displayForm(i) ? renderWordFontId(renderer, i, sectionFontId)
+                       : (wordFontData ? renderFontId(renderer, wordFontId(i, sectionFontId), sectionFontId) : fontId);
+    if (displayForm(i) && !renderer.ensureFontLoaded(wordFont)) continue;
     const int wordAscender = wordFont == fontId && !wordFontData ? ascender : renderer.getFontAscenderSize(wordFont);
 
     // SUP/SUB shift the baseline passed to drawText; the glyph is also scaled 50% inside
