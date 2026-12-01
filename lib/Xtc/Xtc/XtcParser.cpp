@@ -232,16 +232,20 @@ XtcError XtcParser::readFirstPageInfo() {
   m_defaultHeight = entry.height;
 
   LOG_DBG("XTC", "Page table validated: %u pages, default %dx%d", m_header.pageCount, m_defaultWidth, m_defaultHeight);
-  // The pages decide the bit depth: some converters write a 1-bit container
-  // header ("XTC") around 2-bit pages ("XTH"), or the other way round.
+
+  // Some converters use an XTC container around XTH pages, or the reverse.
+  // Keep the existing fallback for an invalid/truncated entry, but do not turn
+  // an I/O failure reading an in-bounds page into a wrong depth.
   uint32_t pageMagic = 0;
-  if (entry.dataOffset <= fileSize - sizeof(pageMagic) && m_file.seek64(entry.dataOffset) &&
-      m_file.read(reinterpret_cast<uint8_t*>(&pageMagic), sizeof(pageMagic)) == sizeof(pageMagic)) {
-    const uint8_t pageDepth = pageMagic == XTH_MAGIC ? 2 : pageMagic == XTG_MAGIC ? 1 : 0;
-    if (pageDepth != 0 && pageDepth != m_bitDepth) {
-      LOG_INF("XTC", "Container says %u-bit, pages are %u-bit: following the pages", m_bitDepth, pageDepth);
-      m_bitDepth = pageDepth;
+  if (entry.dataSize >= sizeof(pageMagic) && entry.dataOffset <= fileSize &&
+      fileSize - entry.dataOffset >= sizeof(pageMagic)) {
+    if (!m_file.seek64(entry.dataOffset) ||
+        m_file.read(reinterpret_cast<uint8_t*>(&pageMagic), sizeof(pageMagic)) != sizeof(pageMagic)) {
+      LOG_DBG("XTC", "Failed to read first page magic");
+      return XtcError::READ_ERROR;
     }
+    if (pageMagic == XTH_MAGIC) m_bitDepth = 2;
+    if (pageMagic == XTG_MAGIC) m_bitDepth = 1;
   }
   return XtcError::OK;
 }
