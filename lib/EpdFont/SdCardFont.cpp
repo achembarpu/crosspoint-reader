@@ -280,6 +280,7 @@ void SdCardFont::freeAll() {
   styleCount_ = 0;
   contentHash_ = 0;
   loaded_ = false;
+  privateShapingFaces_ = false;
 }
 
 void SdCardFont::clearOverflow() {
@@ -611,7 +612,8 @@ constexpr uint32_t SHAPING_MAX_BLOB = 256 * 1024;
 bool SdCardFont::loadShapingSection(HalFile& file, const uint8_t styleIdx, const uint32_t sectionOffset) {
   uint8_t header[SHAPING_HEADER_SIZE];
   const uint64_t fileSize = file.fileSize();
-  if (static_cast<uint64_t>(sectionOffset) + SHAPING_HEADER_SIZE > fileSize || !file.seekSet(sectionOffset) || file.read(header, sizeof(header)) != static_cast<int>(sizeof(header))) {
+  if (static_cast<uint64_t>(sectionOffset) + SHAPING_HEADER_SIZE > fileSize || !file.seekSet(sectionOffset) ||
+      file.read(header, sizeof(header)) != static_cast<int>(sizeof(header))) {
     LOG_ERR("SDCF", "Style %u: unreadable shaping section at %u", styleIdx, sectionOffset);
     return false;
   }
@@ -707,12 +709,22 @@ bool SdCardFont::onShape(void* ctx, const char* utf8, TextBuffer* out) {
         ComplexShaper::noteLayoutFailure();
         return false;
       }
-      style.shaper->setBlobSource(&SdCardFont::loadShapingBlob, octx, style.shapingBlobKey);
+      style.shaper->setBlobSource(&SdCardFont::loadShapingBlob, octx,
+                                  octx->self->privateShapingFaces_ ? 0 : style.shapingBlobKey);
       style.shaper->setScale(style.shapingScale);
     }
     shaper = style.shaper;
   }
   return shaper->shape(utf8, *out);
+}
+
+void SdCardFont::usePrivateShapingFaces() {
+  privateShapingFaces_ = true;
+  for (uint8_t i = 0; i < MAX_STYLES; ++i) {
+    if (!hasStyle(i)) continue;
+    auto& style = styleData(i);
+    if (style.shaper) style.shaper->setBlobSource(&SdCardFont::loadShapingBlob, &overflowCtx_[i], 0);
+  }
 }
 
 bool SdCardFont::shapedFaceIdentity(shapedFontIdentity::Digest& out) const {

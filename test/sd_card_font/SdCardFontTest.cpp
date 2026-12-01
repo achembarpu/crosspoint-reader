@@ -1,5 +1,8 @@
+#include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <SdCardFont.h>
+#include <SdCardFontManager.h>
+#include <SdCardFontRegistry.h>
 #include <Utf8.h>
 #include <gtest/gtest.h>
 
@@ -16,9 +19,15 @@ size_t failNextArraySize = 0;
 size_t nothrowArrayAllocations = 0;
 int failShaperAllocations = 0;
 int shaperAllocationAttempts = 0;
+bool failSdFontAllocation = false;
+size_t mutateAtRead = SIZE_MAX;
 }  // namespace
 
 void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  if (size == sizeof(SdCardFont) && failSdFontAllocation) {
+    failSdFontAllocation = false;
+    return nullptr;
+  }
   if (size == sizeof(ComplexShaper)) {
     ++shaperAllocationAttempts;
     if (failShaperAllocations > 0) {
@@ -873,4 +882,80 @@ TEST(SdCardFontTest, ShapedFaceIdentityDetectsReplacementAndReadFailure) {
   const auto unchanged = after;
   EXPECT_FALSE(font.shapedFaceIdentity(after));
   EXPECT_EQ(after, unchanged);
+}
+
+TEST(SdCardFontTest, ShapeRefreshAtomicallyReplacesStaleCoverage) {
+  makeFont();
+  GfxRenderer renderer;
+  SdCardFontManager manager;
+  SdCardFontFamilyInfo family;
+  family.files.emplace_back();
+  ASSERT_TRUE(manager.loadFamily(family, renderer, 8));
+  const int id = manager.getFontId(family.name);
+  auto* old = renderer.getSdCardFonts().at(id);
+  ASSERT_TRUE(old->getEpdFont()->hasCodepoint(FIRST));
+  // Same file size and header/TOC, but different resident intervals.
+  put32(64, FIRST + 1);
+  put32(68, FIRST + GLYPHS - 1);
+  shapedFontIdentity::Digest digest{};
+  ASSERT_EQ(manager.refreshForShaping(id, renderer, digest), SdCardFontManager::ShapeRefresh::Ready);
+  auto* refreshed = renderer.getSdCardFonts().at(id);
+  EXPECT_NE(refreshed, old);
+  EXPECT_FALSE(refreshed->getEpdFont()->hasCodepoint(FIRST));
+  EXPECT_TRUE(refreshed->getEpdFont()->hasCodepoint(FIRST + 1));
+  shapedFontIdentity::Digest actual{};
+  ASSERT_TRUE(refreshed->shapedFaceIdentity(actual));
+  EXPECT_EQ(actual, digest);
+}
+
+TEST(SdCardFontTest, FailedShapeRefreshPreservesLoadedFaceAndDigest) {
+  makeFont();
+  GfxRenderer renderer;
+  SdCardFontManager manager;
+  SdCardFontFamilyInfo family;
+  family.files.emplace_back();
+  ASSERT_TRUE(manager.loadFamily(family, renderer, 8));
+  const int id = manager.getFontId(family.name);
+  auto* old = renderer.getSdCardFonts().at(id);
+  shapedFontIdentity::Digest digest;
+  digest.fill(0xa5);
+  const auto original = digest;
+  sdFontFailNextRead = true;
+  EXPECT_EQ(manager.refreshForShaping(id, renderer, digest), SdCardFontManager::ShapeRefresh::Unavailable);
+  EXPECT_EQ(renderer.getSdCardFonts().at(id), old);
+  EXPECT_EQ(digest, original);
+  failSdFontAllocation = true;
+  EXPECT_EQ(manager.refreshForShaping(id, renderer, digest), SdCardFontManager::ShapeRefresh::Unavailable);
+  EXPECT_EQ(renderer.getSdCardFonts().at(id), old);
+  EXPECT_EQ(digest, original);
+  sdFontTestFile[44] ^= 1;  // Header change invalidates the content-derived font ID.
+  EXPECT_EQ(manager.refreshForShaping(id, renderer, digest), SdCardFontManager::ShapeRefresh::Changed);
+  EXPECT_EQ(renderer.getSdCardFonts().at(id), old);
+  EXPECT_EQ(digest, original);
+}
+
+TEST(SdCardFontTest, ShapeRefreshRejectsChangesDuringReload) {
+  makeFont();
+  GfxRenderer renderer;
+  SdCardFontManager manager;
+  SdCardFontFamilyInfo family;
+  family.files.emplace_back();
+  ASSERT_TRUE(manager.loadFamily(family, renderer, 8));
+  const int id = manager.getFontId(family.name);
+  auto* old = renderer.getSdCardFonts().at(id);
+  shapedFontIdentity::Digest digest;
+  digest.fill(0xa5);
+  const auto original = digest;
+  sdFontTestReads = 0;
+  mutateAtRead = (sdFontTestFile.size() + 255) / 256 + 1;
+  sdFontReadHook = [] {
+    if (sdFontTestReads == mutateAtRead) {
+      sdFontTestFile.back() ^= 1;
+      sdFontReadHook = nullptr;
+    }
+  };
+  EXPECT_EQ(manager.refreshForShaping(id, renderer, digest), SdCardFontManager::ShapeRefresh::Unavailable);
+  sdFontReadHook = nullptr;
+  EXPECT_EQ(renderer.getSdCardFonts().at(id), old);
+  EXPECT_EQ(digest, original);
 }

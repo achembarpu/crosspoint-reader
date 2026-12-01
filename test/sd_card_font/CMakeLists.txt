@@ -2,6 +2,7 @@ add_executable(SdCardFontTest
   SdCardFontTest.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
+  ${REPO_ROOT}/lib/EpdFont/SdCardFontManager.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
   ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
   ${OT_SHAPER_SOURCES}
@@ -24,6 +25,7 @@ add_executable(SdCardFontPsramTest
   SdCardFontTest.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp
+  ${REPO_ROOT}/lib/EpdFont/SdCardFontManager.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
   ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
   ${OT_SHAPER_SOURCES}

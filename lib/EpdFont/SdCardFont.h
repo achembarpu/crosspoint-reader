@@ -1,7 +1,4 @@
 #pragma once
-#include "ShapingTokens.h"
-#include "ShapedFontIdentity.h"
-
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -11,6 +8,8 @@
 #include "ComplexShaper.h"
 #include "EpdFont.h"
 #include "EpdFontData.h"
+#include "ShapedFontIdentity.h"
+#include "ShapingTokens.h"
 
 class HalFile;
 
@@ -150,6 +149,10 @@ class SdCardFont {
   // Content hash of the file header + style TOC entries + shaping blobs (computed during load).
   // Used to generate deterministic font IDs for section cache invalidation.
   uint32_t contentHash() const { return contentHash_; }
+  const char* sourcePath() const { return filePath_; }
+  // Avoid sharing a layout face by the cpfont's untrusted 32-bit blob key.
+  // Called on a fresh object before it is registered for shaped layout.
+  void usePrivateShapingFaces();
   // Called only for a font whose shaped glyph IDs are about to be cached.
   bool shapedFaceIdentity(shapedFontIdentity::Digest& out) const;
 
@@ -345,6 +348,7 @@ class SdCardFont {
   uint8_t corruptGlyphsLogged_ = 0;
   static inline std::atomic<bool> corruptGlyphNotice_{false};
   bool loaded_ = false;
+  bool privateShapingFaces_ = false;
 
   // Per-style helpers
   void freeStyleMiniData(PerStyle& s);

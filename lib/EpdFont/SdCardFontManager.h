@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "ShapedFontIdentity.h"
+
 class GfxRenderer;
 class SdCardFont;
 struct SdCardFontFamilyInfo;
@@ -33,6 +35,13 @@ class SdCardFontManager {
   // (a sized variant of the reader font). Returns false when the size is not installed or
   // loading failed.
   bool loadFamilyVariant(const SdCardFontFamilyInfo& family, GfxRenderer& renderer, uint8_t pointSize, int fontId);
+
+  enum class ShapeRefresh { Ready, Changed, Unavailable };
+  // At a layout boundary, replace one loaded face only after the source hashes
+  // identically before and after fresh parsing. Failed attempts retain the old
+  // face and leave `digest` untouched. Changed metadata requires the caller to
+  // reload the family and restart layout with its newly derived runtime ID.
+  ShapeRefresh refreshForShaping(int fontId, GfxRenderer& renderer, shapedFontIdentity::Digest& digest);
 
   // Unload and unregister one font loaded by loadFamilyVariant.
   void unloadFont(GfxRenderer& renderer, int fontId);

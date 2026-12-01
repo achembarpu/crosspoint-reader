@@ -587,3 +587,16 @@ TEST_F(ComplexShaperTest, RejectsOversizedInputBeforeGrowingOutput) {
   EXPECT_FALSE(shapeToString(shaper, input.c_str(), output));
   EXPECT_EQ(output, "unchanged");
 }
+
+TEST_F(ComplexShaperTest, PrivateSourcesNeverReuseAFaceByAnUntrustedShortKey) {
+  ComplexShaper first, second;
+  first.setBlobSource(loadFixture, nullptr, 0);
+  second.setBlobSource(loadFixture, nullptr, 0);
+  first.setScale(kFixturePpem26_6);
+  second.setScale(kFixturePpem26_6);
+  std::string firstOut, secondOut;
+  ASSERT_TRUE(shapeToString(first, kBengaliShaping[0].utf8, firstOut));
+  ASSERT_TRUE(shapeToString(second, kBengaliShaping[0].utf8, secondOut));
+  EXPECT_EQ(firstOut, secondOut);
+  EXPECT_EQ(gLoads, 2);
+}

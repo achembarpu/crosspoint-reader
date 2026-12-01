@@ -8,6 +8,7 @@
 inline std::vector<uint8_t> sdFontTestFile;
 inline size_t sdFontTestReads = 0;
 inline bool sdFontFailNextRead = false;
+inline void (*sdFontReadHook)() = nullptr;
 
 struct SdFontTestEsp {
   size_t largestBlock = 200 * 1024;
@@ -24,6 +25,7 @@ class HalFile {
     return opened_ && position <= sdFontTestFile.size();
   }
   int read(void* output, size_t count) {
+    if (sdFontReadHook) sdFontReadHook();
     if (sdFontFailNextRead) {
       sdFontFailNextRead = false;
       return 0;
@@ -49,6 +51,7 @@ class HalFile {
 
 class HalStorage {
  public:
+  class ExclusiveStorage {};
   bool openFileForRead(const char*, const char*, HalFile& file) {
     file.open();
     return true;

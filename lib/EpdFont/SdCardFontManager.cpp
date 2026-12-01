@@ -2,6 +2,7 @@
 
 #include <EpdFontFamily.h>
 #include <GfxRenderer.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <SdCardFont.h>
 #include <SdCardFontRegistry.h>
@@ -105,6 +106,34 @@ bool SdCardFontManager::loadFamilyVariant(const SdCardFontFamilyInfo& family, Gf
                                           const uint8_t pointSize, const int fontId) {
   const SdCardFontFileInfo* file = family.findFile(pointSize);
   return file && loadFile(family, *file, renderer, fontId) != 0;
+}
+
+SdCardFontManager::ShapeRefresh SdCardFontManager::refreshForShaping(int fontId, GfxRenderer& renderer,
+                                                                     shapedFontIdentity::Digest& digest) {
+  // Rendering and layout must be quiescent; the storage lock prevents an app
+  // writer replacing this source between the two checks and the swap.
+  HalStorage::ExclusiveStorage lock;
+  for (auto& entry : loaded_) {
+    if (entry.fontId != fontId) continue;
+    shapedFontIdentity::Digest before{}, after{};
+    if (!entry.font->shapedFaceIdentity(before)) return ShapeRefresh::Unavailable;
+    std::unique_ptr<SdCardFont> fresh(new (std::nothrow) SdCardFont());
+    if (!fresh || !fresh->load(entry.font->sourcePath()) || !fresh->shapedFaceIdentity(after) || before != after)
+      return ShapeRefresh::Unavailable;
+    // IDs and section word-font slots derive from the old metadata. Do not
+    // silently register changed metadata under an ID that no longer names it.
+    if (fresh->contentHash() != entry.font->contentHash()) return ShapeRefresh::Changed;
+    fresh->usePrivateShapingFaces();
+    EpdFontFamily family(entry.size, fresh->getEpdFont(0), fresh->getEpdFont(1), fresh->getEpdFont(2),
+                         fresh->getEpdFont(3));
+    if (!renderer.replaceSdCardFont(fontId, entry.font, fresh.get(), family)) return ShapeRefresh::Unavailable;
+    SdCardFont* old = entry.font;
+    entry.font = fresh.release();
+    delete old;
+    digest = before;
+    return ShapeRefresh::Ready;
+  }
+  return ShapeRefresh::Unavailable;
 }
 
 void SdCardFontManager::unloadFont(GfxRenderer& renderer, const int fontId) {

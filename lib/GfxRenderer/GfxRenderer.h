@@ -180,6 +180,16 @@ class GfxRenderer {
   bool isFontCacheScanning() const;
   const std::map<int, EpdFontFamily>& getFontMap() const { return fontMap; }
   void registerSdCardFont(int fontId, SdCardFont* font) { sdCardFonts_[fontId] = font; }
+  // Called at a reader layout boundary, with no outstanding borrowed faces.
+  // The caller retains ownership of both objects until this succeeds.
+  bool replaceSdCardFont(int fontId, SdCardFont* expected, SdCardFont* replacement, EpdFontFamily family) {
+    auto sd = sdCardFonts_.find(fontId);
+    auto face = fontMap.find(fontId);
+    if (!replacement || sd == sdCardFonts_.end() || sd->second != expected || face == fontMap.end()) return false;
+    face->second = family;
+    sd->second = replacement;
+    return true;
+  }
   void unregisterSdCardFont(int fontId) { removeFont(fontId); }
   void clearSdCardFonts() {
     sdCardFonts_.clear();
