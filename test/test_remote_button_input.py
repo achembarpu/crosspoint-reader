@@ -27,7 +27,9 @@ struct HalGPIO {
   bool wasPressed(uint8_t b) const { return b == button && pressed; }
   bool wasReleased(uint8_t b) const { return b == button && released; }
   bool isPressed(uint8_t b) const { return b == button && held; }
+  unsigned long powerHeldMs = 0;
   unsigned long getHeldTime() const { return 900; }
+  unsigned long getPowerButtonHeldTime() const { return powerHeldMs; }
   bool wasCapacitivePagePressed() const { return false; }
   bool hasHomeKey() const { return false; }
   bool wasHomeKeyTapped() const { return false; }
@@ -47,6 +49,7 @@ struct CrossPointSettings {
   int shortPwrBtn = IGNORE;
   int vibration = VIBRATION_OFF, hapticIntensity = 0;
   int homeButtonTapAction = 0, homeButtonDoubleTapAction = 0, homeButtonLongPressAction = 0;
+  unsigned getPowerButtonDuration() const { return 400; }
 } SETTINGS;
 struct HalHaptics {
   static void feedback(bool, bool, int) {}
@@ -101,6 +104,26 @@ int main() {
   }
   gpio.held = false;
   assert(input.injectRemoteClick(RemoteButton::Back));
+  // When sleep is blocked, releasing a long-held power button must not
+  // invoke its configured short action, including during deferred input.
+  gpio.button = static_cast<uint8_t>(Button::Power);
+  gpio.released = true;
+  for (const auto [setting, expected] : {
+      std::pair{CrossPointSettings::PWR_BOOKMARK, HomeButtonAction::Bookmark},
+      std::pair{CrossPointSettings::PWR_SYNC, HomeButtonAction::Sync},
+      std::pair{CrossPointSettings::PWR_READER_MENU, HomeButtonAction::ReaderMenu}}) {
+    SETTINGS.shortPwrBtn = setting;
+    gpio.released = true;
+    gpio.powerHeldMs = 401;
+    input.update(true);
+    gpio.released = false;
+    input.update();
+    assert(input.homeButtonAction() == HomeButtonAction::Ignore);
+    gpio.released = true;
+    gpio.powerHeldMs = 400;
+    input.update();
+    assert(input.homeButtonAction() == expected);
+  }
 }
 """
 manager_source = (ROOT / "src/activities/ActivityManager.cpp").read_text()
