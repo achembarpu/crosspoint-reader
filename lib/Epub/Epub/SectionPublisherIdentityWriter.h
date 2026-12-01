@@ -19,8 +19,8 @@ publisherFontManifest::Result writePublisherIdentity(File& file, const publisher
   const size_t length = publisherFontIdentity::HEADER_BYTES + publisherFontManifest::HEADER_BYTES +
                         entries.size() * publisherFontManifest::ENTRY_BYTES;
   if (!entries.size() || entries.size() > publisherFontManifest::MAX_ENTRIES || start < HEADER_SIZE ||
-      start != file.size() || start > std::numeric_limits<uint32_t>::max() ||
-      length > std::numeric_limits<uint32_t>::max() - start)
+      start != file.size() || start > (std::numeric_limits<uint32_t>::max)() ||
+      length > (std::numeric_limits<uint32_t>::max)() - start)
     return Result::Unavailable;
   uint8_t version = 0xff;
   if (!file.seek(0) || file.read(&version, sizeof(version)) != sizeof(version) || version != 0 || !file.seek(start))
