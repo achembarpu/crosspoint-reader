@@ -1,0 +1,102 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "ShapedFontIdentity.h"
+
+namespace {
+struct Source {
+  std::vector<uint8_t> bytes;
+  size_t reads = 0;
+  size_t failRead = SIZE_MAX;
+};
+bool readMemory(void* context, uint64_t offset, uint8_t* out, size_t count) {
+  auto& source = *static_cast<Source*>(context);
+  if (source.reads++ == source.failRead || offset > source.bytes.size() || count > source.bytes.size() - offset)
+    return false;
+  std::memcpy(out, source.bytes.data() + offset, count);
+  return true;
+}
+}  // namespace
+
+TEST(ShapedFontIdentity, MatchesSha256KnownVector) {
+  Source source{{'a', 'b', 'c'}};
+  shapedFontIdentity::Digest digest{};
+  ASSERT_TRUE(shapedFontIdentity::calculate(readMemory, &source, source.bytes.size(), digest));
+  const shapedFontIdentity::Digest expected = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+      0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+      0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+  EXPECT_EQ(digest, expected);
+}
+
+TEST(ShapedFontIdentity, SameSizedReplacementChangesIdentity) {
+  Source first{std::vector<uint8_t>(4097, 0x52)};
+  Source second = first;
+  second.bytes[2048] ^= 0x01;
+  shapedFontIdentity::Digest before{}, after{};
+  ASSERT_TRUE(shapedFontIdentity::calculate(readMemory, &first, first.bytes.size(), before));
+  ASSERT_TRUE(shapedFontIdentity::calculate(readMemory, &second, second.bytes.size(), after));
+  EXPECT_NE(before, after);
+}
+
+TEST(ShapedFontIdentity, ReadFailureDoesNotPublishPartialIdentity) {
+  Source source{std::vector<uint8_t>(1000, 0x27)};
+  source.failRead = 2;
+  shapedFontIdentity::Digest digest;
+  digest.fill(0xa5);
+  const auto original = digest;
+  EXPECT_FALSE(shapedFontIdentity::calculate(readMemory, &source, source.bytes.size(), digest));
+  EXPECT_EQ(digest, original);
+  source.reads = 0;
+  source.failRead = SIZE_MAX;
+  EXPECT_TRUE(shapedFontIdentity::calculate(readMemory, &source, source.bytes.size(), digest));
+  EXPECT_NE(digest, original);
+}
+
+TEST(ShapedFontIdentity, SameSizeAndTimestampFileReplacementChangesIdentity) {
+  auto pattern = (std::filesystem::temp_directory_path() / "shape-identity-XXXXXX").string();
+  std::vector<char> directory(pattern.begin(), pattern.end());
+  directory.push_back('\0');
+  ASSERT_NE(mkdtemp(directory.data()), nullptr);
+  const auto path = std::filesystem::path(directory.data()) / "font.bin";
+  const auto cleanup = [&] { std::filesystem::remove_all(directory.data()); };
+  const std::vector<uint8_t> original(4097, 0x52);
+  {
+    FILE* file = std::fopen(path.c_str(), "wb");
+    ASSERT_NE(file, nullptr);
+    ASSERT_EQ(std::fwrite(original.data(), 1, original.size(), file), original.size());
+    ASSERT_EQ(std::fclose(file), 0);
+  }
+  const auto originalTime = std::filesystem::last_write_time(path);
+  const auto readFile = [](void* context, uint64_t offset, uint8_t* out, size_t count) {
+    FILE* file = static_cast<FILE*>(context);
+    return offset <= LONG_MAX && std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 &&
+           std::fread(out, 1, count, file) == count;
+  };
+  shapedFontIdentity::Digest before{}, after{};
+  FILE* file = std::fopen(path.c_str(), "rb");
+  ASSERT_NE(file, nullptr);
+  ASSERT_TRUE(shapedFontIdentity::calculate(readFile, file, original.size(), before));
+  ASSERT_EQ(std::fclose(file), 0);
+  file = std::fopen(path.c_str(), "r+b");
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(std::fseek(file, 2048, SEEK_SET), 0);
+  ASSERT_EQ(std::fputc(0x53, file), 0x53);
+  ASSERT_EQ(std::fclose(file), 0);
+  std::filesystem::last_write_time(path, originalTime);
+  EXPECT_EQ(std::filesystem::file_size(path), original.size());
+  EXPECT_EQ(std::filesystem::last_write_time(path), originalTime);
+  file = std::fopen(path.c_str(), "rb");
+  ASSERT_NE(file, nullptr);
+  ASSERT_TRUE(shapedFontIdentity::calculate(readFile, file, original.size(), after));
+  ASSERT_EQ(std::fclose(file), 0);
+  EXPECT_NE(before, after);
+  cleanup();
+}
