@@ -79,6 +79,15 @@ bool removeGeneratedChild(const char* name, bool isDir, void* context) {
   return Storage.remove((directory.path + "/" + name).c_str());
 }
 
+// A CSS publication receipt or unowned legacy replacement may be the only
+// recovery context. Do not remove any related cache until it is resolved.
+bool noCssRecoveryArtifact(const char* name, bool, void*) {
+  for (const char* suffix : {"css_rules.cache.tmp", "css_rules.cache.bak", "css_rules.cache.intent",
+                             "css_rules.cache.stage", "css_rules.cache.previous"})
+    if (!strcasecmp(name, suffix)) return false;
+  return true;
+}
+
 bool removeDerived(const char* name, bool isDir, void* context) {
   const auto kind = book_cache_derived::classify(name, isDir);
   if (kind == book_cache_derived::Kind::Keep) return true;
@@ -129,6 +138,7 @@ bool invalidateCacheDirectory(const char* name, bool isDir, void*) {
   if (!strncasecmp(name, "xtc_", 4) || !strncasecmp(name, "txt_", 4)) suffix = name + 4;
   if (!suffix || !book_cache_derived::digits(suffix) || *suffix != '\0') return true;
   std::string root = std::string("/.crosspoint/") + name;
+  if (!Storage.visitDirectoryChecked(root.c_str(), noCssRecoveryArtifact, nullptr)) return false;
   DerivedRoot context{root};
   return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &context);
 }
@@ -148,6 +158,7 @@ bool clearBookDerivedCache(const std::string& root) {
   if (!Storage.visitDirectoryChecked("/.crosspoint", findCacheRoot, &search)) return false;
   if (!search.found) return true;
   if (!search.directory) return false;
+  if (!Storage.visitDirectoryChecked(root.c_str(), noCssRecoveryArtifact, nullptr)) return false;
   DerivedRoot context{root};
   return Storage.visitDirectoryChecked(root.c_str(), removeDerived, &context);
 }
