@@ -263,12 +263,12 @@ bool HalStorage::visitDirectoryChecked(const char* path, DirectoryVisitor visito
 }
 
 bool HalStorage::findAsciiLongNamesChecked(const char* path, const char* const* names, size_t count, uint8_t& found, size_t maxEntries) {
+  found = 0;
   StorageLock lock;
   FsFile directory = SDCard.open(path);
   if (!directory || !directory.isDirectory()) return false;
-  const bool ok = checked_directory::findAsciiLongNames(directory, SDCard.filesystemType(), names, count, found,
-                                                        {ScanWatchdog::service, nullptr}, maxEntries);
-  return directory.close() && ok;
+  return checked_directory::findAsciiLongNamesAndClose(directory, SDCard.filesystemType(), names, count, found,
+                                                      {ScanWatchdog::service, nullptr}, maxEntries);
 }
 
 bool HalStorage::visitDirectoryIdentitiesChecked(const char* path, DirectoryIdentityVisitor visitor, void* context, size_t maxEntries) {
