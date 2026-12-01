@@ -75,9 +75,13 @@ The reader must retain the saved position and allow embedded styles to be
 disabled, so a failed load cannot strand the user. C3 must compile this path
 out along with the vector renderer.
 
-The isolated ordered-source manifest records each used family/style outcome as
-an exact generation-local face index and SHA-256 plaintext digest, or an
-explicit no-face result. A future resolver must repeat the complete ordered
+The isolated publisher identity envelope has a version and type followed by an
+ordered-source manifest. Unknown envelope types, versions, and manifest
+versions are unavailable; they must never be treated as permission to discard
+an older section. A future shaped-font or combined payload needs its own
+version/type. The manifest records each used family/style outcome as an exact
+generation-local face index and SHA-256 plaintext digest, or an explicit
+no-face result. A future resolver must repeat the complete ordered
 choice before comparing the outcome, so a previously missing earlier face
 becoming available invalidates the old layout. Record decoding is bounded and
 checks all entries before reporting a changed outcome; short reads, malformed
@@ -86,7 +90,9 @@ writer verifies outcomes before and after staging the manifest. The caller must
 bind this manifest to the full 128-bit CSS generation, provide the actual
 source hashing and resident/pinned face ownership, and discard any uncommitted
 section when verification or publication fails. This codec alone does not
-validate or publish sections, and does not enable publisher fonts.
+validate or publish sections, and does not enable publisher fonts. Structural
+inspection without source resolution is provided only for recovering source
+positions from old layouts; it never authorizes drawing those pages.
 
 The isolated chapter-discovery prototype is incremental in at most 1 KiB
 chunks and conservatively collects stylesheet and inline family references,

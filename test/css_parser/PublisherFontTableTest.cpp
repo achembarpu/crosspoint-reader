@@ -1,5 +1,6 @@
 #include <PublisherFontCache.h>
 #include <PublisherFontManifest.h>
+#include <PublisherFontIdentity.h>
 #include <PublisherFontSelection.h>
 #include <PublisherFontTable.h>
 #include <gtest/gtest.h>
@@ -572,4 +573,39 @@ TEST(PublisherFontManifest, BoundedSortedEntriesAndUnavailableTakePrecedenceOver
   resolver.changeAt = 0;
   resolver.unavailableAt = 1;
   EXPECT_EQ(two.verify(ManifestResolver::resolve, &resolver), Result::Unavailable);
+}
+
+TEST(PublisherFontIdentity, FutureEnvelopeFailsClosedAndRecoveryNeverResolvesSources) {
+  using namespace publisherFontManifest;
+  const Entry entry{1, 0, 3, {}};
+  Collector manifest;
+  ASSERT_TRUE(manifest.record(entry));
+  ManifestResolver resolver;
+  resolver.expected[0] = entry;
+  Buffer bytes;
+  ASSERT_EQ(publisherFontIdentity::writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes),
+            Result::Valid);
+  const auto size = bytes.bytes.size();
+  resolver.calls = 0;
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::inspectForRecovery(Buffer::read, &bytes, size), Result::Valid);
+  EXPECT_EQ(resolver.calls, 0u);
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::validate(Buffer::read, &bytes, size, nullptr, nullptr), Result::Unavailable);
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::validate(Buffer::read, &bytes, size, ManifestResolver::resolve, &resolver),
+            Result::Valid);
+  bytes.position = bytes.operations = 0;
+  bytes.bytes[1] = 2;  // A future identity type is preserved, not interpreted.
+  EXPECT_EQ(publisherFontIdentity::validate(Buffer::read, &bytes, size, ManifestResolver::resolve, &resolver),
+            Result::Unavailable);
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::inspectForRecovery(Buffer::read, &bytes, size), Result::Unavailable);
+  bytes.bytes[1] = publisherFontIdentity::PUBLISHER;
+  bytes.bytes[publisherFontIdentity::HEADER_BYTES] = VERSION + 1;  // Future publisher manifest version.
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::validate(Buffer::read, &bytes, size, ManifestResolver::resolve, &resolver),
+            Result::Unavailable);
+  bytes.position = bytes.operations = 0;
+  EXPECT_EQ(publisherFontIdentity::inspectForRecovery(Buffer::read, &bytes, size), Result::Unavailable);
 }

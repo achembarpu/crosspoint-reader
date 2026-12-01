@@ -123,11 +123,13 @@ inline Result writeVerified(const Collector& entries, Resolve resolver, void* re
 }
 
 // length is a checked section-trailer extent. No read is attempted outside it.
-inline Result validate(Read input, void* inputContext, size_t length, Resolve resolver, void* resolveContext) {
+inline Result readEntries(Read input, void* inputContext, size_t length, Resolve resolver, void* resolveContext,
+                          bool checkSources) {
   if (!input || length < HEADER_BYTES) return Result::Invalid;
   uint8_t header[HEADER_BYTES];
   if (!input(inputContext, header, sizeof(header))) return Result::Unavailable;
-  if (header[0] != VERSION || !header[1] || header[1] > MAX_ENTRIES ||
+  if (header[0] != VERSION) return Result::Unavailable;  // A future manifest is not a disposable corrupt cache.
+  if (!header[1] || header[1] > MAX_ENTRIES ||
       length != HEADER_BYTES + static_cast<size_t>(header[1]) * ENTRY_BYTES) return Result::Invalid;
   Entry previous{};
   bool changed = false;
@@ -137,11 +139,23 @@ inline Result validate(Read input, void* inputContext, size_t length, Resolve re
     Entry entry{encoded[0], encoded[1], encoded[2], {}};
     std::memcpy(entry.digest.data(), encoded + 3, entry.digest.size());
     if (!valid(entry) || (i && !precedes(previous, entry))) return Result::Invalid;
-    const auto result = resolve(entry, resolver, resolveContext);
-    if (result == Result::Changed) changed = true;
-    else if (result != Result::Valid) return result;
+    if (checkSources) {
+      const auto result = resolve(entry, resolver, resolveContext);
+      if (result == Result::Changed) changed = true;
+      else if (result != Result::Valid) return result;
+    }
     previous = entry;
   }
   return changed ? Result::Changed : Result::Valid;
+}
+
+inline Result validate(Read input, void* inputContext, size_t length, Resolve resolver, void* resolveContext) {
+  if (!resolver) return Result::Unavailable;
+  return readEntries(input, inputContext, length, resolver, resolveContext, true);
+}
+
+// Only permits old source-position recovery. It never authorizes drawing pages.
+inline Result inspectForRecovery(Read input, void* inputContext, size_t length) {
+  return readEntries(input, inputContext, length, nullptr, nullptr, false);
 }
 }  // namespace publisherFontManifest
