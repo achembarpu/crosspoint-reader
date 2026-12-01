@@ -118,6 +118,8 @@ class Epub {
 
   size_t getBookSize() const;
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
+  // Read Home progress without scanning all spine entries or rebuilding caches.
+  bool readCachedProgress(int spineIndex, float chapterProgress, int& percent);
   CssParser* getCssParser() const { return cssParser.get(); }
   int resolveHrefToSpineIndex(const std::string& href) const;
 };
