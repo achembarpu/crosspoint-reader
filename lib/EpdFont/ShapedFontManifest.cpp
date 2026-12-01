@@ -106,7 +106,8 @@ bool write(const Collector& entries, Write writeBytes, void* context) {
 }
 
 namespace {
-Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext) {
+Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext,
+               const Collector* required = nullptr) {
   if (!read || length < HEADER_BYTES || offset > UINT64_MAX - length) return Result::Invalid;
   uint8_t header[HEADER_BYTES];
   if (!read(readContext, offset, header, sizeof(header))) return Result::Unavailable;
@@ -115,6 +116,7 @@ Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, R
       length != HEADER_BYTES + static_cast<uint64_t>(count) * ENTRY_BYTES)
     return Result::Invalid;
   bool changed = false;
+  uint16_t requiredIndex = 0;
   int32_t previousId = std::numeric_limits<int32_t>::min();
   uint8_t previousStyle = 0;
   for (uint16_t index = 0; index < count; ++index) {
@@ -128,6 +130,14 @@ Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, R
     if (fontId == 0 || style > 3 ||
         (index && (fontId < previousId || (fontId == previousId && style <= previousStyle))))
       return Result::Invalid;
+    if (required && requiredIndex < required->size()) {
+      const Entry& wanted = (*required)[requiredIndex];
+      if (wanted.fontId < fontId || (wanted.fontId == fontId && wanted.style < style)) return Result::Invalid;
+      if (wanted.fontId == fontId && wanted.style == style) {
+        if (std::memcmp(wanted.digest.data(), bytes + 5, wanted.digest.size()) != 0) changed = true;
+        ++requiredIndex;
+      }
+    }
     if (resolve) {
       shapedFontIdentity::Digest actual{};
       const auto resolved = resolve(resolveContext, fontId, style, actual);
@@ -138,6 +148,7 @@ Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, R
     previousId = fontId;
     previousStyle = style;
   }
+  if (required && requiredIndex != required->size()) return Result::Invalid;
   return changed ? Result::Changed : Result::Valid;
 }
 }  // namespace
@@ -149,5 +160,11 @@ Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, 
 
 Result inspectForRecovery(Read read, void* readContext, uint64_t offset, uint64_t length) {
   return inspect(read, readContext, offset, length, nullptr, nullptr);
+}
+
+Result validateRequiredFaces(Read read, void* readContext, uint64_t offset, uint64_t length,
+                             const Collector& required) {
+  if (required.failed()) return Result::Unavailable;
+  return inspect(read, readContext, offset, length, nullptr, nullptr, &required);
 }
 }  // namespace shapedFontManifest

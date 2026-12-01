@@ -59,5 +59,9 @@ Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, 
 // Check the manifest framing and sorted locators without consulting current fonts.
 // This only authorizes extracting source positions from an old layout, never drawing it.
 Result inspectForRecovery(Read read, void* readContext, uint64_t offset, uint64_t length);
+// Require every freshly prepared page face to appear with the same digest.
+// A missing entry is invalid, not authorization to draw with a substitute.
+Result validateRequiredFaces(Read read, void* readContext, uint64_t offset, uint64_t length,
+                             const Collector& required);
 
 }  // namespace shapedFontManifest

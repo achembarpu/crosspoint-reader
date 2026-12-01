@@ -497,3 +497,27 @@ TEST(ShapedFontManifest, RefreshRejectsAnEvictedFaceThatWasReplacedOrIsUnavailab
   EXPECT_FALSE(unavailable.refresh(42, 1, resolveManifest, &source));
   EXPECT_TRUE(unavailable.failed());
 }
+
+TEST(ShapedFontManifest, RequiresEveryPageFaceAndItsExactDigest) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  shapedFontManifest::Entry primary{41, 0, {}}, fallback{42, 1, {}};
+  primary.digest.fill(1);
+  fallback.digest.fill(2);
+  addEntry(manifest, primary);
+  addEntry(manifest, fallback);
+  manifest.current = {primary, fallback};
+  shapedFontManifest::Collector required;
+  ASSERT_TRUE(required.record(42, 1, resolveManifest, &manifest));
+  const auto validate = [&] {
+    return shapedFontManifest::validateRequiredFaces(readManifest, &manifest, 0, manifest.bytes.size(), required);
+  };
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Valid);
+  manifest.bytes.back() ^= 1;
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Changed);
+  manifest.bytes.back() ^= 1;
+  manifest.bytes.resize(shapedFontManifest::HEADER_BYTES + shapedFontManifest::ENTRY_BYTES);
+  manifest.bytes[1] = 1;
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Invalid);
+  manifest.failRead = true;
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
+}
