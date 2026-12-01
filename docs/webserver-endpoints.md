@@ -712,17 +712,23 @@ plus optional `"method"` (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`; default
   `Authorization`) are sent only while the target keeps the starting URL's
   scheme, host, and port; a redirect elsewhere, including https→http, gets none.
 - For a GET without a body, an answer cut short mid-transfer resumes on its own
-  with a Range request.
-- **Segments:** `maxBytes` (at most 4MB) ends the request after that many
-  bytes with `complete:false`; send the next request with `offset` set to the
-  returned `bytes` to continue the same private stage. `api.fetchToSd()` does
-  this loop, keeping each browser request short. Continue with the same URL
-  and headers. A strong ETag ties every segment to the same version; if the
-  server does not provide one, the device fetches the full body in one request
-  instead. A changed URL, headers, redirect target or validator is rejected
-  without publishing the staged download. Only one
-  staged transfer may be active; it is abandoned after two minutes without a
-  continuation, on server shutdown, or on restart.
+  with a Range request. A request with nonzero `maxBytes` rejects an
+  ignored Range without rewinding the private stage; any newly received,
+  validated bytes are retained and `bytes` reports the current offset. The
+  caller may explicitly retry that offset with `maxBytes: 0`, allowing a long
+  response. The final URL and strong ETag must still match before the stage is
+  rewound, and the complete replacement must arrive before publication.
+- **Segments:** With a strong ETag, `maxBytes` (at most 4MB) limits staged bytes
+  in a request; send the next request with `offset` set to the returned `bytes`.
+  It does not bound headers, redirects or TLS buffering; an ignored Range can
+  consume one application body buffer before it is detected. `api.fetchToSd()`
+  segments by default; `{allowUnboundedRestart: true}` explicitly permits its
+  full-body retry when Range is ignored. For a first response without a strong
+  ETag, the existing behavior downloads the entire body in one request. Continue
+  with the same URL and headers.
+  A changed URL, headers, redirect target or validator is rejected without
+  publishing. Only one staged transfer may be active; it is abandoned after
+  two minutes without a continuation, on server shutdown, or on restart.
 - A long transfer answers early with `200` chunked and periodically sends
   whitespace during download and file reads and writes to keep the browser
   connection open; the JSON result follows at the end.
