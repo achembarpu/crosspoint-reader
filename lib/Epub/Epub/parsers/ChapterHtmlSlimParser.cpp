@@ -3029,12 +3029,16 @@ void ChapterHtmlSlimParser::requestStop() {
 }
 
 bool ChapterHtmlSlimParser::finishParse() {
-  if (stopRequested) return false;
+  if (stopRequested) {
+    exactAncestors_.reset();
+    return false;
+  }
   // Same check as parseStep(): drops in the final buffer would otherwise slip
   // through because Done is returned before the next step's check runs.
   if (layoutOom || (currentTextBlock && currentTextBlock->hadDroppedWords())) {
     layoutOom = true;
     LOG_ERR("EHP", "Text layout dropped content (OOM); failing section build");
+    exactAncestors_.reset();
     return false;
   }
 
@@ -3044,6 +3048,9 @@ bool ChapterHtmlSlimParser::finishParse() {
     xmlParser_ = nullptr;
   }
   parseFile_.close();
+  // No XML callbacks can run after parser teardown. Release ancestor names
+  // before laying out the final page or publishing the section.
+  exactAncestors_.reset();
 
   // Process last page if there is still text
   if (currentTextBlock) {
