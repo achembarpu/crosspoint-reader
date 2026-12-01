@@ -126,6 +126,7 @@ class PageBorderBox final : public PageElement {
 // cached display glyphs or renderable page object.
 struct PageRecoveryPosition {
   uint32_t visibleTextOffset = 0;
+  bool fromSectionBuild = false;  // In-memory provenance; never serialized.
   bool startsWithImage = false;
   std::optional<ImageSourcePosition> image;
 };
@@ -180,6 +181,8 @@ class Page {
 
   // Check every stored glyph-ID face before exposing this page to rendering.
   bool visitShapedFaces(int sectionFontId, TextBlock::ShapedFaceVisitor visitor, void* context) const;
+  bool visitDisplayFaces(int sectionFontId, TextBlock::ShapedFaceVisitor visitor, void* context) const;
+  bool hasDisplayForms() const;
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;

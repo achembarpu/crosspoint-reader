@@ -230,6 +230,17 @@ int TextBlock::renderFontId(const GfxRenderer& renderer, const int fontId, const
   return fontId == sectionFontId || renderer.ensureFontLoaded(fontId) ? fontId : sectionFontId;
 }
 
+bool TextBlock::visitDisplayFaces(const int sectionFontId, const ShapedFaceVisitor visitor, void* context) const {
+  if (!isValid || !visitor) return false;
+  if (!displayPresent) return true;
+  for (uint16_t i = 0; i < numWords; ++i) {
+    if (displayForm(i) &&
+        !visitor(context, wordFontId(i, sectionFontId), static_cast<uint8_t>(wordStyle(i)) & 3))
+      return false;
+  }
+  return true;
+}
+
 bool TextBlock::visitShapedFaces(const int sectionFontId, const ShapedFaceVisitor visitor, void* context) const {
   if (!isValid || !visitor) return false;
   if (!displayPresent) return true;

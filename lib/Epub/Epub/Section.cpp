@@ -1182,6 +1182,7 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
   if (!file.seek(writePos)) return nullptr;
   if (p) {
     p->visibleTextOffset = build_->lut[page].visibleTextOffset;
+    p->fromSectionBuild = true;
   }
   return p;
 }

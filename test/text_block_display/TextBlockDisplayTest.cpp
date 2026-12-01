@@ -188,6 +188,12 @@ TEST(TextBlockDisplay, VisitsExactGlyphFacesAndIgnoresEscapedLiterals) {
   ASSERT_EQ(seen.size(), 2);
   EXPECT_EQ(seen[0], std::make_pair(42, uint8_t{1}));
   EXPECT_EQ(seen[1], std::make_pair(77, uint8_t{3}));
+  seen.clear();
+  EXPECT_TRUE(block.hasDisplayForms());
+  EXPECT_TRUE(block.visitDisplayFaces(42, visit, &seen));
+  ASSERT_EQ(seen.size(), 4);
+  EXPECT_EQ(seen[1], std::make_pair(42, uint8_t{0}));
+  EXPECT_EQ(seen[3], std::make_pair(77, uint8_t{3}));
   const auto rejectFallback = [](void*, int id, uint8_t) { return id != 77; };
   EXPECT_FALSE(block.visitShapedFaces(42, rejectFallback, nullptr));
 }

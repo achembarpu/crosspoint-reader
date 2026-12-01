@@ -175,6 +175,8 @@ class TextBlock final : public Block {
   // and reordered unshaped text do not depend on a dynamic face identity.
   using ShapedFaceVisitor = bool (*)(void* context, int fontId, uint8_t style);
   bool visitShapedFaces(int sectionFontId, ShapedFaceVisitor visitor, void* context) const;
+  bool visitDisplayFaces(int sectionFontId, ShapedFaceVisitor visitor, void* context) const;
+  bool hasDisplayForms() const { return displayPresent; }
   bool hasRuby() const;
   int getRubyShift(int ascender) const { return hasRuby() ? (ascender / 2) : 0; }
   const std::vector<std::string>& getRubyTexts() const { return rubyTexts; }

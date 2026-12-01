@@ -89,6 +89,24 @@ class InlineCachedPageLine final : public PageLine {
   const TextBlock* getBlock() const override { return &content; }
 };
 
+bool Page::hasDisplayForms() const {
+  for (const auto& element : elements) {
+    if (element->getTag() == TAG_PageLine && static_cast<const PageLine&>(*element).getBlock()->hasDisplayForms())
+      return true;
+  }
+  return false;
+}
+
+bool Page::visitDisplayFaces(const int sectionFontId, const TextBlock::ShapedFaceVisitor visitor, void* context) const {
+  if (!visitor) return false;
+  for (const auto& element : elements) {
+    if (element->getTag() == TAG_PageLine &&
+        !static_cast<const PageLine&>(*element).getBlock()->visitDisplayFaces(sectionFontId, visitor, context))
+      return false;
+  }
+  return true;
+}
+
 bool Page::visitShapedFaces(const int sectionFontId, const TextBlock::ShapedFaceVisitor visitor, void* context) const {
   if (!visitor) return false;
   for (const auto& element : elements) {
