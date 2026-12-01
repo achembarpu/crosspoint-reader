@@ -23,6 +23,7 @@ constexpr size_t MAX_ENTRIES = PublisherFontTable::MAX_FACES * 4;
 constexpr size_t HEADER_BYTES = 2;
 constexpr size_t ENTRY_BYTES = 3 + DIGEST_BYTES;
 using Digest = std::array<uint8_t, DIGEST_BYTES>;
+using Generation = std::array<uint8_t, 16>;
 struct Entry {
   uint8_t family = 0;
   uint8_t style = 0;

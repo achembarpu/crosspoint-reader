@@ -1738,6 +1738,7 @@ std::string realFontFixture() {
                       std::ios::binary);
   return {std::istreambuf_iterator<char>(input), {}};
 }
+const publisherFontManifest::Generation batchGeneration = {1, 2, 3, 4};
 publisherFontManifest::Plan batchPlan(uint64_t families, uint8_t styles) {
   publisherFontManifest::Plan plan;
   EXPECT_TRUE(publisherFontManifest::Plan::fromMasks(families, styles, plan));
@@ -1767,7 +1768,7 @@ TEST_F(ZipFileTest, PublisherBatchFallsThroughMissingFamilyAndReadsRealFontOnce)
   ZipFile zip(path);
   size_t yields = 0;
   const auto yield = [](void* raw) { ++*static_cast<size_t*>(raw); };
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), 0, ops.operations(), batch, yield, &yields),
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), batchGeneration, 0, ops.operations(), batch, yield, &yields),
             publisherFontBatch::Status::Ready);
   ASSERT_NE(batch, nullptr);
   EXPECT_GE(yields, font.size() / ZipFile::MAX_PROBED_CHUNK_BYTES);
@@ -1775,9 +1776,9 @@ TEST_F(ZipFileTest, PublisherBatchFallsThroughMissingFamilyAndReadsRealFontOnce)
   EXPECT_EQ(ops.inspections, 1u);
   EXPECT_EQ(ops.hashes, 1u);
   EXPECT_EQ(batch->residentBytes(), font.size());
-  ASSERT_NE(batch->faceBytes(1), nullptr);
-  EXPECT_EQ(batch->faceBytes(1)->size, font.size());
-  EXPECT_EQ(std::memcmp(batch->faceBytes(1)->bytes.get(), font.data(), font.size()), 0);
+  ASSERT_NE(batch->selectedBytes(batchGeneration, second, 0).bytes, nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, second, 0).size, font.size());
+  EXPECT_EQ(std::memcmp(batch->selectedBytes(batchGeneration, second, 0).bytes, font.data(), font.size()), 0);
   const auto selected = publisherFontSelection::select(table, 0, choice, [&](uint8_t family) {
     for (size_t i = 0; i < batch->manifest().size(); ++i) {
       const auto& item = batch->manifest()[i];
@@ -1806,25 +1807,25 @@ TEST_F(ZipFileTest, PublisherBatchSkipsMalformedFaceAndKeepsOldBytesOnTransientF
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> old;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), 0, ops.operations(), old), publisherFontBatch::Status::Ready);
-  ASSERT_NE(old->faceBytes(1), nullptr);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), batchGeneration, 0, ops.operations(), old), publisherFontBatch::Status::Ready);
+  ASSERT_NE(old->selectedBytes(batchGeneration, second, 0).bytes, nullptr);
   EXPECT_EQ(ops.inspections, 2u);
   EXPECT_EQ(ops.hashes, 1u);
   ASSERT_EQ(old->manifest().size(), 8u);
   EXPECT_EQ(old->manifest()[0].face, publisherFontManifest::NO_FACE);
   std::unique_ptr<publisherFontBatch::Batch> replacement;
   ops.unavailable = true;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), old->residentBytes(), ops.operations(), replacement),
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), batchGeneration, old->residentBytes(), ops.operations(), replacement),
             publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(replacement, nullptr);
-  ASSERT_NE(old->faceBytes(1), nullptr);
-  EXPECT_EQ(std::memcmp(old->faceBytes(1)->bytes.get(), font.data(), font.size()), 0);
+  ASSERT_NE(old->selectedBytes(batchGeneration, second, 0).bytes, nullptr);
+  EXPECT_EQ(std::memcmp(old->selectedBytes(batchGeneration, second, 0).bytes, font.data(), font.size()), 0);
   ops.unavailable = false;
   zipTestHeapFree = publisherFontBytes::PSRAM_HEADROOM;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), old->residentBytes(), ops.operations(), replacement),
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(3, 0x0f), batchGeneration, old->residentBytes(), ops.operations(), replacement),
             publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(replacement, nullptr);
-  ASSERT_NE(old->faceBytes(1), nullptr);
+  ASSERT_NE(old->selectedBytes(batchGeneration, second, 0).bytes, nullptr);
 }
 
 TEST_F(ZipFileTest, PublisherBatchDiscardsStagedFontOnArchiveCloseFailure) {
@@ -1841,7 +1842,7 @@ TEST_F(ZipFileTest, PublisherBatchDiscardsStagedFontOnArchiveCloseFailure) {
   ops.failClose = true;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), 0, ops.operations(), batch), publisherFontBatch::Status::Unavailable);
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), batchGeneration, 0, ops.operations(), batch), publisherFontBatch::Status::Unavailable);
   EXPECT_EQ(batch, nullptr);
   EXPECT_FALSE(zip.isOpen());
 }
@@ -1854,7 +1855,7 @@ TEST_F(ZipFileTest, PublisherBatchWithNoRequestedFamiliesSkipsArchiveAndAllocati
   Storage.setFile(path, {});
   ZipFile zip(path);
   std::unique_ptr<publisherFontBatch::Batch> batch;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(0, 0), 0, {}, batch), publisherFontBatch::Status::NoFaces);
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(0, 0), batchGeneration, 0, {}, batch), publisherFontBatch::Status::NoFaces);
   EXPECT_EQ(batch, nullptr);
   EXPECT_EQ(Storage.openCount, 0);
   EXPECT_EQ(HalFile::readCalls, 0u);
@@ -1875,7 +1876,7 @@ TEST_F(ZipFileTest, PublisherBatchLoadsOnlyRequestedChapterStyles) {
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 1), 0, ops.operations(), batch),
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 1), batchGeneration, 0, ops.operations(), batch),
             publisherFontBatch::Status::Ready);
   ASSERT_EQ(batch->manifest().size(), 1u);
   EXPECT_EQ(batch->manifest()[0].style, 0);
@@ -1883,11 +1884,11 @@ TEST_F(ZipFileTest, PublisherBatchLoadsOnlyRequestedChapterStyles) {
   EXPECT_EQ(batch->residentBytes(), font.size());
   EXPECT_EQ(ops.inspections, 1u);
   EXPECT_EQ(ops.hashes, 1u);
-  EXPECT_EQ(batch->faceBytes(1), nullptr);
-  EXPECT_EQ(batch->faceBytes(2), nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, family, 1).bytes, nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, family, 2).bytes, nullptr);
   batch.reset();
   BatchTestOps allOps;
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), 0, allOps.operations(), batch),
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), batchGeneration, 0, allOps.operations(), batch),
             publisherFontBatch::Status::Ready);
   EXPECT_EQ(batch->residentBytes(), 3 * font.size());
   EXPECT_EQ(allOps.inspections, 3u);
@@ -1908,7 +1909,7 @@ TEST_F(ZipFileTest, PublisherBatchTriesNextWeightAfterUnsupportedFaceInSameFamil
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), 0, ops.operations(), batch), publisherFontBatch::Status::Ready);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 0x0f), batchGeneration, 0, ops.operations(), batch), publisherFontBatch::Status::Ready);
   ASSERT_NE(batch, nullptr);
   ASSERT_EQ(batch->manifest().size(), 4u);
   EXPECT_EQ(batch->manifest()[0].face, 1);
@@ -1936,15 +1937,15 @@ TEST_F(ZipFileTest, PublisherBatchHonorsPerFamilyStylesFromColdPlan) {
   BatchTestOps ops;
   std::unique_ptr<publisherFontBatch::Batch> batch;
   ZipFile zip(path);
-  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, plan, 0, ops.operations(), batch),
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, plan, batchGeneration, 0, ops.operations(), batch),
             publisherFontBatch::Status::Ready);
   ASSERT_EQ(batch->manifest().size(), 2u);
   EXPECT_EQ(batch->manifest()[0].face, 0);
   EXPECT_EQ(batch->manifest()[1].face, 3);
   EXPECT_EQ(ops.inspections, 2u);
   EXPECT_EQ(batch->residentBytes(), 2 * font.size());
-  EXPECT_EQ(batch->faceBytes(1), nullptr);
-  EXPECT_EQ(batch->faceBytes(2), nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, a, 1).bytes, nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, b, 0).bytes, nullptr);
 }
 
 TEST_F(ZipFileTest, PublisherBatchRejectsInconsistentColdPlanBeforeArchiveAccess) {
@@ -1957,7 +1958,103 @@ TEST_F(ZipFileTest, PublisherBatchRejectsInconsistentColdPlanBeforeArchiveAccess
   Storage.setFile(path, {});
   ZipFile zip(path);
   std::unique_ptr<publisherFontBatch::Batch> batch;
-  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, invalid, 0, {}, batch), publisherFontBatch::Status::Invalid);
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, invalid, batchGeneration, 0, {}, batch), publisherFontBatch::Status::Invalid);
   EXPECT_EQ(Storage.openCount, 0);
   EXPECT_EQ(batch, nullptr);
+}
+
+TEST_F(ZipFileTest, PublisherPinnedResolutionRequiresExactGenerationAndNeverReopensSource) {
+  RestoreZipHeap restore;
+  zipTestHeapFree = zipTestLargestBlock = 8 * 1024 * 1024;
+  const std::string font("\0\1\0\0x", 5);
+  Storage.setFile(path, batchArchive({{"a.ttf", font}}));
+  PublisherFontTable table;
+  uint8_t a = 0, missing = 0;
+  ASSERT_EQ(table.internFamily("A", a), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Missing", missing), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(a, 0, {}, "a.ttf", 400), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(missing, 0, {}, "missing.ttf", 400), PublisherFontTable::Result::Ok);
+  publisherFontManifest::Plan plan;
+  ASSERT_TRUE(plan.add(a, 0));
+  ASSERT_TRUE(plan.add(missing, 0));
+  BatchTestOps ops;
+  std::unique_ptr<publisherFontBatch::Batch> batch;
+  ZipFile zip(path);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, plan, batchGeneration, 0, ops.operations(), batch),
+            publisherFontBatch::Status::Ready);
+  const auto opens = Storage.openCount;
+  const auto hashes = ops.hashes;
+  auto other = batchGeneration;
+  other.back() = 1; // Even a generation sharing its first 15 bytes is a different owner.
+  uint8_t face = 123;
+  publisherFontManifest::Digest digest{};
+  digest[0] = 77;
+  EXPECT_EQ(batch->resolve(other, a, 0, face, digest), publisherFontManifest::ResolveResult::Unavailable);
+  EXPECT_EQ(face, 123);
+  EXPECT_EQ(digest[0], 77);
+  EXPECT_EQ(batch->selectedBytes(other, a, 0).bytes, nullptr);
+  EXPECT_EQ(batch->resolve(batchGeneration, a, 1, face, digest), publisherFontManifest::ResolveResult::Unavailable);
+  EXPECT_EQ(face, 123);
+  EXPECT_EQ(batch->resolve(batchGeneration, a, 0, face, digest), publisherFontManifest::ResolveResult::Available);
+  EXPECT_EQ(face, 0);
+  const auto view = batch->selectedBytes(batchGeneration, a, 0);
+  static_assert(std::is_same_v<decltype(view.bytes), const uint8_t*>);
+  ASSERT_NE(view.bytes, nullptr);
+  EXPECT_EQ(view.size, font.size());
+  EXPECT_EQ(std::memcmp(view.bytes, font.data(), font.size()), 0);
+  EXPECT_EQ(batch->resolve(batchGeneration, missing, 0, face, digest), publisherFontManifest::ResolveResult::Available);
+  EXPECT_EQ(face, publisherFontManifest::NO_FACE);
+  struct ResolveContext {
+    const publisherFontBatch::Batch* batch;
+    publisherFontManifest::Generation generation;
+  } context{batch.get(), batchGeneration};
+  const auto resolve = [](void* raw, uint8_t family, uint8_t style, uint8_t& selected,
+                          publisherFontManifest::Digest& hash) {
+    auto& lookup = *static_cast<ResolveContext*>(raw);
+    return lookup.batch->resolve(lookup.generation, family, style, selected, hash);
+  };
+  EXPECT_EQ(batch->manifest().verify(resolve, &context), publisherFontManifest::Result::Valid);
+  publisherFontManifest::Collector changed;
+  auto entry = batch->manifest()[0];
+  entry.digest[0] ^= 1;
+  ASSERT_TRUE(changed.record(entry));
+  EXPECT_EQ(changed.verify(resolve, &context), publisherFontManifest::Result::Changed);
+  context.generation = other;
+  EXPECT_EQ(batch->manifest().verify(resolve, &context), publisherFontManifest::Result::Unavailable);
+  EXPECT_EQ(Storage.openCount, opens);
+  EXPECT_EQ(ops.hashes, hashes);
+}
+
+TEST_F(ZipFileTest, PublisherBatchRejectsZeroGenerationBeforeArchiveAccess) {
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("A", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 0, {}, "font.ttf", 400), PublisherFontTable::Result::Ok);
+  Storage.setFile(path, {});
+  ZipFile zip(path);
+  BatchTestOps ops;
+  std::unique_ptr<publisherFontBatch::Batch> batch;
+  EXPECT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 1), {}, 0, ops.operations(), batch),
+            publisherFontBatch::Status::Invalid);
+  EXPECT_EQ(Storage.openCount, 0);
+}
+
+TEST_F(ZipFileTest, PublisherSharedSourceDoesNotAuthorizeUnplannedStyle) {
+  RestoreZipHeap restore;
+  zipTestHeapFree = zipTestLargestBlock = 8 * 1024 * 1024;
+  const std::string font("\0\1\0\0x", 5);
+  Storage.setFile(path, batchArchive({{"same.ttf", font}}));
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("A", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 0, {}, "same.ttf", 400), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 1, {}, "same.ttf", 700), PublisherFontTable::Result::Ok);
+  BatchTestOps ops;
+  std::unique_ptr<publisherFontBatch::Batch> batch;
+  ZipFile zip(path);
+  ASSERT_EQ(publisherFontBatch::Batch::prepare(zip, table, batchPlan(1, 1), batchGeneration, 0, ops.operations(), batch),
+            publisherFontBatch::Status::Ready);
+  EXPECT_NE(batch->selectedBytes(batchGeneration, family, 0).bytes, nullptr);
+  EXPECT_EQ(batch->selectedBytes(batchGeneration, family, 1).bytes, nullptr);
+  EXPECT_EQ(ops.inspections, 1u);
 }

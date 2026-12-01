@@ -20,6 +20,10 @@
 namespace publisherFontBatch {
 enum class Inspection : uint8_t { Supported, Unsupported, Unavailable };
 enum class Status : uint8_t { Ready, NoFaces, Invalid, Unavailable };
+struct SourceView {
+  const uint8_t* bytes = nullptr;
+  size_t size = 0;
+};
 struct Operations {
   void* context = nullptr;
   Inspection (*inspect)(void*, const uint8_t*, size_t) = nullptr;
@@ -30,15 +34,23 @@ class Batch {
  public:
   Batch(const Batch&) = delete;
   Batch& operator=(const Batch&) = delete;
+  // The caller must pass the face table hydrated from this exact validated CSS
+  // generation. The generation protects later lookups; it cannot prove that
+  // an independently supplied table belongs to that generation.
   static Status prepare(ZipFile& zip, const PublisherFontTable& table, const publisherFontManifest::Plan& plan,
-                        size_t otherResidentBytes, const Operations& ops, std::unique_ptr<Batch>& output,
+                        const publisherFontManifest::Generation& generation, size_t otherResidentBytes,
+                        const Operations& ops, std::unique_ptr<Batch>& output,
                         void (*yield)(void*) = nullptr, void* yieldContext = nullptr) {
     if (output || otherResidentBytes > publisherFontBytes::MAX_RESIDENT_BYTES || !plan.validFor(table.familyCount()))
       return Status::Invalid;
     if (!plan.families) return Status::NoFaces;
     if (!ops.inspect || !ops.sha256) return Status::Invalid;
+    bool hasGeneration = false;
+    for (const auto byte : generation) hasGeneration = hasGeneration || byte != 0;
+    if (!hasGeneration) return Status::Invalid;
     auto next = std::unique_ptr<Batch>(new (std::nothrow) Batch);
     if (!next) return Status::Unavailable;
+    next->generation_ = generation;
     if (next->paths_.build(table) != PublisherFontSources::Result::Ok) return Status::Unavailable;
     Context context{*next, table, plan, otherResidentBytes, ops, yield, yieldContext};
     if (next->paths_.count()) {
@@ -52,13 +64,43 @@ class Batch {
   }
   size_t residentBytes() const { return residentBytes_; }
   const publisherFontManifest::Collector& manifest() const { return manifest_; }
-  const publisherFontBytes::Buffer* faceBytes(size_t face) const {
-    const uint8_t source = paths_.sourceForFace(face);
-    return source != PublisherFontSources::INVALID_SOURCE && sources_[source].state == State::Ready
-               ? &sources_[source].buffer : nullptr;
+  publisherFontManifest::ResolveResult resolve(const publisherFontManifest::Generation& generation,
+                                               uint8_t family, uint8_t style, uint8_t& face,
+                                               publisherFontManifest::Digest& digest) const {
+    using publisherFontManifest::ResolveResult;
+    if (generation != generation_) return ResolveResult::Unavailable;
+    size_t left = 0, right = manifest_.size();
+    const publisherFontManifest::Entry key{family, style, publisherFontManifest::NO_FACE, {}};
+    while (left < right) {
+      const size_t middle = left + (right - left) / 2;
+      if (publisherFontManifest::precedes(manifest_[middle], key)) left = middle + 1;
+      else right = middle;
+    }
+    if (left == manifest_.size() || manifest_[left].family != family || manifest_[left].style != style)
+      return ResolveResult::Unavailable;
+    const auto& outcome = manifest_[left];
+    if (outcome.face != publisherFontManifest::NO_FACE && !sourceBytes(outcome.face).bytes)
+      return ResolveResult::Unavailable;
+    face = outcome.face;
+    digest = outcome.digest;
+    return ResolveResult::Available;
+  }
+  // Views are immutable, valid only while pinned, and available only for an
+  // exact planned family/style outcome. A shared source is not authorization.
+  SourceView selectedBytes(const publisherFontManifest::Generation& generation, uint8_t family, uint8_t style) const {
+    uint8_t face = publisherFontManifest::NO_FACE;
+    publisherFontManifest::Digest digest{};
+    if (resolve(generation, family, style, face, digest) != publisherFontManifest::ResolveResult::Available ||
+        face == publisherFontManifest::NO_FACE) return {};
+    return sourceBytes(face);
   }
 
  private:
+  SourceView sourceBytes(size_t face) const {
+    const uint8_t source = paths_.sourceForFace(face);
+    if (source == PublisherFontSources::INVALID_SOURCE || sources_[source].state != State::Ready) return {};
+    return {sources_[source].buffer.bytes.get(), sources_[source].buffer.size};
+  }
   Batch() = default;
   enum class State : uint8_t { Unseen, Ready, Unsupported };
   struct Source {
@@ -136,6 +178,7 @@ class Batch {
     return true;
   }
 
+  publisherFontManifest::Generation generation_{};
   PublisherFontSources paths_;
   std::array<Source, PublisherFontTable::MAX_FACES> sources_{};
   publisherFontManifest::Collector manifest_;
