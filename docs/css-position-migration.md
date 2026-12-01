@@ -18,8 +18,10 @@ The maximum retained section files is two modern and two legacy slots per spine;
 unknown or ambiguous files are retained as well. If no safe modern slot is
 available, the reader reports the cache unavailable and keeps saved data.
 
-The reader recovers old page-only progress from an unambiguous legacy layout and
-retains source offsets across reflow. New image bookmarks store the image source
+The reader recovers old page-only progress from an unambiguous v78/v79 layout
+or a previous v80 renderer revision and retains source offsets across reflow.
+If more than one layout could own a page-only position, it preserves the files
+and reports the position unavailable rather than choosing a page. New image bookmarks store the image source
 occurrence and chapter identity. Older bookmarks can have a text offset even on
 an image-only page, so records without a verified new text or image anchor are
 shown as unavailable; they remain stored, rather than navigating to a guessed

@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // Increment when renderer changes can alter page metrics without a settings change.
-inline constexpr uint8_t READER_LAYOUT_REVISION = 1;
+inline constexpr uint8_t READER_LAYOUT_REVISION = 2;
 
 // The resolved text-rendering configuration a reader hands to the layout
 // engine. Section-cache validation keys on every field: a section file built
