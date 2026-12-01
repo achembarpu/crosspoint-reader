@@ -103,6 +103,27 @@ struct Header {
   uint32_t manifestLength = 0;
 };
 
+// A page-number-only position has no slot identity. Return a candidate only
+// when exactly one checked layout exists and every other slot is known absent.
+struct RecoverySlot {
+  LoadResult result;
+  bool present;
+  bool hasData;
+};
+inline int unambiguousRecoverySlot(const RecoverySlot* slots, size_t count) {
+  int selected = -1;
+  for (size_t i = 0; i < count; ++i) {
+    if (slots[i].result == LoadResult::Unavailable ||
+        (slots[i].present && slots[i].hasData && slots[i].result != LoadResult::Loaded))
+      return -1;
+    if (slots[i].result == LoadResult::Loaded) {
+      if (selected >= 0) return -1;
+      selected = static_cast<int>(i);
+    }
+  }
+  return selected;
+}
+
 // A complete cache covers the chapter. Prefer a peer partial only if it
 // contains more finished pages than the current partial.
 inline bool preferSectionPeer(const Header& current, const Header& peer) {

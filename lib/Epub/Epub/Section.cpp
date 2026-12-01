@@ -11,6 +11,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <Serialization.h>
+#include <ShapedFontManifest.h>
 
 #include <algorithm>
 #include <cstring>
@@ -194,7 +195,8 @@ struct SlotInspection {
 };
 
 SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec, bool ignoreLayout,
-                           bool checkAbsence = true, bool allowPrevious = false, bool legacyOnly = false) {
+                           bool checkAbsence = true, bool allowPrevious = false, bool legacyOnly = false,
+                           sectionCache::ValidateManifest<HalFile> validateManifest = nullptr) {
   using sectionCache::LoadResult;
   SlotInspection slot;
   auto cached = Storage.open(path.c_str(), O_RDONLY);
@@ -210,7 +212,7 @@ SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec
                 : legacyOnly
                     ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
                     : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION,
-                                               slot.header, ignoreLayout, allowPrevious);
+                                               slot.header, ignoreLayout, allowPrevious, validateManifest);
   // Versions 78 and 79 use the same page encoding. Read them only for
   // recovery; a generated section must match all CSS generation bytes.
   if (allowPrevious && ignoreLayout && slot.hasData && slot.result == LoadResult::Rebuild) {
@@ -1168,6 +1170,46 @@ std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, i
   if (known.result == LoadResult::Loaded && page < known.header.pageCount) return loadPageAt(legacyPath, page, true);
   if (peer.result == LoadResult::Loaded && page < peer.header.pageCount) return loadPageAt(peerPath, page, true);
   return nullptr;
+}
+
+std::optional<PageRecoveryPosition> Section::loadOldShapedPosition(const ReaderRenderSpec& spec, int page) const {
+  if (page < 0) return std::nullopt;
+  HalStorage::ExclusiveStorage lock;
+  if (hasUnresolvedBuildFile()) return std::nullopt;
+  // Source-font identity is irrelevant for position extraction. Still check
+  // the complete manifest structure and every file read before using a page.
+  const auto inspectManifest = [](HalFile& f, uint32_t offset, uint32_t length, void*) {
+    const auto read = [](void* context, uint64_t position, uint8_t* bytes, size_t count) {
+      auto& file = *static_cast<HalFile*>(context);
+      return position <= SIZE_MAX && file.seek(static_cast<size_t>(position)) &&
+             file.read(bytes, count) == static_cast<int>(count);
+    };
+    return shapedFontManifest::inspectForRecovery(read, &f, offset, length) == shapedFontManifest::Result::Valid
+               ? sectionCache::LoadResult::Loaded
+               : sectionCache::LoadResult::Unavailable;
+  };
+  const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const std::string paths[] = {
+      primarySlotPath(),
+      primarySlotPath().substr(0, primarySlotPath().size() - (sizeof(".bin") - 1)) + ALTERNATE_SUFFIX, legacy,
+      legacy.substr(0, legacy.size() - (sizeof(".bin") - 1)) + ALTERNATE_SUFFIX};
+  SlotInspection checked[4];
+  sectionCache::RecoverySlot choices[4];
+  for (size_t i = 0; i < 4; ++i) {
+    checked[i] = inspectSlot(paths[i], spec, true, true, true, i >= 2, +inspectManifest);
+    choices[i] = {checked[i].result, checked[i].present, checked[i].hasData};
+  }
+  const int selected = sectionCache::unambiguousRecoverySlot(choices, 4);
+  if (selected < 0 || checked[selected].header.manifestLength == 0 ||
+      (checked[selected].header.version != SECTION_FILE_VERSION &&
+       checked[selected].header.version != SECTION_FILE_PARTIAL_VERSION) ||
+      page >= checked[selected].header.pageCount)
+    return std::nullopt;
+  HalFile f;
+  if (!Storage.openFileForRead("SCT", paths[selected], f)) return std::nullopt;
+  uint32_t visibleTextOffset = 0;
+  if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset, HEADER_SIZE)) return std::nullopt;
+  return Page::deserializeRecoveryPosition(f, epub->getCachePath(), visibleTextOffset);
 }
 
 bool Section::hasUnresolvedBuildFile() const {

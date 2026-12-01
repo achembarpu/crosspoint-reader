@@ -602,3 +602,20 @@ TEST(SectionCacheHeader, ShapedManifestMustBeBoundedAndValidatedForLookup) {
     EXPECT_EQ(calls, 2);
   }
 }
+
+TEST(SectionCacheHeader, RecoveryNeverGuessesBetweenPossibleSlotOwners) {
+  using namespace sectionCache;
+  RecoverySlot slots[] = {{LoadResult::Rebuild, false, false},
+                          {LoadResult::Loaded, true, true},
+                          {LoadResult::Rebuild, false, false},
+                          {LoadResult::Rebuild, false, false}};
+  EXPECT_EQ(unambiguousRecoverySlot(slots, 4), 1);
+  slots[2] = {LoadResult::Loaded, true, true};
+  EXPECT_EQ(unambiguousRecoverySlot(slots, 4), -1);
+  slots[2] = {LoadResult::Unavailable, false, false};
+  EXPECT_EQ(unambiguousRecoverySlot(slots, 4), -1);
+  slots[2] = {LoadResult::Rebuild, true, true};
+  EXPECT_EQ(unambiguousRecoverySlot(slots, 4), -1);
+  slots[2] = {LoadResult::Rebuild, true, false};
+  EXPECT_EQ(unambiguousRecoverySlot(slots, 4), 1);
+}

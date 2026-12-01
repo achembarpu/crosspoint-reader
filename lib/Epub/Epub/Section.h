@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Epub.h"
+#include "Page.h"
 #include "ReaderRenderSpec.h"
 #include "SectionAnchorMap.h"
 #include "SectionBuildPageTable.h"
@@ -134,6 +135,9 @@ class Section {
   std::unique_ptr<Page> loadPage(int page);
   // Read a checked old-layout page before rebuilding a legacy position.
   std::unique_ptr<Page> loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const;
+  // Read only source-position metadata from one unambiguous shaped v80 slot.
+  // The returned value cannot be rendered and does not trust the current font.
+  std::optional<PageRecoveryPosition> loadOldShapedPosition(const ReaderRenderSpec& spec, int page) const;
   bool hasUnresolvedBuildFile() const;
   bool isSectionDefinitelyAbsent() const;
   void setImageTarget(ImageSourcePosition target) {
