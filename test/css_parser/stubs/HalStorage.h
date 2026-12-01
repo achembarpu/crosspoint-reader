@@ -45,6 +45,16 @@ class HalFile {
 
   bool seekCur(size_t count) { return file_ && std::fseek(file_, static_cast<long>(count), SEEK_CUR) == 0; }
 
+  inline static bool failNextSync = false;
+
+  bool sync() {
+    if (failNextSync) {
+      failNextSync = false;
+      return false;
+    }
+    return file_ && std::fflush(file_) == 0;
+  }
+
   bool close() {
     if (!file_) return false;
     const bool ok = std::fclose(file_) == 0;
@@ -87,6 +97,7 @@ class HalStorage {
   }
 
   void clearFailures() {
+    HalFile::failNextSync = false;
     failedRenameFrom_.clear();
     failedRenameTo_.clear();
   }
