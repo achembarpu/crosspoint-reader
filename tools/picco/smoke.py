@@ -82,6 +82,20 @@ def main() -> None:
         "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "500:TAP:150,140,1300",
         "0:WAIT:SCREEN:.*sample.epub.*Open.*Delete.*Rename", "500:QUIT",
     ], [], [])
+    for label, show in (("extensions-shown", 1), ("extensions-hidden", 0)):
+        sd = root / label / "sd"
+        (sd / ".crosspoint").mkdir(parents=True)
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({"showFileExtensions": show, "showHiddenFiles": 1}))
+        (sd / "books").mkdir()
+        (sd / "books/.epub").write_bytes(b"")
+        run_scenario(root, label, [
+            "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+            "200:TAP:150,210", "0:WAIT:SCREEN:.*sample", "500:QUIT",
+        ], [], [])
+        log = (root / label / "simulator.log").read_text()
+        screens = [line for line in log.splitlines() if line.startswith("[SIM] SCREEN:") and "sample" in line]
+        if not screens or screens[-1].count(".epub") != (2 if show else 1):
+            raise RuntimeError(f"{label}: extension visibility or extension-only filename is wrong")
     run_scenario(root, "reading", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
