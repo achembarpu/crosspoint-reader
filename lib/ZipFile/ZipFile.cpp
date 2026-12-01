@@ -6,6 +6,7 @@
 #include <InflateStream.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_rom_crc.h>
 
 #include <algorithm>
 #include <cstring>
@@ -771,18 +772,8 @@ struct ProbeScratch {
 };
 }  // namespace
 
-ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t count, MemberResult* results,
-                                           void (*yield)(void*), void* yieldContext) {
-  if (!count) return ProbeStatus::Complete;
-  if (!names || !results || count > MAX_PROBE_MEMBERS) return ProbeStatus::InvalidRequest;
-  for (size_t i = 0; i < count; ++i) if (!validProbeName(names[i])) return ProbeStatus::InvalidRequest;
-  auto scratch = makeUniqueNoThrow<ProbeScratch>();
-  if (!scratch) return ProbeStatus::Unavailable;
-  for (size_t i = 0; i < count; ++i) scratch->requests[i].hash = fnvHash64(names[i].data(), names[i].size());
-
-  HalStorage::ExclusiveStorage storageLock;
-  HalFile source;
-  if (!Storage.openFileForRead("ZIP", filePath, source)) return ProbeStatus::Unavailable;
+static bool scanProbedMembers(HalFile& source, const std::string_view* names, size_t count,
+                              ProbeScratch* scratch, void (*yield)(void*), void* yieldContext) {
   const auto scan = [&]() -> bool {
     ProbeDirectory directory;
     if (!readProbeDirectory(source, scratch->buffer, directory)) return false;
@@ -815,6 +806,7 @@ ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t
       const uint64_t recordSize = CENTRAL_HEADER_BYTES + nameLen + extraLen + commentLen;
       if (recordSize > directory.end - offset) return false;
       const uint32_t crc = readLe32(header + 16);
+      const uint16_t flags = readLe16(header + 8), method = readLe16(header + 10);
       const uint32_t compressed32 = readLe32(header + 20), uncompressed32 = readLe32(header + 24);
       const uint16_t disk16 = readLe16(header + 34);
       const uint32_t local32 = readLe32(header + 42);
@@ -832,7 +824,7 @@ ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t
         haveFirstExtra = extraLen >= 4 && nameLen + 4 <= PROBE_BUFFER_BYTES;
         const uint8_t* name = reader.name(nameLen + (haveFirstExtra ? 4 : 0), !readAhead);
         if (!name) return false;
-        const uint64_t hash = fnvHash64(reinterpret_cast<const char*>(name), nameLen);
+        const uint64_t hash = ZipFile::fnvHash64(reinterpret_cast<const char*>(name), nameLen);
         for (size_t i = 0; i < count; ++i)
           if (names[i].size() == nameLen && scratch->requests[i].hash == hash &&
               memcmp(name, names[i].data(), nameLen) == 0) matches |= uint32_t(1) << i;
@@ -899,19 +891,197 @@ ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t
       for (size_t i = 0; i < count; ++i) {
         if (!(matches & (uint32_t(1) << i))) continue;
         auto& result = scratch->requests[i].result;
-        if (result.state == MemberState::Missing) result = {MemberState::Found, uncompressed, crc};
-        else result = {MemberState::Ambiguous, 0, 0};
+        if (result.state == ZipFile::MemberState::Missing)
+          result = {ZipFile::MemberState::Found, uncompressed, crc, offset, directory.start, directory.end,
+                    local, compressed, flags, method};
+        else result = {ZipFile::MemberState::Ambiguous};
       }
       reader.advance(commentLen);
       offset += static_cast<size_t>(recordSize);
     }
     return entries == directory.entries && offset == directory.end;
   };
-  const bool complete = scan();
+  return scan();
+}
+
+ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t count, MemberResult* results,
+                                           void (*yield)(void*), void* yieldContext) {
+  if (!count) return ProbeStatus::Complete;
+  if (!names || !results || count > MAX_PROBE_MEMBERS) return ProbeStatus::InvalidRequest;
+  for (size_t i = 0; i < count; ++i) if (!validProbeName(names[i])) return ProbeStatus::InvalidRequest;
+  auto scratch = makeUniqueNoThrow<ProbeScratch>();
+  if (!scratch) return ProbeStatus::Unavailable;
+  for (size_t i = 0; i < count; ++i) scratch->requests[i].hash = fnvHash64(names[i].data(), names[i].size());
+  HalStorage::ExclusiveStorage storageLock;
+  HalFile source;
+  if (!Storage.openFileForRead("ZIP", filePath, source)) return ProbeStatus::Unavailable;
+  const bool complete = scanProbedMembers(source, names, count, scratch.get(), yield, yieldContext);
   const bool closed = source.close();
   if (!complete || !closed) return ProbeStatus::Unavailable;
   for (size_t i = 0; i < count; ++i) results[i] = scratch->requests[i].result;
   return ProbeStatus::Complete;
+}
+
+namespace {
+bool readProbeAt(HalFile& source, uint64_t offset, void* data, size_t count) {
+  return offset <= SIZE_MAX && count <= INT32_MAX && source.seek(static_cast<size_t>(offset)) &&
+         source.read(data, count) == static_cast<int>(count);
+}
+
+// Read only the ZIP64 fields required by the 32-bit placeholders, in their
+// specified order. All record bounds were checked by the probe; they are
+// checked again here because media can fail or change between reads.
+bool readProbeSizes(HalFile& source, uint64_t extraOffset, uint16_t extraLength,
+                    uint32_t rawUncompressed, uint32_t rawCompressed, uint32_t rawLocal,
+                    uint64_t& uncompressed, uint64_t& compressed, uint64_t& local) {
+  uncompressed = rawUncompressed; compressed = rawCompressed; local = rawLocal;
+  if (rawUncompressed != UINT32_MAX && rawCompressed != UINT32_MAX && rawLocal != UINT32_MAX) return true;
+  uint64_t pos = extraOffset;
+  size_t remaining = extraLength;
+  while (remaining >= 4) {
+    uint8_t header[4];
+    if (!readProbeAt(source, pos, header, sizeof(header))) return false;
+    const uint16_t tag = readLe16(header), size = readLe16(header + 2);
+    pos += 4; remaining -= 4;
+    if (size > remaining) return false;
+    if (tag == 1) {
+      size_t consumed = 0;
+      const auto read64 = [&](uint64_t& value) {
+        if (size - consumed < 8) return false;
+        uint8_t bytes[8];
+        if (!readProbeAt(source, pos + consumed, bytes, sizeof(bytes))) return false;
+        value = readProbeLe64(bytes); consumed += 8; return true;
+      };
+      return (rawUncompressed != UINT32_MAX || read64(uncompressed)) &&
+             (rawCompressed != UINT32_MAX || read64(compressed)) &&
+             (rawLocal != UINT32_MAX || read64(local));
+    }
+    pos += size; remaining -= size;
+  }
+  return false;
+}
+
+class ProbeCrcSink final : public Print {
+ public:
+  explicit ProbeCrcSink(Print& output) : output_(output) {}
+  size_t write(uint8_t value) override { return write(&value, 1); }
+  size_t write(const uint8_t* bytes, size_t count) override {
+    const size_t written = output_.write(bytes, count);
+    if (written > count || written > UINT32_MAX || size_ > UINT64_MAX - written) return 0;
+    crc_ = esp_rom_crc32_le(crc_, bytes, static_cast<uint32_t>(written));
+    size_ += written;
+    return written;
+  }
+  uint32_t crc() const { return crc_; }
+  uint64_t size() const { return size_; }
+ private:
+  Print& output_;
+  uint32_t crc_ = 0;
+  uint64_t size_ = 0;
+};
+}  // namespace
+
+ZipFile::ProbeStatus ZipFile::withProbedMembers(const std::string_view* names, size_t count,
+                                               bool (*visit)(void*, MemberSession&), void* context,
+                                               void (*yield)(void*), void* yieldContext) {
+  if (!count) return ProbeStatus::Complete;
+  if (!names || !visit || count > MAX_PROBE_MEMBERS || file) return ProbeStatus::InvalidRequest;
+  for (size_t i = 0; i < count; ++i) if (!validProbeName(names[i])) return ProbeStatus::InvalidRequest;
+  auto scratch = makeUniqueNoThrow<ProbeScratch>();
+  if (!scratch) return ProbeStatus::Unavailable;
+  for (size_t i = 0; i < count; ++i) scratch->requests[i].hash = fnvHash64(names[i].data(), names[i].size());
+  // Result array is separate because ProbeWork also contains hashes.
+  auto staged = makeUniqueNoThrow<MemberResult[]>(count);
+  if (!staged) return ProbeStatus::Unavailable;
+  HalStorage::ExclusiveStorage storageLock;
+  if (!open()) return ProbeStatus::Unavailable;
+  bool complete = scanProbedMembers(file, names, count, scratch.get(), yield, yieldContext);
+  if (complete) {
+    for (size_t i = 0; i < count; ++i) staged[i] = scratch->requests[i].result;
+    MemberSession session(*this, names, staged.get(), count);
+    complete = visit(context, session) && session.healthy_;
+  }
+  const bool closed = close();
+  return complete && closed ? ProbeStatus::Complete : ProbeStatus::Unavailable;
+}
+
+bool ZipFile::MemberSession::read(size_t index, Print& output, size_t chunkSize) {
+  if (!healthy_ || index >= count_ || results_[index].state != MemberState::Found || !chunkSize ||
+      chunkSize > MAX_PROBED_CHUNK_BYTES || results_[index].uncompressedSize > MAX_PROBED_OUTPUT_BYTES - bytesRead_ ||
+      results_[index].compressedSize > MAX_PROBED_INPUT_BYTES - compressedBytesRead_) {
+    healthy_ = false;
+    return false;
+  }
+  healthy_ = zip_.readProbedMember(names_[index], results_[index], output, chunkSize);
+  if (healthy_) {
+    bytesRead_ += results_[index].uncompressedSize;
+    compressedBytesRead_ += results_[index].compressedSize;
+  }
+  return healthy_;
+}
+
+bool ZipFile::readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize) {
+  if (!file || result.state != MemberState::Found || !chunkSize || name.empty() || name.size() > 255 ||
+      result.centralOffset < result.centralStart || result.centralOffset > result.centralEnd ||
+      result.centralEnd - result.centralOffset < 46 || result.localOffset >= result.centralStart ||
+      result.localOffset > UINT32_MAX || result.compressedSize > UINT32_MAX || result.uncompressedSize > UINT32_MAX ||
+      (result.flags & 0x41) || (result.method != ZIP_METHOD_STORED && result.method != ZIP_METHOD_DEFLATED))
+    return false;
+  uint8_t central[46], localHeader[30], entryName[255];
+  if (!readProbeAt(file, result.centralOffset, central, sizeof(central)) ||
+      readLe32(central) != CENTRAL_HEADER_SIGNATURE || readLe16(central + 8) != result.flags ||
+      readLe16(central + 10) != result.method || readLe32(central + 16) != result.crc32 ||
+      readLe16(central + 28) != name.size()) return false;
+  const uint16_t extra = readLe16(central + 30);
+  const uint64_t recordSize = sizeof(central) + name.size() + extra + readLe16(central + 32);
+  if (recordSize > result.centralEnd - result.centralOffset) return false;
+  if (!readProbeAt(file, result.centralOffset + sizeof(central), entryName, name.size()) ||
+      memcmp(entryName, name.data(), name.size()) != 0) return false;
+  uint64_t uncompressed, compressed, local;
+  if (!readProbeSizes(file, result.centralOffset + sizeof(central) + name.size(), extra,
+                      readLe32(central + 24), readLe32(central + 20), readLe32(central + 42),
+                      uncompressed, compressed, local) || uncompressed != result.uncompressedSize ||
+      compressed != result.compressedSize || local != result.localOffset) return false;
+  if (!readProbeAt(file, local, localHeader, sizeof(localHeader)) || readLe32(localHeader) != 0x04034b50 ||
+      readLe16(localHeader + 6) != result.flags || readLe16(localHeader + 8) != result.method ||
+      readLe16(localHeader + 26) != name.size()) return false;
+  const uint16_t localExtra = readLe16(localHeader + 28);
+  const uint64_t dataOffset = local + sizeof(localHeader) + name.size() + localExtra;
+  if (dataOffset > result.centralStart || compressed > result.centralStart - dataOffset ||
+      !readProbeAt(file, local + sizeof(localHeader), entryName, name.size()) ||
+      memcmp(entryName, name.data(), name.size()) != 0) return false;
+  if (!(result.flags & 8)) {
+    uint64_t localUncompressed, localCompressed, unused;
+    if (readLe32(localHeader + 14) != result.crc32 ||
+        !readProbeSizes(file, local + sizeof(localHeader) + name.size(), localExtra,
+                        readLe32(localHeader + 22), readLe32(localHeader + 18), 0,
+                        localUncompressed, localCompressed, unused) ||
+        localUncompressed != uncompressed || localCompressed != compressed) return false;
+  } else {
+    // Bit 3 replaces local CRC and sizes with a post-data descriptor. Its
+    // signature is optional and its sizes may be 32-bit or ZIP64, even for
+    // small members. Validate the complete descriptor in either legal form.
+    const uint64_t descriptorOffset = dataOffset + compressed;
+    const size_t available = static_cast<size_t>(std::min<uint64_t>(24, result.centralStart - descriptorOffset));
+    uint8_t descriptor[24];
+    if (available < 12 || !readProbeAt(file, descriptorOffset, descriptor, available)) return false;
+    const auto matches = [&](size_t start, bool wide) {
+      const size_t size = wide ? 20 : 12;
+      if (start > available || size > available - start || readLe32(descriptor + start) != result.crc32) return false;
+      const auto readSize = [&](size_t at) -> uint64_t {
+        return wide ? readProbeLe64(descriptor + at) : readLe32(descriptor + at);
+      };
+      return readSize(start + 4) == compressed && readSize(start + (wide ? 12 : 8)) == uncompressed;
+    };
+    const bool signedDescriptor = readLe32(descriptor) == 0x08074b50;
+    if (!matches(0, false) && !matches(0, true) &&
+        !(signedDescriptor && (matches(4, false) || matches(4, true)))) return false;
+  }
+  if (result.method == ZIP_METHOD_STORED && compressed != uncompressed) return false;
+  const FileStatSlim stat{result.method, static_cast<uint32_t>(compressed), static_cast<uint32_t>(uncompressed),
+                          static_cast<uint32_t>(local)};
+  ProbeCrcSink sink(output);
+  return readStatToStream(stat, sink, chunkSize, false, true) && sink.size() == uncompressed && sink.crc() == result.crc32;
 }
 
 bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
@@ -1160,7 +1330,7 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
     // resolve inside it and no 32KB window is allocated.
     InflateStream inflate;
     if (!inflate.init(false)) {
-      LOG_ERR("ZIP", "Failed to init inflate stream for %s", filename);
+      LOG_ERR("ZIP", "Failed to init inflate stream");
       free(fileReadBuffer);
       free(data);
       return nullptr;
@@ -1195,6 +1365,11 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
   FileStatSlim fileStat = {};
   if (!loadFileStatSlim(filename, &fileStat)) return false;
 
+  return readStatToStream(fileStat, out, chunkSize, allowEarlyStop);
+}
+
+bool ZipFile::readStatToStream(const FileStatSlim& fileStat, Print& out, const size_t chunkSize,
+                               const bool allowEarlyStop, const bool requireExactCompressedBytes) {
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return false;
 
@@ -1265,7 +1440,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 
     InflateStream inflate;
     if (!inflate.init(true)) {
-      LOG_ERR("ZIP", "Failed to init inflate stream for %s", filename);
+      LOG_ERR("ZIP", "Failed to init inflate stream");
       free(outputBuffer);
       free(fileReadBuffer);
       return false;
@@ -1298,6 +1473,10 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
       }
 
       if (status == InflateStream::Status::Done) {
+        if (requireExactCompressedBytes && (ctx.fileRemaining || inflate.unconsumedInputBytes())) {
+          LOG_ERR("ZIP", "Compressed member has trailing bytes");
+          break;
+        }
         if (totalProduced != static_cast<size_t>(inflatedDataSize)) {
           LOG_ERR("ZIP", "Decompressed size mismatch (expected %zu, got %zu)", static_cast<size_t>(inflatedDataSize),
                   totalProduced);

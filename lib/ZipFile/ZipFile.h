@@ -117,6 +117,8 @@ class ZipFile {
   SizeIndex* sizeIndex = nullptr;
 
   bool loadFileStatSlim(const char* filename, FileStatSlim* fileStat);
+  bool readStatToStream(const FileStatSlim& stat, Print& output, size_t chunkSize, bool allowEarlyStop,
+                        bool requireExactCompressedBytes = false);
   long getDataOffset(const FileStatSlim& fileStat);
   bool loadZipDetails();
   bool scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t));
@@ -155,6 +157,13 @@ class ZipFile {
     MemberState state = MemberState::Missing;
     uint64_t uncompressedSize = 0;
     uint32_t crc32 = 0;
+    uint64_t centralOffset = 0;
+    uint64_t centralStart = 0;
+    uint64_t centralEnd = 0;
+    uint64_t localOffset = 0;
+    uint64_t compressedSize = 0;
+    uint16_t flags = 0;
+    uint16_t method = 0;
   };
   // Results change only after the directory bounds/count, all names, matched
   // metadata and close are checked. Unrelated extra payloads are skipped.
@@ -162,6 +171,37 @@ class ZipFile {
   // No archive I/O or result pointers are needed when count is zero.
   ProbeStatus probeMembers(const std::string_view* names, size_t count, MemberResult* results,
                            void (*yield)(void*) = nullptr, void* yieldContext = nullptr);
+  // The callback must stage all effects until this call returns Complete. The
+  // archive and storage lock remain owned across the scan and each read; the
+  // session must never escape the callback. Offsets in results are not valid
+  // outside this session and cannot authorize a later extraction.
+  static constexpr size_t MAX_PROBED_OUTPUT_BYTES = 2 * 1024 * 1024;
+  static constexpr size_t MAX_PROBED_INPUT_BYTES = 4 * 1024 * 1024;
+  static constexpr size_t MAX_PROBED_CHUNK_BYTES = 4096;
+  class MemberSession {
+   public:
+    size_t count() const { return count_; }
+    const MemberResult* result(size_t index) const { return index < count_ ? results_ + index : nullptr; }
+    bool read(size_t index, Print& output, size_t chunkSize = 4096);
+   private:
+    friend class ZipFile;
+    MemberSession(ZipFile& zip, const std::string_view* names, const MemberResult* results, size_t count)
+        : zip_(zip), names_(names), results_(results), count_(count) {}
+    ZipFile& zip_;
+    const std::string_view* names_;
+    const MemberResult* results_;
+    size_t count_;
+    uint64_t bytesRead_ = 0;
+    uint64_t compressedBytesRead_ = 0;
+    bool healthy_ = true;
+  };
+  ProbeStatus withProbedMembers(const std::string_view* names, size_t count,
+                                bool (*visit)(void*, MemberSession&), void* context,
+                                void (*yield)(void*) = nullptr, void* yieldContext = nullptr);
+ private:
+  bool readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize);
+
+ public:
   // Checked central-directory identity for a unique entry. Used to avoid
   // applying saved positions to a different chapter after book replacement.
   bool getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*) = nullptr,

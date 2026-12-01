@@ -1390,3 +1390,300 @@ TEST_F(ZipFileTest, ProbeMembersAllocationFailurePreservesResultsWithoutOpeningA
   EXPECT_EQ(result.uncompressedSize, 77u);
   EXPECT_EQ(result.crc32, 88u);
 }
+
+TEST_F(ZipFileTest, ProbedExtractionChecksContentNamesAndClose) {
+  const std::string name = "fonts/sample.ttf";
+  const std::string content = "checked publisher bytes";
+  ZipBuilder builder;
+  builder.addStored(name, content);
+  auto archive = builder.build();
+  const uint32_t crc = testCrc(0, reinterpret_cast<const uint8_t*>(content.data()), content.size());
+  const auto set32 = [](std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
+    for (size_t i = 0; i < 4; ++i) bytes[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  set32(archive, 14, crc);
+  set32(archive, builder.centralDirOffset + 16, crc);
+  Storage.setFile(path, archive);
+  const std::string_view names[] = {name};
+  struct Context { VectorSink output; bool read = false; };
+  const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+    auto& context = *static_cast<Context*>(raw);
+    if (!session.result(0) || session.result(0)->state != ZipFile::MemberState::Found) return false;
+    context.read = session.read(0, context.output, 8);
+    return context.read;
+  };
+  ZipFile zip(path);
+  Context successful;
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &successful), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(successful.output.text(), content);
+  EXPECT_EQ(Storage.openCount, 1);
+
+  Storage.setFile(path, archive);
+  Context closeFailure;
+  const auto failClose = [](void* raw, ZipFile::MemberSession& session) {
+    auto& context = *static_cast<Context*>(raw);
+    context.read = session.read(0, context.output, 8);
+    HalFile::failNextClose = true;
+    return context.read;
+  };
+  EXPECT_EQ(zip.withProbedMembers(names, 1, failClose, &closeFailure), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_TRUE(closeFailure.read);  // Bytes remain staged: caller must discard them.
+
+  auto corrupt = archive;
+  corrupt[30 + name.size()] ^= 1;
+  Storage.setFile(path, corrupt);
+  Context badCrc;
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &badCrc), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_FALSE(badCrc.read);
+
+  auto wrongLocalName = archive;
+  wrongLocalName[30] ^= 1;
+  Storage.setFile(path, wrongLocalName);
+  Context badName;
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &badName), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_FALSE(badName.read);
+}
+
+TEST_F(ZipFileTest, ProbedExtractionRejectsBudgetAndStickyReadFailures) {
+  ZipBuilder builder;
+  builder.addStored("face.ttf", "font");
+  auto archive = builder.build();
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>("font"), 4);
+  for (size_t i = 0; i < 4; ++i) {
+    archive[14 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    archive[builder.centralDirOffset + 16 + i] = static_cast<uint8_t>(crc >> (8 * i));
+  }
+  Storage.setFile(path, archive);
+  const std::string_view names[] = {"face.ttf"};
+  const auto visitor = [](void*, ZipFile::MemberSession& session) {
+    VectorSink sink;
+    EXPECT_FALSE(session.read(0, sink, ZipFile::MAX_PROBED_CHUNK_BYTES + 1));
+    EXPECT_FALSE(session.read(0, sink, 4));
+    return true;  // A callback cannot override the failed read.
+  };
+  ZipFile zip(path);
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visitor, nullptr), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_EQ(Storage.openCount, 1);
+}
+
+TEST_F(ZipFileTest, ProbedExtractionAcceptsCheckedDescriptorsAndSmallZip64Members) {
+  const std::string name = "font.ttf", content = "font";
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>(content.data()), content.size());
+  const auto set32 = [](std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
+    for (size_t i = 0; i < 4; ++i) bytes[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  const auto extract = [&](const std::vector<uint8_t>& bytes) {
+    Storage.setFile(path, bytes);
+    ZipFile zip(path);
+    VectorSink sink;
+    const std::string_view names[] = {name};
+    const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+      return session.read(0, *static_cast<VectorSink*>(raw), 4);
+    };
+    const auto status = zip.withProbedMembers(names, 1, visit, &sink);
+    if (status == ZipFile::ProbeStatus::Complete) EXPECT_EQ(sink.text(), content);
+    return status;
+  };
+  for (bool signedDescriptor : {false, true}) {
+    for (bool wide : {false, true}) {
+      ZipBuilder builder;
+      builder.addStored(name, content);
+      auto bytes = builder.build();
+      const size_t oldCentral = builder.centralDirOffset;
+      std::vector<uint8_t> descriptor;
+      if (signedDescriptor) putLe32(descriptor, 0x08074b50);
+      putLe32(descriptor, crc); putLe32(descriptor, 4);
+      if (wide) putLe32(descriptor, 0);
+      putLe32(descriptor, 4);
+      if (wide) putLe32(descriptor, 0);
+      bytes.insert(bytes.begin() + oldCentral, descriptor.begin(), descriptor.end());
+      const size_t central = oldCentral + descriptor.size();
+      bytes[6] |= 8; bytes[central + 8] |= 8;
+      set32(bytes, 14, 0); set32(bytes, 18, 0); set32(bytes, 22, 0);
+      set32(bytes, central + 16, crc);
+      set32(bytes, bytes.size() - 6, static_cast<uint32_t>(central));
+      EXPECT_EQ(extract(bytes), ZipFile::ProbeStatus::Complete);
+      bytes[oldCentral + (signedDescriptor ? 4 : 0)] ^= 1;
+      EXPECT_EQ(extract(bytes), ZipFile::ProbeStatus::Unavailable);
+    }
+  }
+  std::string extra;
+  extra.push_back(1); extra.push_back(0); extra.push_back(16); extra.push_back(0);
+  for (int field = 0; field < 2; ++field) for (int i = 0; i < 8; ++i) extra.push_back(i == 0 ? 4 : 0);
+  ZipBuilder builder;
+  builder.addStored(name, content, extra);
+  auto bytes = builder.build();
+  const auto central = builder.centralDirOffset;
+  set32(bytes, 14, crc); set32(bytes, 18, UINT32_MAX); set32(bytes, 22, UINT32_MAX);
+  set32(bytes, central + 16, crc); set32(bytes, central + 20, UINT32_MAX); set32(bytes, central + 24, UINT32_MAX);
+  EXPECT_EQ(extract(bytes), ZipFile::ProbeStatus::Complete);
+  bytes[30 + name.size() + 4] = 5;  // Local ZIP64 uncompressed size differs.
+  EXPECT_EQ(extract(bytes), ZipFile::ProbeStatus::Unavailable);
+}
+
+TEST_F(ZipFileTest, ProbedExtractionChecksDeflatedContentAndRejectsSelectedOversize) {
+  ZipBuilder builder;
+  builder.addDeflated("font.otf", DEFLATED_BYTES, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+  auto bytes = builder.build();
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>(DEFLATED_TEXT.data()), DEFLATED_TEXT.size());
+  for (size_t i = 0; i < 4; ++i) {
+    bytes[14 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    bytes[builder.centralDirOffset + 16 + i] = static_cast<uint8_t>(crc >> (8 * i));
+  }
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  VectorSink sink;
+  const std::string_view names[] = {"font.otf"};
+  const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+    return session.read(0, *static_cast<VectorSink*>(raw), 32);
+  };
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &sink), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(sink.text(), DEFLATED_TEXT);
+  ZipBuilder huge;
+  huge.addStored("huge.ttf", std::string(ZipFile::MAX_PROBED_OUTPUT_BYTES + 1, 'x'));
+  Storage.setFile(path, huge.build());
+  ZipFile other(path);
+  VectorSink unused;
+  const std::string_view hugeName[] = {"huge.ttf"};
+  EXPECT_EQ(other.withProbedMembers(hugeName, 1, visit, &unused), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_TRUE(unused.text().empty());
+}
+
+TEST_F(ZipFileTest, ProbedExtractionPropagatesEveryReadSeekAndVisitorFailure) {
+  ZipBuilder builder;
+  builder.addStored("font.ttf", "font");
+  auto bytes = builder.build();
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>("font"), 4);
+  for (size_t i = 0; i < 4; ++i) {
+    bytes[14 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    bytes[builder.centralDirOffset + 16 + i] = static_cast<uint8_t>(crc >> (8 * i));
+  }
+  const std::string_view names[] = {"font.ttf"};
+  const auto visit = [](void*, ZipFile::MemberSession& session) {
+    VectorSink sink;
+    return session.read(0, sink, 4);
+  };
+  Storage.setFile(path, bytes);
+  ZipFile baseline(path);
+  ASSERT_EQ(baseline.withProbedMembers(names, 1, visit, nullptr), ZipFile::ProbeStatus::Complete);
+  const size_t reads = HalFile::readCalls, seeks = HalFile::seekCalls;
+  for (size_t i = 1; i <= reads; ++i) {
+    Storage.setFile(path, bytes);
+    HalFile::failReadCall = i;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.withProbedMembers(names, 1, visit, nullptr), ZipFile::ProbeStatus::Unavailable) << i;
+  }
+  for (size_t i = 1; i <= seeks; ++i) {
+    Storage.setFile(path, bytes);
+    HalFile::failSeekCall = i;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.withProbedMembers(names, 1, visit, nullptr), ZipFile::ProbeStatus::Unavailable) << i;
+  }
+  Storage.setFile(path, bytes);
+  ZipFile declined(path);
+  const auto reject = [](void*, ZipFile::MemberSession&) { return false; };
+  EXPECT_EQ(declined.withProbedMembers(names, 1, reject, nullptr), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_FALSE(declined.isOpen());
+}
+
+TEST_F(ZipFileTest, ProbedExtractionRejectsTrailingDeflateAndExcessCompressedInput) {
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>(DEFLATED_TEXT.data()), DEFLATED_TEXT.size());
+  const auto makeArchive = [&](std::vector<uint8_t> data) {
+    ZipBuilder builder;
+    builder.addDeflated("font.otf", data, static_cast<uint32_t>(DEFLATED_TEXT.size()));
+    auto bytes = builder.build();
+    for (size_t i = 0; i < 4; ++i) {
+      bytes[14 + i] = static_cast<uint8_t>(crc >> (8 * i));
+      bytes[builder.centralDirOffset + 16 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    }
+    return bytes;
+  };
+  const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+    return session.read(0, *static_cast<VectorSink*>(raw), 4096);
+  };
+  const std::string_view names[] = {"font.otf"};
+  auto extra = DEFLATED_BYTES;
+  extra.insert(extra.end(), {0x13, 0x37, 0x42});
+  Storage.setFile(path, makeArchive(extra));
+  ZipFile zip(path);
+  VectorSink sink;
+  EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &sink), ZipFile::ProbeStatus::Unavailable);
+  // Preserve the established behavior for unrelated existing ZIP callers.
+  VectorSink oldPath;
+  EXPECT_TRUE(zip.readFileToStream("font.otf", oldPath, 4096));
+  EXPECT_EQ(oldPath.text(), DEFLATED_TEXT);
+
+  extra.resize(9000, 0);  // Some trailing input remains beyond the first fill.
+  Storage.setFile(path, makeArchive(extra));
+  ZipFile unfilled(path);
+  VectorSink unread;
+  EXPECT_EQ(unfilled.withProbedMembers(names, 1, visit, &unread), ZipFile::ProbeStatus::Unavailable);
+
+  extra.resize(ZipFile::MAX_PROBED_INPUT_BYTES + 1, 0);
+  Storage.setFile(path, makeArchive(extra));
+  ZipFile oversized(path);
+  VectorSink untouched;
+  EXPECT_EQ(oversized.withProbedMembers(names, 1, visit, &untouched), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_TRUE(untouched.text().empty());
+}
+
+TEST_F(ZipFileTest, ProbedExtractionLimitsAggregateBytesAcrossMembers) {
+  const std::string firstName = "one.ttf", secondName = "two.ttf";
+  const std::string content(1024 * 1024 + 1, 'f');
+  ZipBuilder builder;
+  builder.addStored(firstName, content).addStored(secondName, content);
+  auto archive = builder.build();
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>(content.data()), content.size());
+  const size_t secondLocal = 30 + firstName.size() + content.size();
+  const size_t secondCentral = builder.centralDirOffset + 46 + firstName.size();
+  for (size_t i = 0; i < 4; ++i) {
+    const auto byte = static_cast<uint8_t>(crc >> (8 * i));
+    archive[14 + i] = byte;
+    archive[secondLocal + 14 + i] = byte;
+    archive[builder.centralDirOffset + 16 + i] = byte;
+    archive[secondCentral + 16 + i] = byte;
+  }
+  Storage.setFile(path, std::move(archive));
+  ZipFile zip(path);
+  const std::string_view names[] = {firstName, secondName};
+  struct Context { VectorSink first, second; bool firstOk = false, secondOk = true; } context;
+  const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+    auto& context = *static_cast<Context*>(raw);
+    context.firstOk = session.read(0, context.first);
+    context.secondOk = session.read(1, context.second);
+    return true;  // A sticky failure rejects the entire staged batch.
+  };
+  EXPECT_EQ(zip.withProbedMembers(names, 2, visit, &context), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_TRUE(context.firstOk);
+  EXPECT_FALSE(context.secondOk);
+  EXPECT_EQ(context.first.text().size(), content.size());
+  EXPECT_TRUE(context.second.text().empty());
+}
+
+TEST_F(ZipFileTest, ProbedExtractionDetectsSelectedRecordOrPayloadChangesAfterScan) {
+  const std::string name = "face.ttf";
+  ZipBuilder builder;
+  builder.addStored(name, "font");
+  auto archive = builder.build();
+  const auto crc = testCrc(0, reinterpret_cast<const uint8_t*>("font"), 4);
+  for (size_t i = 0; i < 4; ++i) {
+    archive[14 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    archive[builder.centralDirOffset + 16 + i] = static_cast<uint8_t>(crc >> (8 * i));
+  }
+  const std::string_view names[] = {name};
+  for (const size_t offset : {size_t(builder.centralDirOffset) + 46, size_t(30), size_t(30 + name.size())}) {
+    auto modified = archive;
+    modified[offset] ^= 1;
+    Storage.setFile(path, archive);
+    ZipFile zip(path);
+    struct Context { const std::string* path; std::vector<uint8_t>* modified; VectorSink sink; } context{&path, &modified, {}};
+    const auto visit = [](void* raw, ZipFile::MemberSession& session) {
+      auto& context = *static_cast<Context*>(raw);
+      // Simulates an external non-cooperating writer changing the member after
+      // the scan; such writers are outside the firmware mutex guarantee.
+      Storage.setFile(*context.path, *context.modified);
+      return session.read(0, context.sink);
+    };
+    EXPECT_EQ(zip.withProbedMembers(names, 1, visit, &context), ZipFile::ProbeStatus::Unavailable) << offset;
+  }
+}

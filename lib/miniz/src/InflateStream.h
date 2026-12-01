@@ -71,6 +71,9 @@ class InflateStream {
   // Decompress up to maxLen bytes into dest; *produced gets the byte count.
   Status readAtMost(uint8_t* dest, size_t maxLen, size_t* produced);
 
+  // Bytes supplied by the last fill that the completed stream did not use.
+  size_t unconsumedInputBytes() const { return inAvail; }
+
  private:
   tinfl_decompressor_tag* state = nullptr;  // ~8KB: heap, or inside the claimed build scratch
   uint8_t* window = nullptr;                // 32KB ring, streaming mode only
