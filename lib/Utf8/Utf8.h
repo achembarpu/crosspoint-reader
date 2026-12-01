@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <string>
+
+#include "TextBuffer.h"
 #define REPLACEMENT_GLYPH 0xFFFD
 
 uint32_t utf8NextCodepoint(const unsigned char** string);
@@ -95,6 +97,13 @@ inline char* utf8AppendCodepoint(char* output, const uint32_t codepoint) {
     *output++ = static_cast<char>(0x80 | (codepoint & 0x3F));
   }
   return output;
+}
+
+// Append a UTF-8 scalar to a checked text buffer.
+inline bool utf8AppendCodepoint(const uint32_t cp, TextBuffer& output) {
+  char bytes[4];
+  const char* end = utf8AppendCodepoint(bytes, cp);
+  return output.append(bytes, static_cast<size_t>(end - bytes));
 }
 
 // Uppercase partner of a lowercase Latin, Greek or Cyrillic letter; other codepoints are
