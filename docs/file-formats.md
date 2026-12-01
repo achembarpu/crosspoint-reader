@@ -865,3 +865,24 @@ If recovery stops, keep all copies, reconnect the original card, and retry.
 If the plan is permanently damaged, restore the book and matching state
 offline. Reset recovery then clears the pending move record and keeps the
 files, including the private directory.
+
+## SD font shaping data
+
+The local converter writes `.cpfont` version 5. It retains the v4 header and
+style tables, but stores shaped glyph ID `g` at internal index `0x110000 + g`.
+This keeps shaped glyphs distinct from literal Unicode private-use characters.
+Firmware reads both v4 and v5 fonts without rewriting them; the existing
+published download catalog remains v4. Older firmware cannot read v5 fonts.
+
+V4 shaping fonts used `U+F0000 + g` for shaped glyphs. At an index where a v4
+font contains a shaped glyph and a literal character, the file cannot express
+both identities. The loader treats the shaping interval as synthetic and uses
+the missing-glyph fallback for a literal there. Regenerating from the original
+font with the v5 converter restores the distinction; it cannot be recovered
+from an ambiguous v4 entry alone. Overlapping or out-of-order intervals are
+rejected without modifying the source font.
+
+Shaping sections contain a checked layout blob and its identity. This fork does
+not reserve an internal flash partition for shaping data, so it does not write
+the upstream flash cache. On devices without PSRAM, fonts whose layout tables
+exceed the shaping heap limit cannot use that cache to shape.

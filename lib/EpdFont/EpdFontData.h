@@ -4,6 +4,7 @@
 
 #pragma once
 #include <cstdint>
+class TextBuffer;
 
 // fontconvert.py, fontconvert_sdcard.py and the vector loader rasterize point sizes at this DPI.
 constexpr uint16_t FONT_RASTER_DPI = 150;
@@ -263,6 +264,9 @@ typedef struct {
   /// none). Shares glyphMissCtx. nullptr for built-in and SD fonts, whose
   /// kerning is baked into the tables above (all fonts zero-init this).
   int8_t (*kernHandler)(void* ctx, uint32_t leftCp, uint32_t rightCp);
+
+  // Optional complex-script shaper; shares glyphMissCtx.
+  bool (*shapeHandler)(void* ctx, const char* utf8, TextBuffer* out);
 } EpdFontData;
 
 // Solid Unicode symbols can be drawn as rectangles when the font lacks them.

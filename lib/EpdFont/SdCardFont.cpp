@@ -10,8 +10,11 @@
 #include <climits>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
+#include "ComplexShaper.h"
 #include "EpdFontFamily.h"
+#include "ShapingTokens.h"
 
 // Resident SD-font buffers (glyph/kern arenas, interval + advance tables, the
 // overflow ring) are placed in PSRAM when the board has it — freeing scarce
@@ -43,8 +46,6 @@ uint32_t fnv1a(const uint8_t* data, size_t len, uint32_t hash = FNV_OFFSET) {
 
 // .cpfont magic bytes
 constexpr char CPFONT_MAGIC[8] = {'C', 'P', 'F', 'O', 'N', 'T', '\0', '\0'};
-// CPFONT_VERSION is defined as a #define in SdCardFont.h so it can be
-// stringified into FONT_MANIFEST_URL.
 constexpr uint32_t HEADER_SIZE = 32;
 constexpr uint32_t STYLE_TOC_ENTRY_SIZE = 32;
 
@@ -243,6 +244,12 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
   psramDeleteArray(s.kernBlockIndex);
   s.kernBlockIndex = nullptr;
   s.kernBlockIndexReady = false;
+  delete s.shaper;
+  s.shaper = nullptr;
+  s.shapingBlobOffset = 0;
+  s.shapingBlobLength = 0;
+  s.shapingBlobKey = 0;
+  s.shapingScale = 0;
 }
 
 // --- Global free/cleanup ---
@@ -256,6 +263,9 @@ void SdCardFont::releaseResidentCaches() {
     freeStyleLigatures(styleData(i));
     applyGlyphMissCallback(i);  // keep the on-demand miss path alive on the stub
   }
+  // Shaping state is shared by every font (faces, run cache, glyph buffer),
+  // so it goes even when this font does not shape.
+  ComplexShaper::releaseAll();
 }
 
 void SdCardFont::freeAll() {
@@ -265,6 +275,7 @@ void SdCardFont::freeAll() {
     freeStyleAll(styles_[i]);
   }
   styles_.reset();
+  separateShapedKeys_ = false;
   memset(styleSlots_, 0, sizeof(styleSlots_));
   styleCount_ = 0;
   contentHash_ = 0;
@@ -576,6 +587,7 @@ void SdCardFont::applyGlyphMissCallback(uint8_t styleIdx) {
   s.stubData.glyphMissHandler = &SdCardFont::onGlyphMiss;
   s.stubData.glyphMissCtx = &overflowCtx_[styleIdx];
   s.stubData.coverageHandler = &SdCardFont::onCoverageQuery;
+  s.stubData.shapeHandler = s.shapingBlobLength ? &SdCardFont::onShape : nullptr;
 }
 
 bool SdCardFont::onCoverageQuery(void* ctx, const uint32_t codepoint) {
@@ -583,6 +595,124 @@ bool SdCardFont::onCoverageQuery(void* ctx, const uint32_t codepoint) {
   const PerStyle& s = octx->self->styleData(octx->styleIdx);
   if (!s.fullIntervals && !s.bmpIntervals) return false;  // coverage index freed/never loaded
   return octx->self->findGlobalGlyphIndex(s, codepoint) >= 0;
+}
+
+// --- Shaping section ---
+
+namespace {
+constexpr char SHAPING_MAGIC[4] = {'C', 'P', 'S', 'H'};
+constexpr uint16_t SHAPING_VERSION = 2;  // 2: the layout font carries its shaping plans (CPpl)
+// magic(4) version(2) reserved(2) ppem26_6(4) blobLength(4) blobHash(4)
+constexpr uint32_t SHAPING_HEADER_SIZE = 20;
+// An Indic layout font is 5-80 KB; anything far larger is not one.
+constexpr uint32_t SHAPING_MAX_BLOB = 256 * 1024;
+}  // namespace
+
+bool SdCardFont::loadShapingSection(HalFile& file, const uint8_t styleIdx, const uint32_t sectionOffset) {
+  uint8_t header[SHAPING_HEADER_SIZE];
+  const uint64_t fileSize = file.fileSize();
+  if (static_cast<uint64_t>(sectionOffset) + SHAPING_HEADER_SIZE > fileSize || !file.seekSet(sectionOffset) || file.read(header, sizeof(header)) != static_cast<int>(sizeof(header))) {
+    LOG_ERR("SDCF", "Style %u: unreadable shaping section at %u", styleIdx, sectionOffset);
+    return false;
+  }
+  const uint16_t version = readU16(header + 4);
+  const uint32_t ppem26_6 = readU32(header + 8);
+  const uint32_t length = readU32(header + 12);
+  // FNV-1a of the blob: every size of a family carries the same layout font,
+  // and the shapers share one copy of it through this key.
+  const uint32_t contentHash = readU32(header + 16);
+  if (memcmp(header, SHAPING_MAGIC, sizeof(SHAPING_MAGIC)) != 0 || version != SHAPING_VERSION || ppem26_6 == 0 ||
+      length == 0 || length > SHAPING_MAX_BLOB) {
+    LOG_ERR("SDCF", "Style %u: unsupported shaping section (v%u, %u bytes)", styleIdx, version, length);
+    return false;
+  }
+  // The blob's last byte must be in the file: a copy cut short would otherwise
+  // fail every load of it.
+  uint8_t last;
+  if (static_cast<uint64_t>(sectionOffset) + SHAPING_HEADER_SIZE + length > fileSize ||
+      !file.seekSet(sectionOffset + SHAPING_HEADER_SIZE + length - 1) || file.read(&last, 1) != 1) {
+    LOG_ERR("SDCF", "Style %u: shaping section truncated (%u-byte blob)", styleIdx, length);
+    return false;
+  }
+  auto& s = styleData(styleIdx);
+  // Retain the verified section identity even if the shaper object cannot be
+  // allocated: cached glyph IDs still use the legacy storage namespace.
+  s.shapingBlobOffset = sectionOffset + SHAPING_HEADER_SIZE;
+  s.shapingBlobLength = length;
+  s.shapingBlobKey = contentHash | 1u;
+  s.shapingScale = ppem26_6;
+  s.shaper = new (std::nothrow) ComplexShaper();
+  if (!s.shaper) {
+    LOG_ERR("SDCF", "Style %u: OOM creating shaper", styleIdx);
+    return false;
+  }
+  s.shaper->setBlobSource(&SdCardFont::loadShapingBlob, &overflowCtx_[styleIdx], s.shapingBlobKey);
+  s.shaper->setScale(ppem26_6);
+  return true;
+}
+
+namespace {
+struct BlobFileCtx {
+  HalFile* file;
+  uint32_t base;
+};
+
+bool readBlobChunk(void* ctx, const uint32_t offset, uint8_t* buf, const uint32_t length) {
+  const auto* c = static_cast<BlobFileCtx*>(ctx);
+  return c->file->seekSet(c->base + offset) && c->file->read(buf, length) == static_cast<int>(length);
+}
+}  // namespace
+
+bool SdCardFont::loadShapingBlob(void* ctx, ComplexShaper::Blob* out) {
+  const auto* octx = static_cast<OverflowContext*>(ctx);
+  const PerStyle& s = octx->self->styleData(octx->styleIdx);
+  HalFile file;
+  if (!Storage.openFileForRead("SDCF", octx->self->filePath_, file)) {
+    ComplexShaper::noteSourceUnavailable();
+    return false;
+  }
+  BlobFileCtx source{&file, s.shapingBlobOffset};
+
+  // No internal flash area has been reserved for shaping data. Keep the
+  // source in the checked heap budget and leave other flash contents intact.
+  if (s.shapingBlobLength > ComplexShaper::memoryStats().maxHeapSource) {
+    LOG_ERR("SDCF", "%u-byte shaping data exceeds the heap source limit", s.shapingBlobLength);
+    ComplexShaper::noteSourceUnavailable();
+    return false;
+  }
+  auto* blob = static_cast<uint8_t*>(ComplexShaper::allocate(s.shapingBlobLength));
+  if (!blob) return false;
+  if (!readBlobChunk(&source, 0, blob, s.shapingBlobLength)) {
+    LOG_ERR("SDCF", "Failed to read %u-byte shaping blob", s.shapingBlobLength);
+    ComplexShaper::deallocate(blob);
+    ComplexShaper::noteSourceUnavailable();
+    return false;
+  }
+  *out = ComplexShaper::Blob{blob, s.shapingBlobLength, nullptr};
+  return true;
+}
+
+bool SdCardFont::onShape(void* ctx, const char* utf8, TextBuffer* out) {
+  auto* octx = static_cast<OverflowContext*>(ctx);
+  PerStyle& style = octx->self->styleData(octx->styleIdx);
+  ComplexShaper* shaper;
+  {
+    // Font lifetime is controlled by its owner; serialize lazy initialization
+    // when an earlier allocation failed and more than one caller retries.
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!style.shaper) {
+      style.shaper = new (std::nothrow) ComplexShaper();
+      if (!style.shaper) {
+        ComplexShaper::noteLayoutFailure();
+        return false;
+      }
+      style.shaper->setBlobSource(&SdCardFont::loadShapingBlob, octx, style.shapingBlobKey);
+      style.shaper->setScale(style.shapingScale);
+    }
+    shaper = style.shaper;
+  }
+  return shaper->shape(utf8, *out);
 }
 
 // --- Compute per-style file offsets from a base data offset ---
@@ -630,15 +760,18 @@ bool SdCardFont::load(const char* path) {
   }
 
   uint16_t fileVersion = readU16(headerBuf + 8);
-  if (fileVersion != CPFONT_VERSION) {
-    LOG_ERR("SDCF", "Unsupported version: %u (expected %u)", fileVersion, CPFONT_VERSION);
+  if (fileVersion != CPFONT_VERSION && fileVersion != CPFONT_LEGACY_VERSION) {
+    LOG_ERR("SDCF", "Unsupported version: %u (supported %u and %u)", fileVersion, CPFONT_LEGACY_VERSION,
+            CPFONT_VERSION);
     return false;
   }
 
   // Begin content hash: accumulate global header
   uint32_t hash = fnv1a(headerBuf, HEADER_SIZE);
 
-  bool is2Bit = (readU16(headerBuf + 10) & 1) != 0;
+  const uint16_t flags = readU16(headerBuf + 10);
+  const bool is2Bit = (flags & 1) != 0;
+  separateShapedKeys_ = fileVersion == CPFONT_VERSION;
 
   uint8_t styleCount = headerBuf[12];
   if (styleCount == 0 || styleCount > MAX_STYLES) {
@@ -654,6 +787,7 @@ bool SdCardFont::load(const char* path) {
   styleCount_ = styleCount;
 
   // Read style TOC
+  uint32_t shapingOffsets[MAX_STYLES] = {};
   for (uint8_t i = 0; i < styleCount; i++) {
     uint8_t tocBuf[STYLE_TOC_ENTRY_SIZE];
     if (file.read(tocBuf, STYLE_TOC_ENTRY_SIZE) != STYLE_TOC_ENTRY_SIZE) {
@@ -709,6 +843,8 @@ bool SdCardFont::load(const char* path) {
 
     uint32_t dataOffset = readU32(tocBuf + 24);
     computeStyleFileOffsets(s, dataOffset);
+    // Formerly reserved: files without shaping data carry zero here.
+    shapingOffsets[styleId] = readU32(tocBuf + 28);
   }
 
   contentHash_ = hash;
@@ -882,12 +1018,18 @@ bool SdCardFont::load(const char* path) {
     s.stubData.is2Bit = s.header.is2Bit;
 
     s.epdFont.data = &s.stubData;
+    // A bad shaping section only costs complex-script shaping, not the font.
+    // Page caches store the layout font's glyph IDs, so its hash joins the font's.
+    if (shapingOffsets[i] != 0) loadShapingSection(file, i, shapingOffsets[i]);
+    if (s.shapingBlobLength != 0) {
+      contentHash_ = fnv1a(reinterpret_cast<const uint8_t*>(&s.shapingBlobKey), sizeof(s.shapingBlobKey), contentHash_);
+    }
     applyGlyphMissCallback(i);
   }
 
   loaded_ = true;
 
-  LOG_DBG("SDCF", "Loaded: %s (v%u, %u styles)", path, CPFONT_VERSION, styleCount_);
+  LOG_DBG("SDCF", "Loaded: %s (v%u, %u styles)", path, fileVersion, styleCount_);
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
     if (!hasStyle(i)) continue;
     const auto& h = styleData(i).header;
@@ -901,6 +1043,19 @@ bool SdCardFont::load(const char* path) {
 // --- Codepoint lookup ---
 
 int32_t SdCardFont::findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) const {
+  // Legacy shaping fonts index shaped glyphs in the token plane. Those
+  // intervals contain synthetic glyphs only: overlapping user ranges were
+  // invalid even in the original v4 format and could not be loaded.
+  if (!separateShapedKeys_ && s.shapingBlobLength != 0) {
+    if (shaping::isGlyphKey(codepoint)) {
+      codepoint = shaping::tokenForGlyphKey(codepoint);
+    } else if (shaping::isGlyphToken(codepoint) && s.header.intervalCount > 0) {
+      const uint32_t last = s.header.intervalCount - 1;
+      const uint32_t first = s.intervalsAreBmp16 ? s.bmpIntervals[last].first : s.fullIntervals[last].first;
+      const uint32_t end = s.intervalsAreBmp16 ? s.bmpIntervals[last].last : s.fullIntervals[last].last;
+      if (first == shaping::GLYPH_TOKEN_BASE && codepoint <= end) return -1;
+    }
+  }
   int left = 0;
   int right = static_cast<int>(s.header.intervalCount) - 1;
   while (left <= right) {
@@ -940,12 +1095,13 @@ namespace {
 const char* singleTextGetter(const void* ctx, uint32_t) { return static_cast<const char*>(ctx); }
 }  // namespace
 
-int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly, bool loadKernLig, bool accumulate) {
-  return prewarm(&singleTextGetter, utf8Text, 1, styleMask, metadataOnly, loadKernLig, accumulate);
+int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly, bool loadKernLig, bool accumulate,
+                        shaping::TextMode mode) {
+  return prewarm(&singleTextGetter, utf8Text, 1, styleMask, metadataOnly, loadKernLig, accumulate, mode);
 }
 
 int SdCardFont::prewarm(TextGetter getter, const void* ctx, uint32_t textCount, uint8_t styleMask, bool metadataOnly,
-                        bool loadKernLig, bool accumulate) {
+                        bool loadKernLig, bool accumulate, shaping::TextMode mode) {
   if (!loaded_ || getter == nullptr) return -1;
   styleMask = resolveStyleMask(styleMask);
   if (styleMask == 0) return 0;
@@ -1005,9 +1161,15 @@ int SdCardFont::prewarm(TextGetter getter, const void* ctx, uint32_t textCount, 
     const char* text = getter(ctx, ti);
     if (text == nullptr) continue;
     const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+    shaping::PendingGlyph pending;
     while (*p && cpCount < cpBudget) {
       uint32_t cp = utf8NextCodepoint(&p);
       if (cp == 0) break;
+      if (mode == shaping::TextMode::Shaped && pending.consume(cp)) continue;
+      if ((mode == shaping::TextMode::Shaped && pending.isGlyph(cp)) ||
+          (mode == shaping::TextMode::GlyphTokens && shaping::isGlyphToken(cp)))
+        cp = shaping::glyphKey(cp);
+      pending.reset();
 
       bool found = false;
       for (uint32_t i = 0; i < cpCount; i++) {
@@ -1500,6 +1662,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   s.miniData.glyphMissHandler = &SdCardFont::onGlyphMiss;
   s.miniData.glyphMissCtx = &overflowCtx_[styleIdx];
   s.miniData.coverageHandler = &SdCardFont::onCoverageQuery;
+  s.miniData.shapeHandler = s.shapingBlobLength ? &SdCardFont::onShape : nullptr;
 
   s.epdFont.data = &s.miniData;
 

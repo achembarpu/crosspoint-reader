@@ -14,7 +14,21 @@
 namespace {
 size_t failNextArraySize = 0;
 size_t nothrowArrayAllocations = 0;
+int failShaperAllocations = 0;
+int shaperAllocationAttempts = 0;
 }  // namespace
+
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  if (size == sizeof(ComplexShaper)) {
+    ++shaperAllocationAttempts;
+    if (failShaperAllocations > 0) {
+      --failShaperAllocations;
+      return nullptr;
+    }
+  }
+  return ::operator new(size);
+}
+void operator delete(void* allocation, const std::nothrow_t&) noexcept { ::operator delete(allocation); }
 
 // Keep array allocation and deletion paired, including arrays allocated by the test framework.
 void* operator new[](size_t size) {
@@ -83,6 +97,180 @@ void makeFont(uint32_t glyphs = GLYPHS) {
     std::memcpy(sdFontTestFile.data() + GLYPH_OFFSET + i * sizeof(glyph), &glyph, sizeof(glyph));
     std::memset(sdFontTestFile.data() + BITMAP_OFFSET + glyph.dataOffset, i % 251, BITMAP_BYTES);
   }
+}
+
+// A v5 or legacy v4 font with an optional shaping section. New files place
+// shaped glyph IDs above Unicode; v4 uses a synthetic interval in plane 15.
+void makeShapingIdentityFont(bool separateKeys, bool hasShaper = true) {
+  const uint32_t intervalCount = separateKeys ? 3 : 2;
+  const uint32_t glyphCount = separateKeys ? 3 : 4;
+  const size_t glyphOffset = 64 + intervalCount * 12;
+  const size_t bitmapOffset = glyphOffset + glyphCount * sizeof(EpdGlyph);
+  const size_t shapingOffset = bitmapOffset + glyphCount * 8;
+  sdFontTestFile.assign(shapingOffset + (hasShaper ? 21 : 0), 0);
+  std::memcpy(sdFontTestFile.data(), "CPFONT\0\0", 8);
+  put16(8, separateKeys ? CPFONT_VERSION : CPFONT_LEGACY_VERSION);
+  put16(10, 0);
+  sdFontTestFile[12] = 1;
+  put32(36, intervalCount);
+  put32(40, glyphCount);
+  sdFontTestFile[44] = 8;
+  put16(45, 8);
+  put32(56, 64);
+  if (hasShaper) put32(60, shapingOffset);
+  put32(64, 0xFFFD);
+  put32(68, 0xFFFD);
+  put32(72, 0);
+  put32(76, separateKeys ? shaping::glyphToken(2) : shaping::GLYPH_TOKEN_BASE);
+  put32(80, shaping::glyphToken(2));
+  put32(84, 1);
+  if (separateKeys) {
+    put32(88, shaping::glyphKey(shaping::glyphToken(2)));
+    put32(92, shaping::glyphKey(shaping::glyphToken(2)));
+    put32(96, 2);
+  }
+  for (uint32_t i = 0; i < glyphCount; ++i) {
+    EpdGlyph glyph{};
+    glyph.width = glyph.height = glyph.top = 8;
+    glyph.advanceX = static_cast<uint16_t>((i + 1) * 16);
+    glyph.dataLength = 8;
+    glyph.dataOffset = i * 8;
+    std::memcpy(sdFontTestFile.data() + glyphOffset + i * sizeof(glyph), &glyph, sizeof(glyph));
+    std::memset(sdFontTestFile.data() + bitmapOffset + i * 8, i, 8);
+  }
+  if (hasShaper) {
+    std::memcpy(sdFontTestFile.data() + shapingOffset, "CPSH", 4);
+    put16(shapingOffset + 4, 2);
+    put32(shapingOffset + 8, 2133);
+    put32(shapingOffset + 12, 1);
+    put32(shapingOffset + 16, 123);
+    sdFontTestFile[shapingOffset + 20] = 1;
+  }
+}
+
+TEST(SdCardFontTest, SeparatesPrivateUseTextFromShapedGlyphIdentity) {
+  makeShapingIdentityFont(true);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const auto* epd = font.getEpdFont();
+  const uint32_t literal = shaping::glyphToken(2);
+  const uint32_t shaped = shaping::glyphKey(literal);
+  EXPECT_TRUE(epd->hasCodepoint(literal));
+  EXPECT_TRUE(epd->hasCodepoint(shaped));
+  const EpdGlyph* glyph = epd->getGlyph(literal);
+  ASSERT_NE(glyph, nullptr);
+  EXPECT_EQ(glyph->advanceX, 32);
+  glyph = epd->getGlyph(shaped);
+  ASSERT_NE(glyph, nullptr);
+  EXPECT_EQ(glyph->advanceX, 48);
+  std::string mixed;
+  utf8AppendCodepoint(shaping::advanceToken(16), mixed);
+  utf8AppendCodepoint(literal, mixed);
+  utf8AppendCodepoint(shaping::LITERAL_ESCAPE, mixed);
+  utf8AppendCodepoint(literal, mixed);
+  ASSERT_EQ(font.prewarm(mixed.c_str(), 1, false, false, false, shaping::TextMode::Shaped), 0);
+  EXPECT_EQ(epd->getGlyph(literal)->advanceX, 32);
+  EXPECT_EQ(epd->getGlyph(shaped)->advanceX, 48);
+}
+
+TEST(SdCardFontTest, PrewarmsLiteralPositionRangeCharacters) {
+  makeShapingIdentityFont(true, false);
+  put32(76, shaping::OFFSET_TOKEN_BASE);
+  put32(80, shaping::OFFSET_TOKEN_BASE);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  std::string text;
+  utf8AppendCodepoint(shaping::OFFSET_TOKEN_BASE, text);
+  ASSERT_EQ(font.prewarm(text.c_str(), 1, false, false, false), 0);
+  const auto* glyph = font.getEpdFont()->getGlyph(shaping::OFFSET_TOKEN_BASE);
+  ASSERT_NE(glyph, nullptr);
+  EXPECT_EQ(glyph->advanceX, 32);
+}
+
+TEST(SdCardFontTest, FailedShaperAllocationAbortsLayoutAndRetries) {
+  makeShapingIdentityFont(true);
+  failShaperAllocations = 2;
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const auto* data = font.getEpdFont()->data;
+  ASSERT_NE(data->shapeHandler, nullptr);
+  ComplexShaper::beginMemo();
+  TextBuffer output;
+  EXPECT_FALSE(data->shapeHandler(data->glyphMissCtx, "কি", &output));
+  EXPECT_TRUE(ComplexShaper::layoutFailed());
+  ComplexShaper::endMemo();
+  ASSERT_EQ(failShaperAllocations, 0);
+  const int attempts = shaperAllocationAttempts;
+  TextBuffer retry;
+  data->shapeHandler(data->glyphMissCtx, "কি", &retry);
+  EXPECT_EQ(shaperAllocationAttempts, attempts + 1);
+}
+
+#ifndef BOARD_HAS_PSRAM
+TEST(SdCardFontTest, OversizedLayoutAbortsDuringRetries) {
+  makeShapingIdentityFont(true);
+  const size_t offset = sdFontTestFile.size() - 21;
+  constexpr size_t blobLength = 17 * 1024;
+  sdFontTestFile.resize(offset + 20 + blobLength);
+  put32(offset + 12, blobLength);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const auto* data = font.getEpdFont()->data;
+  ASSERT_NE(data->shapeHandler, nullptr);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    ComplexShaper::beginMemo();
+    TextBuffer output;
+    EXPECT_FALSE(data->shapeHandler(data->glyphMissCtx, "কি", &output));
+    EXPECT_TRUE(ComplexShaper::layoutFailed()) << attempt;
+    ComplexShaper::endMemo();
+  }
+}
+#endif
+
+TEST(SdCardFontTest, IgnoresOverflowingShapingSectionOffset) {
+  makeShapingIdentityFont(true);
+  put32(60, UINT32_MAX - 10);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  EXPECT_EQ(font.getEpdFont()->data->shapeHandler, nullptr);
+  EXPECT_TRUE(font.getEpdFont()->hasCodepoint(shaping::glyphToken(2)));
+}
+
+TEST(SdCardFontTest, ReadsLegacyShapedFontsWithoutInventingLiteralGlyphs) {
+  makeShapingIdentityFont(false);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const auto* epd = font.getEpdFont();
+  const uint32_t literal = shaping::glyphToken(2);
+  EXPECT_FALSE(epd->hasCodepoint(literal));
+  EXPECT_TRUE(epd->hasCodepoint(shaping::glyphKey(literal)));
+  const EpdGlyph* missing = epd->getGlyph(literal);
+  ASSERT_NE(missing, nullptr);
+  EXPECT_EQ(missing->advanceX, 16);  // replacement, never the ambiguous synthetic glyph
+  const EpdGlyph* glyph = epd->getGlyph(shaping::glyphKey(literal));
+  ASSERT_NE(glyph, nullptr);
+  EXPECT_EQ(glyph->advanceX, 64);
+}
+
+TEST(SdCardFontTest, RejectsAmbiguousOverlappingLegacyShapingIntervalsWithoutChangingFile) {
+  makeShapingIdentityFont(true, false);
+  put16(8, CPFONT_LEGACY_VERSION);
+  put32(40, 5);  // replacement, one literal, and three shaped glyphs
+  put32(88, shaping::GLYPH_TOKEN_BASE);
+  put32(92, shaping::glyphToken(2));
+  put32(96, 2);
+  sdFontTestFile.resize(sdFontTestFile.size() + 2 * sizeof(EpdGlyph) + 16);
+  const auto original = sdFontTestFile;
+  SdCardFont font;
+  EXPECT_FALSE(font.load("fixture"));
+  EXPECT_EQ(sdFontTestFile, original);
+}
+
+TEST(SdCardFontTest, KeepsLiteralPrivateUseInLegacyFontsWithoutShaping) {
+  makeShapingIdentityFont(false, false);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  EXPECT_TRUE(font.getEpdFont()->hasCodepoint(shaping::glyphToken(2)));
 }
 
 // Six Latin glyphs 'A'..'F' plus U+FFFD, with left classes for 'A' and 'C',
@@ -197,6 +385,32 @@ void expectPageBitmaps(SdCardFont& font, uint32_t first, uint32_t count) {
   }
 }
 }  // namespace
+
+TEST(SdCardFontTest, FullWidthRecordsKeepTheirOverflowAndResidentBitmaps) {
+  makeFont();
+  constexpr size_t glyphOffset = 64 + 24;
+  put16(glyphOffset + 4, static_cast<uint16_t>(-160));
+  put16(glyphOffset + 6, 180);
+  sdFontTestFile.back() = 0xA5;  // Last byte of FIRST's bitmap, at file-relative bitmap offset 65536.
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const auto* cold = font.getEpdFont()->getGlyph(FIRST);
+  ASSERT_NE(cold, nullptr);
+  EXPECT_EQ(cold->left, -160);
+  EXPECT_EQ(cold->top, 180);
+  EXPECT_EQ(cold->dataOffset, 65536U);
+  ASSERT_TRUE(font.isOverflowGlyph(cold));
+  const auto* bitmap = font.getOverflowBitmap(cold);
+  ASSERT_NE(bitmap, nullptr);
+  EXPECT_EQ(bitmap[BITMAP_BYTES - 1], 0xA5);
+  ASSERT_EQ(0, font.prewarm(page(FIRST, 1).c_str(), 1));
+  const auto* resident = font.getEpdFont()->getGlyph(FIRST);
+  ASSERT_NE(resident, nullptr);
+  EXPECT_EQ(resident, font.getEpdFont()->data->glyph);
+  EXPECT_EQ(resident->left, -160);
+  EXPECT_EQ(resident->top, 180);
+  EXPECT_EQ(font.getEpdFont()->data->bitmap[resident->dataOffset + BITMAP_BYTES - 1], 0xA5);
+}
 
 TEST(SdCardFontTest, CompletePagesReplaceEarlierGlyphs) {
   makeFont();

@@ -358,6 +358,20 @@ TEST_F(ComplexShaperTest, RetriesASourceThatCouldNotBeLoaded) {
   EXPECT_EQ(decode(out).size(), kBengaliShaping[1].count);
 }
 
+TEST_F(ComplexShaperTest, BackoffKeepsUnavailableSourceFromPublishingLayout) {
+  FlakySource source{1, true};
+  ComplexShaper flaky;
+  flaky.setBlobSource(loadFlakyBlob, &source, kFixtureKey + 302);
+  flaky.setScale(kFixturePpem26_6);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    ComplexShaper::beginMemo();
+    std::string out;
+    EXPECT_FALSE(shapeToString(flaky, kBengaliShaping[1].utf8, out));
+    EXPECT_TRUE(ComplexShaper::layoutFailed()) << attempt;
+    ComplexShaper::endMemo();
+  }
+}
+
 TEST_F(ComplexShaperTest, StopsLoadingAMalformedSource) {
   FlakySource source{1, false};
   ComplexShaper broken;

@@ -16,8 +16,7 @@
 // font's GSUB/GPOS tables in place.
 //
 // Memory: the layout tables (typically 5-80 KB for an Indic face) load on the
-// first run that needs them and stay until release(); on boards without
-// PSRAM they are memory-mapped from flash and cost no heap. Shapers whose
+// first run that needs them and stay until release(). Shapers whose
 // sources carry the same font share one face — every size of a family shapes
 // from a single copy of its tables — along with its shaping plan (the lookup
 // list for the script, a few KB). Loaded tables count against a budget
@@ -94,7 +93,7 @@ class ComplexShaper {
   static void* reallocate(void* ptr, size_t size);
   static void deallocate(void* ptr);
   // Loaders call this when their source cannot be loaded now (a read failed,
-  // or it fits neither flash nor the budget), so the shaper retries later
+  // or it exceeds the budget), so the shaper retries later
   // instead of treating the source as malformed.
   static void noteSourceUnavailable();
 

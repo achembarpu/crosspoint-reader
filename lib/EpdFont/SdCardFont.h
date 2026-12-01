@@ -1,4 +1,5 @@
 #pragma once
+#include "ShapingTokens.h"
 
 #include <atomic>
 #include <cstdint>
@@ -6,19 +7,17 @@
 #include <string>
 #include <vector>
 
+#include "ComplexShaper.h"
 #include "EpdFont.h"
 #include "EpdFontData.h"
 
-// On-disk binary format version for .cpfont files. Defined as a preprocessor
-// macro (rather than a constexpr) so it can be stringified into the SD-fonts
-// release URL — see FONT_MANIFEST_URL in FontDownloadActivity.h. No integer
-// suffix because stringification would include it (e.g. `4U` → `"4U"`).
-//
-// The canonical version for the build tooling lives in
-// lib/EpdFont/scripts/cpfont_version.py. This firmware-side copy must be
-// bumped manually when the firmware is updated to support a new format.
-// Reader enforcement: SdCardFont::load().
-#define CPFONT_VERSION 4
+class HalFile;
+
+// The local converter writes v5 with a distinct shaped-glyph namespace.
+// v4 user fonts remain readable. The online official v4 catalog is selected
+// independently in FontDownloadActivity.h.
+#define CPFONT_VERSION 5
+#define CPFONT_LEGACY_VERSION 4
 
 class SdCardFont {
  public:
@@ -52,7 +51,7 @@ class SdCardFont {
   // while retaining buffers and allowing a resident subset hit.
   // Returns number of glyphs that couldn't be loaded (0 on full success).
   int prewarm(const char* utf8Text, uint8_t styleMask = 0x0F, bool metadataOnly = false, bool loadKernLig = true,
-              bool accumulate = true);
+              bool accumulate = true, shaping::TextMode mode = shaping::TextMode::Literal);
 
   // Multi-string variant: extracts codepoints from `textCount` strings fetched
   // one at a time through `getter` (C-style callback: no std::function bloat,
@@ -64,7 +63,8 @@ class SdCardFont {
   // class-table and matrix work is wasted there. Reader-quality paths keep the default.
   using TextGetter = const char* (*)(const void* ctx, uint32_t index);
   int prewarm(TextGetter getter, const void* ctx, uint32_t textCount, uint8_t styleMask = 0x0F,
-              bool metadataOnly = false, bool loadKernLig = true, bool accumulate = true);
+              bool metadataOnly = false, bool loadKernLig = true, bool accumulate = true,
+              shaping::TextMode mode = shaping::TextMode::Literal);
 
   // Build a compact advance-only table for layout measurement.
   // Extracts ALL unique codepoints from words (no MAX_PAGE_GLYPHS cap),
@@ -146,7 +146,7 @@ class SdCardFont {
   void resetStats();
   const Stats& getStats() const { return stats_; }
 
-  // Content hash of the file header + style TOC entries (computed during load).
+  // Content hash of the file header + style TOC entries + shaping blobs (computed during load).
   // Used to generate deterministic font IDs for section cache invalidation.
   uint32_t contentHash() const { return contentHash_; }
 
@@ -269,6 +269,15 @@ class SdCardFont {
     // with no pairs). Subset hits skip the rebuild, which streams from SD.
     bool miniKernBuilt = false;
 
+    // Optional shaping section (see docs/file-formats.md): the layout font
+    // the shaper shapes complex-script runs with. The shaper loads it on first
+    // use and drops it in releaseResidentCaches().
+    uint32_t shapingBlobOffset = 0;
+    uint32_t shapingBlobLength = 0;
+    uint32_t shapingBlobKey = 0;  // content hash from the section header
+    uint32_t shapingScale = 0;
+    ComplexShaper* shaper = nullptr;
+
     // The EpdFont whose data pointer we manage
     EpdFont epdFont{&stubData};
   };
@@ -282,6 +291,7 @@ class SdCardFont {
   uint8_t styleCount_ = 0;
 
   char filePath_[128] = {};
+  bool separateShapedKeys_ = false;  // v5 glyph IDs have a non-Unicode interval
 
   // Overflow context: glyphMissHandler needs to know which style it's serving
   struct OverflowContext {
@@ -363,6 +373,13 @@ class SdCardFont {
 
   // Static callback for EpdFontData::glyphMissHandler (per-style via OverflowContext)
   static const EpdGlyph* onGlyphMiss(void* ctx, uint32_t codepoint);
+
+  // Static callback for EpdFontData::shapeHandler (per-style via OverflowContext).
+  static bool onShape(void* ctx, const char* utf8, TextBuffer* out);
+  // ComplexShaper::BlobLoader: maps or reads this style's layout font.
+  static bool loadShapingBlob(void* ctx, ComplexShaper::Blob* out);
+  // Reads and validates the shaping section header of style `styleIdx`.
+  bool loadShapingSection(HalFile& file, uint8_t styleIdx, uint32_t sectionOffset);
 
   // Static callback for EpdFontData::coverageHandler: answers hasCodepoint()
   // from the RAM-resident full interval table, without SD I/O.

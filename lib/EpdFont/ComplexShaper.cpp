@@ -38,8 +38,7 @@ constexpr size_t kDefaultBudget = 1024 * 1024;
 constexpr size_t kInternalReserve = 20 * 1024;
 constexpr size_t kMaxLiveFaces = 8;
 #else
-// An Indic face's 5-80 KB of layout tables are flash-mapped (see
-// FlashBlobCache.h); when they are not, they count here. When the budget runs
+// An Indic face's layout tables count against the budget. When it runs
 // out, appendShapedRun() drops every face and retries with just the one it
 // needs. The reserve is free heap left to the section build and page render.
 // It is counted against the total, not the largest block: shaping allocates
@@ -54,7 +53,7 @@ constexpr size_t kMaxLiveFaces = 2;  // regular + bold without rebuilding on eve
 constexpr size_t kMaxHeapSource = SIZE_MAX;  // the budget alone bounds it
 #else
 // The small layout fonts (Tamil, Gurmukhi, Malayalam, Sinhala Sans: 7-16 KB)
-// may sit in the heap; larger ones shape only mapped from flash.
+// may sit in the heap; larger ones need a separately reserved storage source.
 constexpr size_t kMaxHeapSource = 16 * 1024;
 #endif
 
@@ -668,6 +667,7 @@ bool ComplexShaper::ensureFace() {
   if (retryBackoff_ > 0) {
     if (static_cast<uint32_t>(millis()) - backoffStartMs_ < kRetryAfterMs) {
       retryBackoff_--;
+      if (gMemoDepth) gMemoLayoutFailed = true;
       return false;
     }
     retryBackoff_ = 0;
