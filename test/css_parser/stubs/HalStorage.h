@@ -153,13 +153,17 @@ class HalStorage {
   }
   bool findAsciiLongNamesChecked(const char* path, const char* const* names, size_t count, uint8_t& found, size_t maxEntries) {
     found = 0;
-    struct Scan { const char* const* names; size_t count; uint8_t& found; size_t maxEntries; size_t entries = 0; } scan{names, count, found, maxEntries};
-    return visitDirectoryChecked(path, [](const char* name, bool, void* raw) {
+    uint8_t matches = 0;
+    struct Scan { const char* const* names; size_t count; uint8_t& found; size_t maxEntries; size_t entries = 0; } scan{names, count, matches, maxEntries};
+    const bool complete = visitDirectoryChecked(path, [](const char* name, bool, void* raw) {
       auto& scan = *static_cast<Scan*>(raw);
       if (++scan.entries > scan.maxEntries) return false;
       for (size_t i = 0; i < scan.count; ++i) if (!strcasecmp(name, scan.names[i])) scan.found |= 1u << i;
       return true;
     }, &scan);
+    if (!complete) return false;
+    found = matches;
+    return true;
   }
   bool visitDirectoryIdentitiesChecked(const char* path,
       bool (*visitor)(bool, uint32_t, uint64_t, void*), void* context, size_t maxEntries) {
