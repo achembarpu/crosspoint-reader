@@ -77,6 +77,25 @@ def main() -> None:
         "0:WAIT:SCREEN:.*An unusually long.*distinctive book title", "600:TAP:150,230",
         "0:WAIT:SCREEN:.*Short Chapter.*1/5", "400:QUIT",
     ], [], [], long_title)
+    for label, opened_only in (("recent-all", 0), ("recent-opened", 1)):
+        sd = root / label / "sd"
+        (sd / ".crosspoint").mkdir(parents=True)
+        (sd / "books").mkdir()
+        (sd / "books/unopened-distinct.txt").write_text("A book that has not been opened.")
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "libraryRecentOpenedOnly": opened_only, "libraryUseMetadata": 0,
+        }))
+        (sd / ".crosspoint/recent.json").write_text(json.dumps({"books": [{
+            "path": "/books/sample.epub", "title": "Already Opened", "author": "Reader", "coverBmpPath": "",
+        }]}))
+        run_scenario(root, label, [
+            "0:WAIT:Entering activity: Home", "500:TAP:120,420",
+            "0:WAIT:Entering activity: Library", "0:WAIT:SCREEN:.*Recent.*Already Opened", "500:QUIT",
+        ], [], [])
+        screens = [line for line in (root / label / "simulator.log").read_text().splitlines()
+                   if line.startswith("[SIM] SCREEN:") and "Already Opened" in line and "Recent" in line]
+        if not screens or ("unopened-distinct" in screens[-1]) == bool(opened_only):
+            raise RuntimeError(f"{label}: Recent view showed the wrong books; artifacts: {root / label}")
     run_scenario(root, "file-actions-name", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
         "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "500:TAP:150,140,1300",
@@ -127,7 +146,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
-        "300:TAP:40,95,800", "0:WAIT:SCREEN:.*Clip.*Bookmark", "500:TAP:80,50",
+        "300:TAP:40,95,800", "0:WAIT:SCREEN:.*Clip.*Bookmark", "500:TAP:80,190",
         "0:WAIT:SCREEN:.*Clipping Saved", "3000:TAP:40,95,800",
         "0:WAIT:SCREEN:.*Delete This Clipping", "400:TAP:10,10", "0:WAIT:SCREEN:.*Short Chapter.*1/5",
         "1000:TAP:40,95,800",
@@ -366,7 +385,7 @@ def main() -> None:
     developer_steps = [
         "0:WAIT:Entering activity: Home", "200:TAP:180,560",
         "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:160,140",
-        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,385",
+        "0:WAIT:SCREEN:.*System.*Developer", "200:TAP:180,445",
         "0:WAIT:SCREEN:.*Developer.*USB diagnostics.*Page-turn tracing.*Restart",
     ]
     run_scenario(root, "developer", developer_steps + [

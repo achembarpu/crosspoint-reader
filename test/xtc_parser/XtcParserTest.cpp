@@ -137,3 +137,138 @@ TEST(XtcParser, TruncatedFirstPageKeepsContainerDepth) {
 }
 
 }  // namespace
+namespace {
+uint64_t buildDepthBook(uint32_t container, uint32_t firstMagic, uint32_t secondMagic) {
+  fake_xtc::readsUntilFailure = -1;
+  fake_xtc::failSeek = false;
+  fake_xtc::failSpecificSeek = false;
+  fake_xtc::shortRead = false;
+  constexpr size_t count = 2;
+  constexpr uint16_t side = 8;
+  xtc::XtcHeader header{};
+  header.magic = container;
+  header.versionMajor = 1;
+  header.pageCount = count;
+  header.pageTableOffset = sizeof(header);
+  header.dataOffset = sizeof(header) + count * sizeof(xtc::PageTableEntry);
+  fake_xtc::bytes.assign(header.dataOffset, 0);
+  std::memcpy(fake_xtc::bytes.data(), &header, sizeof(header));
+  const uint32_t magics[] = {firstMagic, secondMagic};
+  for (size_t i = 0; i < count; ++i) {
+    xtc::XtgPageHeader page{};
+    page.magic = magics[i];
+    page.width = page.height = side;
+    page.dataSize = magics[i] == xtc::XTH_MAGIC ? 16 : 8;
+    xtc::PageTableEntry entry{};
+    entry.dataOffset = fake_xtc::bytes.size();
+    entry.dataSize = sizeof(page) + page.dataSize;
+    entry.width = entry.height = side;
+    std::memcpy(fake_xtc::bytes.data() + sizeof(header) + i * sizeof(entry), &entry, sizeof(entry));
+    const auto offset = fake_xtc::bytes.size();
+    fake_xtc::bytes.resize(offset + entry.dataSize, 0x55);
+    std::memcpy(fake_xtc::bytes.data() + offset, &page, sizeof(page));
+  }
+  return header.dataOffset;
+}
+}  // namespace
+
+TEST(XtcDepth, UsesFirstPageForMatchingAndMismatchedContainers) {
+  struct Case {
+    uint32_t container, page;
+    uint8_t depth;
+  };
+  for (const Case c : {Case{xtc::XTC_MAGIC, xtc::XTG_MAGIC, 1}, Case{xtc::XTCH_MAGIC, xtc::XTH_MAGIC, 2},
+                       Case{xtc::XTC_MAGIC, xtc::XTH_MAGIC, 2}, Case{xtc::XTCH_MAGIC, xtc::XTG_MAGIC, 1}}) {
+    buildDepthBook(c.container, c.page, c.page);
+    xtc::XtcParser parser;
+    ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+    ASSERT_EQ(parser.getBitDepth(), c.depth);
+    xtc::PageInfo info{};
+    ASSERT_TRUE(parser.getPageInfo(0, info));
+    EXPECT_EQ(info.bitDepth, c.depth);
+    uint8_t buffer[16]{};
+    EXPECT_EQ(parser.loadPage(1, buffer, sizeof(buffer)), c.depth == 2 ? 16u : 8u);
+    size_t streamed = 0;
+    EXPECT_EQ(
+        parser.loadPageStreaming(0, [&](const uint8_t*, size_t n, size_t) { streamed += n; }, 3), xtc::XtcError::OK);
+    EXPECT_EQ(streamed, c.depth == 2 ? 16u : 8u);
+  }
+}
+
+TEST(XtcDepth, MixedPagesFailRatherThanDecodeWithWrongDepth) {
+  for (const bool firstGray : {false, true}) {
+    buildDepthBook(xtc::XTC_MAGIC, firstGray ? xtc::XTH_MAGIC : xtc::XTG_MAGIC,
+                   firstGray ? xtc::XTG_MAGIC : xtc::XTH_MAGIC);
+    xtc::XtcParser parser;
+    ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+    uint8_t buffer[16]{};
+    ASSERT_GT(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
+    EXPECT_EQ(parser.loadPage(1, buffer, sizeof(buffer)), 0u);
+    EXPECT_EQ(parser.getLastError(), xtc::XtcError::INVALID_MAGIC);
+    size_t streamed = 0;
+    EXPECT_EQ(parser.loadPageStreaming(
+                  1, [&](const uint8_t*, size_t n, size_t) { streamed += n; }, 3),
+              xtc::XtcError::READ_ERROR);
+    EXPECT_EQ(streamed, 0u);
+  }
+}
+
+TEST(XtcDepth, UnknownAndOutOfBoundsMagicKeepContainerFallback) {
+  for (uint32_t container : {xtc::XTC_MAGIC, xtc::XTCH_MAGIC}) {
+    buildDepthBook(container, 0x12345678, xtc::XTG_MAGIC);
+    xtc::XtcParser parser;
+    ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+    EXPECT_EQ(parser.getBitDepth(), container == xtc::XTCH_MAGIC ? 2 : 1);
+    uint8_t buffer[16]{};
+    EXPECT_EQ(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
+    EXPECT_EQ(parser.getLastError(), xtc::XtcError::INVALID_MAGIC);
+  }
+  for (const uint64_t invalid : {uint64_t{1} << 40, std::numeric_limits<uint64_t>::max()}) {
+    buildDepthBook(xtc::XTC_MAGIC, xtc::XTH_MAGIC, xtc::XTH_MAGIC);
+    std::memcpy(fake_xtc::bytes.data() + sizeof(xtc::XtcHeader), &invalid, sizeof(invalid));
+    xtc::XtcParser parser;
+    ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+    EXPECT_EQ(parser.getBitDepth(), 1);
+    uint8_t buffer[16]{};
+    EXPECT_EQ(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
+  }
+  const auto entryOffset = buildDepthBook(xtc::XTC_MAGIC, xtc::XTH_MAGIC, xtc::XTH_MAGIC);
+  const uint32_t declaredSize = 2;
+  std::memcpy(fake_xtc::bytes.data() + sizeof(xtc::XtcHeader) + offsetof(xtc::PageTableEntry, dataSize), &declaredSize,
+              sizeof(declaredSize));
+  fake_xtc::failSpecificSeek = true;
+  fake_xtc::failedSeekOffset = entryOffset;
+  xtc::XtcParser smallEntry;
+  ASSERT_EQ(smallEntry.open("/book.xtc"), xtc::XtcError::OK);
+  EXPECT_EQ(smallEntry.getBitDepth(), 1);
+  const auto offset = buildDepthBook(xtc::XTC_MAGIC, xtc::XTH_MAGIC, xtc::XTH_MAGIC);
+  fake_xtc::bytes.resize(offset + 2);
+  xtc::XtcParser parser;
+  ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+  EXPECT_EQ(parser.getBitDepth(), 1);
+  uint8_t buffer[16]{};
+  EXPECT_EQ(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
+}
+
+TEST(XtcDepth, ProbeReadAndSeekFailureAreRetryable) {
+  for (const int failure : {0, 1, 2}) {
+    const auto first = buildDepthBook(xtc::XTC_MAGIC, xtc::XTH_MAGIC, xtc::XTH_MAGIC);
+    if (failure == 0) {
+      fake_xtc::failSpecificSeek = true;
+      fake_xtc::failedSeekOffset = first;
+    }
+    if (failure == 1) fake_xtc::readsUntilFailure = 2;
+    if (failure == 2) {
+      fake_xtc::shortRead = true;
+      fake_xtc::shortReadOffset = first;
+    }
+    xtc::XtcParser parser;
+    EXPECT_EQ(parser.open("/book.xtc"), xtc::XtcError::READ_ERROR);
+    EXPECT_FALSE(parser.isOpen());
+    fake_xtc::failSpecificSeek = false;
+    fake_xtc::readsUntilFailure = -1;
+    fake_xtc::shortRead = false;
+    ASSERT_EQ(parser.open("/book.xtc"), xtc::XtcError::OK);
+    EXPECT_EQ(parser.getBitDepth(), 2);
+  }
+}

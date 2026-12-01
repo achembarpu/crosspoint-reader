@@ -1,5 +1,7 @@
 #include "OpdsHttpTransport.h"
 
+#include <utility>
+
 #include "network/HttpDownloader.h"
 #include "util/UrlUtils.h"
 
@@ -18,7 +20,7 @@ fo::HttpResult OpdsHttpTransport::get(const std::string& url, const fo::HttpAuth
   if (acceptLanguage) options.acceptLanguage = acceptLanguage;
   options.captureErrorBody = captureErrorBody;
   options.statusOut = &result.status;
-  if (captureErrorBody) options.wwwAuthenticateOut = &result.wwwAuthenticate;
+  options.wwwAuthenticateOut = &result.wwwAuthenticate;
   result.ok = HttpDownloader::fetchUrl(url, onChunk, options);
   result.redirected = HttpDownloader::lastAnswerRedirected();
   return result;

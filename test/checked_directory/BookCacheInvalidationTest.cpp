@@ -183,4 +183,26 @@ int main() {
   assert(!Storage.entries.count("/.crosspoint/sleep_image_123_0.pxc.tmp"));
   assert(Storage.entries.count("/.crosspoint/sleep_image_notes.pxc"));
   assert(Storage.entries.count("/.crosspoint/epub_notes/cover.bmp"));
+
+  // Only converted sleep images are disposable when the source changes.
+  Storage.entries.clear();
+  Storage.entries["/.crosspoint/sleep_123.bmp"] = false;
+  Storage.entries["/.crosspoint/sleep_456.bmp.tmp"] = false;
+  Storage.entries["/.crosspoint/sleep_notes.bmp"] = false;
+  Storage.entries["/.crosspoint/sleep_frame.bin"] = false;
+  Storage.entries["/.crosspoint/sleep_789.bmp"] = true;
+  assert(invalidateSleepImageCache("/elsewhere/sleep.bmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_123.bmp"));
+  Storage.failRemove = "/.crosspoint/sleep_123.bmp";
+  assert(!invalidateSleepImageCache("//SLEEP.bmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_123.bmp"));
+  Storage.failRemove.clear();
+  assert(invalidateBookDerivedCache("/.SLEEP/new.bmp"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_123.bmp"));
+  assert(!Storage.entries.count("/.crosspoint/sleep_456.bmp.tmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_notes.bmp"));
+  assert(Storage.entries.count("/.crosspoint/sleep_frame.bin"));
+  assert(Storage.entries.count("/.crosspoint/sleep_789.bmp"));
+  Storage.failScan = Storage.scans + 1;
+  assert(!invalidateSleepImageCache("/sleep/new.bmp"));
 }

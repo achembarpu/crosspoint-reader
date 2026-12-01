@@ -1128,3 +1128,30 @@ TEST_F(ZipFileTest, SupportsArchiveCommentsWithinExistingScanLimit) {
 }
 
 }  // namespace
+
+TEST_F(ZipFileTest, SharedArchiveRestartMatchesFreshDuplicateSelectionAndPropagatesFailures) {
+  ZipBuilder builder;
+  builder.addStored("duplicate", "first").addStored("marker", "x").addStored("duplicate", "second");
+  install(builder);
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  size_t size = 0;
+  ASSERT_TRUE(zip.getInflatedFileSize("marker", &size));
+  zip.restartMemberSearch();
+  ASSERT_TRUE(zip.getInflatedFileSize("duplicate", &size));
+  EXPECT_EQ(size, 5u);
+  VectorSink sink;
+  ASSERT_TRUE(zip.readFileToStream("duplicate", sink, 8));
+  EXPECT_EQ(sink.text(), "first");
+  EXPECT_EQ(Storage.openCount, 1);
+
+  zip.restartMemberSearch();
+  HalFile::failReadCall = HalFile::readCalls + 1;
+  EXPECT_FALSE(zip.getInflatedFileSize("duplicate", &size));
+  HalFile::failReadCall = 0;
+  zip.restartMemberSearch();
+  ASSERT_TRUE(zip.getInflatedFileSize("duplicate", &size));
+  EXPECT_EQ(size, 5u);
+  HalFile::failNextClose = true;
+  EXPECT_FALSE(zip.close());
+}
