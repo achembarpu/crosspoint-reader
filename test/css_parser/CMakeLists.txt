@@ -26,3 +26,8 @@ target_include_directories(CssParserOomTest PRIVATE
   ${REPO_ROOT}/lib/Serialization ${REPO_ROOT}/lib/Memory)
 target_link_libraries(CssParserOomTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(CssParserOomTest)
+
+add_executable(PublisherFontTableTest PublisherFontTableTest.cpp)
+target_include_directories(PublisherFontTableTest PRIVATE ${REPO_ROOT}/lib/Epub/Epub/css)
+target_link_libraries(PublisherFontTableTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(PublisherFontTableTest)
