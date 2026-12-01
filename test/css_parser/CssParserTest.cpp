@@ -1861,3 +1861,21 @@ TEST_F(CssParserTest, PublisherRestrictedFacesAreNotUsedAsUnrestrictedFonts) {
   ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
   EXPECT_EQ(parser.publisherFonts()->source(*parser.publisherFonts()->face(0)), "full.ttf");
 }
+
+TEST_F(CssParserTest, UnsupportedPublisherFaceFallsThroughToAvailableFamilyAfterCacheReload) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    ".named { font-family: Subset, Full, serif; }"
+                    "@font-face { font-family: Subset; unicode-range: U+000-0ff; src: url(subset.ttf); }"
+                    "@font-face { font-family: Full; font-weight: 400; src: url(full.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
+  const auto full = parser.publisherFonts()->findFamily("Full");
+  EXPECT_EQ(parser.resolveStyle("p", "named").fontFamily, full);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.resolveStyle("p", "named").fontFamily, full);
+}
