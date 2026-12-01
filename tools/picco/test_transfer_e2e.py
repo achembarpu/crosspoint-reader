@@ -176,6 +176,20 @@ def run(binary, repo, root):
          "headers": {"Content-Range": f"bytes 32-{len(incoming)-1}/{len(incoming)}",
                      "Content-Length": str(len(incoming)-32), "ETag": '"v1"'}, "body_file": "range-rest.bin"},
     ]}
+    ignored_range = {"method": "GET", "url": "https://example.invalid/range-ignored",
+                     "request_headers": {"Range": "bytes=32-", "If-Range": '\"v1\"'},
+                     "status": 200, "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)}
+    restart_redirect = {"method": "GET", "url": "https://example.invalid/restart-redirect", "status": 302,
+                        "headers": {"Location": "/restart-a"}}
+    routes["routes"].extend([ignored_range,
+        {"method": "GET", "url": "https://example.invalid/range-ignored",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)},
+        restart_redirect,
+        {"method": "GET", "url": "https://example.invalid/restart-a",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(multipart)},
+        {"method": "GET", "url": "https://example.invalid/restart-b",
+         "headers": {"ETag": '\"v1\"'}, "body_file": str(dav)},
+    ])
     (root / "routes.json").write_text(json.dumps(routes))
 
     original_book = initial.read_bytes()
@@ -412,6 +426,89 @@ def run(binary, repo, root):
             check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
             check(asset.read_bytes() == incoming, "changed ETag replaced asset")
             check_state()
+            # A bounded request must stop when the server ignores Range, keep
+            # the original private stage and avoid touching the user file.
+            sentinel_part.write_bytes(b"user part file")
+            large_response = root / "large-ignored-range.bin"
+            large_response.write_bytes(b"0123456789abcdef" * 65536)
+
+            def begin_ignored(url):
+                fetch = {"url": url, "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                result = json.loads(reply)
+                check(status == 200 and not result["complete"] and result["bytes"] == 32,
+                      f"initial segment failed: {status} {reply!r}")
+                fetch["offset"] = 32
+                return fetch
+
+            def refuse_bounded(fetch):
+                stages = list((sd / ".crosspoint/.transfer").glob("*/NEW.PRT"))
+                check(len(stages) == 1, f"expected one private stage, found {stages}")
+                before = stages[0].stat().st_size
+                status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                                        {"Content-Type": "application/json"})
+                result = json.loads(reply)
+                check(status in (200, 502) and result.get("error") == "range unsupported" and
+                      not result["complete"] and result["bytes"] == 32,
+                      f"bounded ignored Range was not refused: {status} {reply!r}")
+                check(stages[0].exists() and stages[0].stat().st_size == before and before <= 32,
+                      "bounded ignored Range changed or grew the private stage")
+                check(sentinel_part.read_bytes() == b"user part file", "bounded retry changed user's .part")
+                check_state()
+
+            def retry_unbounded(fetch):
+                fetch["maxBytes"] = 0
+                return request("/api/fetch", "POST", json.dumps(fetch).encode(),
+                               {"Content-Type": "application/json"})
+
+            ignored_range["headers"] = {"ETag": '\"v1\"'}
+            ignored_range["body_file"] = str(large_response)
+            (root / "routes.json").write_text(json.dumps(routes))
+            previous = asset.read_bytes()
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            check(asset.read_bytes() == previous, "bounded refusal replaced the destination")
+            status, reply = retry_unbounded(fetch)
+            check(status == 200 and json.loads(reply)["complete"], f"explicit restart failed: {status} {reply!r}")
+            check(asset.read_bytes() == large_response.read_bytes(), "explicit restart changed the asset")
+            check_state()
+
+            # A full 200 with a changed ETag must not replace the destination.
+            ignored_range["headers"] = {"ETag": '\"v2\"'}
+            ignored_range["body_file"] = str(dav)
+            (root / "routes.json").write_text(json.dumps(routes))
+            previous = asset.read_bytes()
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"changed ETag accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "changed ETag replaced the destination")
+            check_state()
+
+            # A truncated response after an explicit restart cannot publish.
+            ignored_range["headers"] = {"ETag": '\"v1\"', "Content-Length": "10"}
+            ignored_range.pop("body_file")
+            ignored_range["body"] = "abc"
+            (root / "routes.json").write_text(json.dumps(routes))
+            fetch = begin_ignored("https://example.invalid/range-ignored")
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"short restart accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "short restart replaced the destination")
+            check_state()
+
+            # The full response still has to be for the same final resource.
+            fetch = begin_ignored("https://example.invalid/restart-redirect")
+            restart_redirect["headers"]["Location"] = "/restart-b"
+            (root / "routes.json").write_text(json.dumps(routes))
+            refuse_bounded(fetch)
+            status, reply = retry_unbounded(fetch)
+            check(status == 502 and not json.loads(reply)["complete"], f"changed restart target accepted: {status} {reply!r}")
+            check(asset.read_bytes() == previous, "changed restart target replaced the destination")
+            check_state()
+            sentinel_part.unlink()
+
             fetch = {"url": "https://example.invalid/no-validator", "plugin": "test", "dest": plugin_asset, "maxBytes": 32}
             status, reply = request("/api/fetch", "POST", json.dumps(fetch).encode(),
                                     {"Content-Type": "application/json"})
