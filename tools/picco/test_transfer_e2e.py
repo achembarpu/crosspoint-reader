@@ -797,6 +797,50 @@ def run_plugin_catalog_staging(binary, repo, root):
     print("PASS plugin catalog token refresh and request failures preserve user files")
 
 
+def run_plugin_catalog_errors(binary, repo, root):
+    # Exercise both a direct file error and an error from a download URL API.
+    for name, url_path, status, body, expected in (
+        ("catalog-file-http", "", 404, "not found", r"Download failed.*HTTP 404"),
+        ("catalog-url-error", "url", 429, {"error": "Try later"}, r"Download failed.*HTTP 429.*Try later"),
+        ("catalog-url-message", "url", 503, {"error": "", "message": "Maintenance"},
+         r"Download failed.*HTTP 503.*Maintenance"),
+        ("catalog-url-invalid", "url", 502, "not json", r"Download failed.*HTTP 502"),
+        ("catalog-url-large", "url", 400, {"error": "A" * 9000}, r"Download failed.*HTTP 400"),
+    ):
+        case = root / name
+        sd = case / "sd"
+        plugin = sd / ".crosspoint/plugins/test"
+        plugin.mkdir(parents=True)
+        (sd / "books").mkdir()
+        (sd / ".crosspoint/settings.json").write_text(json.dumps({
+            "pluginsEnabled": 1, "pluginHubPromptHidden": 1,
+        }))
+        (sd / ".crosspoint/wifi.json").write_text(json.dumps({
+            "lastConnectedSsid": "Simulator WiFi (fake)",
+            "credentials": [{"ssid": "Simulator WiFi (fake)", "password": "",
+                             "password_len": 0, "password_crc32": 0}],
+        }))
+        download = {"url": "https://catalog.invalid/file", "dest_dir": "/books", "filename": "guide.pdf"}
+        if url_path:
+            download["url_path"] = url_path
+        (plugin / "device.json").write_text(json.dumps({
+            "title": "Test Catalog", "browse": {"url": "https://catalog.invalid/list"}, "download": download,
+        }))
+        (case / "routes.json").write_text(json.dumps({"unmatched": "fail", "routes": [
+            {"method": "GET", "url": "https://catalog.invalid/list", "body": [{"title": "Catalog Entry"}]},
+            {"method": "GET", "url": "https://catalog.invalid/file", "status": status, "body": body},
+        ]}))
+        script = ("0:WAIT:Entering activity: Home;400:TAP:180,510;"
+                  "0:WAIT:SCREEN:.*Plugins.*Test Catalog;400:CONFIRM;"
+                  "0:WAIT:SCREEN:.*Catalog Entry;400:CONFIRM;"
+                  f"0:WAIT:SCREEN:.*{expected};400:QUIT")
+        run_simulator(binary, repo, case, sd, choose_ports(), name, script, [rf"SCREEN:.*{expected}"])
+        check(not (sd / "books/guide.pdf").exists(), f"{name}: error published a file")
+        if name == "catalog-url-large":
+            check("HTTP 400: " not in (case / f"{name}.log").read_text(), "oversized reason was displayed")
+    print("PASS plugin catalog HTTP errors show useful detail without publishing")
+
+
 def run_plugin_catalog_destinations(binary, repo, root):
     # A catalog controls both download names and sidecar paths. Neither may
     # replace an existing user file, even inside its own plugin directory.
@@ -859,6 +903,7 @@ def main():
     try:
         run(binary, repo, root)
         run_plugin_catalog_staging(binary, repo, root)
+        run_plugin_catalog_errors(binary, repo, root)
         run_plugin_catalog_destinations(binary, repo, root)
     except Exception:
         print(f"Artifacts retained for diagnosis: {root}", file=sys.stderr)
