@@ -1739,6 +1739,8 @@ void CssParser::parsePublisherDeclaration(const std::string_view decl, CssStyle&
 void CssParser::parsePublisherFace(const std::string_view declarations, const std::string_view baseDir) {
   std::string_view rawName, src;
   uint8_t style = 0;
+  uint16_t weight = 400;
+  bool supported = true;
   if (!forEachPublisherDeclaration(declarations, [&](std::string_view decl) {
         const auto colon = decl.find(':');
         if (colon == std::string_view::npos) return;
@@ -1747,19 +1749,29 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
         if (iequalsAscii(property, "font-family"))
           rawName = value;
         else if (iequalsAscii(property, "font-weight")) {
-          if (interpretFontWeight(value) == CssFontWeight::Bold)
-            style |= 1;
-          else
-            style &= ~1;
+          long numeric = 0;
+          if (iequalsAscii(value, "normal")) numeric = 400;
+          else if (iequalsAscii(value, "bold")) numeric = 700;
+          else if (!tryParseNumber(value, numeric) || numeric < 1 || numeric > 1000) {
+            supported = false;
+            return;
+          }
+          weight = static_cast<uint16_t>(numeric);
+          if (weight >= 700) style |= 1;
+          else style &= ~1;
         } else if (iequalsAscii(property, "font-style")) {
-          if (interpretFontStyle(value) == CssFontStyle::Italic)
-            style |= 2;
-          else
-            style &= ~2;
+          if (iequalsAscii(value, "italic") || iequalsAscii(value, "oblique")) style |= 2;
+          else if (iequalsAscii(value, "normal")) style &= ~2;
+          else supported = false;
+        } else if (iequalsAscii(property, "unicode-range") ||
+                   (iequalsAscii(property, "font-stretch") && !iequalsAscii(value, "normal"))) {
+          // Range- and stretch-aware selection is not implemented. Do not
+          // bind a restricted or condensed face as if it covered all text.
+          supported = false;
         } else if (iequalsAscii(property, "src"))
           src = value;
       })) { ruleGrowthStopped_ = true; return; }
-  if (rawName.empty()) return;
+  if (rawName.empty() || !supported) return;
   char name[PublisherFontTable::MAX_NAME];
   size_t nameLength = 0;
   bool quoted = false;
@@ -1782,7 +1794,7 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
       if (!publisherFonts_) publisherFonts_ = makeUniqueNoThrow<PublisherFontTable>();
       uint8_t id = 0;
       if (!publisherFonts_ || publisherFonts_->internFamily({name, nameLength}, id) != PublisherFontTable::Result::Ok ||
-          publisherFonts_->addFace(id, style, baseDir, url) != PublisherFontTable::Result::Ok)
+          publisherFonts_->addFace(id, style, baseDir, url, weight) != PublisherFontTable::Result::Ok)
         ruleGrowthStopped_ = true;
       return;
     }

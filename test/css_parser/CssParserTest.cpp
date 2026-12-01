@@ -1776,7 +1776,7 @@ TEST_F(CssParserTest, PublisherCacheRejectsUnknownOrderedChoiceReference) {
   ASSERT_EQ(cache[offset++], 2);  // Faces.
   ASSERT_EQ(cache[offset++], 1);  // Ordered choices.
   for (int i = 0; i < 2; ++i) offset += 1 + cache[offset];
-  for (int i = 0; i < 2; ++i) offset += 4 + cache[offset + 3];
+  for (int i = 0; i < 2; ++i) offset += 6 + cache[offset + 3];
   offset += 1 + cache[offset];  // Choice count and family indices.
   offset += sizeof(uint16_t);  // Style count.
   constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 13 + sizeof(uint32_t);
@@ -1823,4 +1823,41 @@ TEST_F(CssParserTest, PublisherEscapedDelimitersDoNotEndUnquotedDeclarations) {
   const auto family = parser.publisherFonts()->findFamily("A;B");
   ASSERT_NE(family, 0);
   EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
+}
+
+TEST_F(CssParserTest, PublisherFaceNumericWeightSurvivesCacheRoundTrip) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    "@font-face { font-family: A; font-weight: 100; src: url(thin.ttf); }"
+                    "@font-face { font-family: A; font-weight: 400; src: url(regular.ttf); }"
+                    "@font-face { font-family: A; font-weight: 700; font-style: italic; src: url(bold.ttf); }"
+                    "@font-face { font-family: A; font-weight: 100 900; src: url(range.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 3);
+  EXPECT_EQ(parser.publisherFonts()->face(0)->weight, 100);
+  EXPECT_EQ(parser.publisherFonts()->face(1)->weight, 400);
+  EXPECT_EQ(parser.publisherFonts()->face(2)->weight, 700);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 3);
+  EXPECT_EQ(parser.publisherFonts()->face(0)->weight, 100);
+  EXPECT_EQ(parser.publisherFonts()->face(1)->weight, 400);
+  EXPECT_EQ(parser.publisherFonts()->face(2)->weight, 700);
+}
+
+TEST_F(CssParserTest, PublisherRestrictedFacesAreNotUsedAsUnrestrictedFonts) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    "@font-face { font-family: A; unicode-range: U+000-0ff; src: url(subset.ttf); }"
+                    "@font-face { font-family: A; font-stretch: condensed; src: url(condensed.ttf); }"
+                    "@font-face { font-family: A; font-weight: 100 900; src: url(variable.ttf); }"
+                    "@font-face { font-family: A; src: url(full.ttf); }"), CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
+  EXPECT_EQ(parser.publisherFonts()->source(*parser.publisherFonts()->face(0)), "full.ttf");
 }

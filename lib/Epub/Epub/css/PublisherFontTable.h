@@ -28,6 +28,7 @@ class PublisherFontTable {
     uint8_t baseLength = 0;
     uint8_t family = 0;
     uint8_t style = 0;
+    uint16_t weight = 400;
   };
 
   uint8_t familyCount() const { return familyCount_; }
@@ -129,8 +130,10 @@ class PublisherFontTable {
     }
     return 0;
   }
-  Result addFace(uint8_t familyId, uint8_t style, std::string_view base, std::string_view source) {
-    if (!familyId || familyId > familyCount_ || style > 3 || source.empty() ||
+  Result addFace(uint8_t familyId, uint8_t style, std::string_view base, std::string_view source,
+                 uint16_t weight = 0) {
+    if (!weight) weight = (style & 1) ? 700 : 400;
+    if (!familyId || familyId > familyCount_ || style > 3 || weight > 1000 || source.empty() ||
         base.find('\0') != std::string_view::npos || source.find('\0') != std::string_view::npos)
       return Result::Invalid;
     if (base.size() > MAX_PATH || source.size() > MAX_PATH - base.size() || faceCount_ == MAX_FACES)
@@ -141,7 +144,7 @@ class PublisherFontTable {
     const auto result = reserve(size);
     if (result != Result::Ok) return result;
     faces_[faceCount_] = {static_cast<uint16_t>(used_), static_cast<uint8_t>(size), static_cast<uint8_t>(base.size()),
-                          familyId, style};
+                          familyId, style, weight};
     if (!base.empty()) memcpy(bytes_.get() + used_, base.data(), base.size());
     memcpy(bytes_.get() + used_ + base.size(), source.data(), source.size());
     used_ += size;

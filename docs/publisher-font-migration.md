@@ -10,8 +10,8 @@ receipt, full 128-bit generation and CRC. Flag `0x04` identifies the
 publisher-aware source-scan format; the existing partial and pending flags
 still control completeness. Flag `0x08` additionally indicates a nonempty face
 table. With faces, the table precedes the compact style pool: three counts,
-length-prefixed exact family names, family/style/base-length/length/path face
-records, then bounded ordered family choices. Each style has one additional
+length-prefixed exact family names, family/style/base-length/length/weight/path
+face records, then bounded ordered family choices. Each style has one additional
 byte: bit 7 means the family property is defined; bits 0–6 contain zero for a
 generic family, 1–64 for a generation-local family, or 65–127 for an ordered
 choice. Generic families stop the list. Rules, choices and faces are published
@@ -35,6 +35,13 @@ Family and path storage is bounded and fallible. Family indices compare complete
 ASCII-case-folded names rather than hashes. Non-ASCII family bytes remain
 case-sensitive: differently cased non-ASCII references can fall back to the
 reader font because the existing codebase has no complete Unicode case folder.
+Face records retain numeric weights from 1 to 1000. The current two-weight
+renderer ranks available faces around 400 or 700, preferring the requested
+slant and following CSS weight matching order; absence or unsupported font
+data advances to the next face, while a transient failure stops selection.
+Variable weight ranges, unicode-range subsets and non-normal font-stretch are
+not selected until their matching semantics exist. This avoids treating a
+restricted or condensed source as a full ordinary face.
 The literal stylesheet base and raw CSS URL retain their boundary in each face
 record. Decode the URL only, then join, normalize and validate the resulting
 EPUB-relative ZIP member before lookup; the table does not authorize an SD

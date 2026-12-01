@@ -378,3 +378,66 @@ TEST(PublisherFontSelection, GenericStopsTheListAndInvalidReferencesFail) {
                 .status,
             publisherFontSelection::Status::Invalid);
 }
+
+TEST(PublisherFontSelection, NumericWeightsChooseNearestAvailableFaceInCssOrder) {
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("Family", family), PublisherFontTable::Result::Ok);
+  for (const auto weight : {100, 400, 500, 600, 700, 800, 900}) {
+    ASSERT_EQ(table.addFace(family, weight >= 700 ? 1 : 0, {}, "upright.ttf", weight), PublisherFontTable::Result::Ok);
+    ASSERT_EQ(table.addFace(family, weight >= 700 ? 3 : 2, {}, "italic.ttf", weight), PublisherFontTable::Result::Ok);
+  }
+  for (const auto style : {0, 1, 2, 3}) {
+    const auto selected = publisherFontSelection::selectFace(table, family, style, [](uint8_t) {
+      return publisherFontSelection::Attempt::Ready;
+    });
+    ASSERT_EQ(selected.status, publisherFontSelection::Status::Selected);
+    EXPECT_EQ(table.face(selected.face)->weight, (style & 1) ? 700 : 400);
+    EXPECT_EQ(table.face(selected.face)->style & 2, style & 2);
+  }
+  std::vector<uint16_t> attempts;
+  const auto fallback = publisherFontSelection::selectFace(table, family, 0, [&](uint8_t index) {
+    attempts.push_back(table.face(index)->weight);
+    return attempts.size() == 3 ? publisherFontSelection::Attempt::Ready : publisherFontSelection::Attempt::Missing;
+  });
+  EXPECT_EQ(fallback.status, publisherFontSelection::Status::Selected);
+  EXPECT_EQ(attempts, (std::vector<uint16_t>{400, 500, 100}));
+  attempts.clear();
+  const auto interrupted = publisherFontSelection::selectFace(table, family, 1, [&](uint8_t index) {
+    attempts.push_back(table.face(index)->weight);
+    return publisherFontSelection::Attempt::Unavailable;
+  });
+  EXPECT_EQ(interrupted.status, publisherFontSelection::Status::Unavailable);
+  EXPECT_EQ(attempts, (std::vector<uint16_t>{700}));
+}
+
+TEST(PublisherFontSelection, BoldMatchingPrefersHeavierThenLighterAndPreferredSlant) {
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("Family", family), PublisherFontTable::Result::Ok);
+  for (uint16_t weight : {100, 600, 800, 900}) {
+    ASSERT_EQ(table.addFace(family, weight >= 700 ? 1 : 0, {}, "upright.ttf", weight), PublisherFontTable::Result::Ok);
+  }
+  ASSERT_EQ(table.addFace(family, 3, {}, "exact-italic.ttf", 700), PublisherFontTable::Result::Ok);
+  std::vector<uint16_t> attempted;
+  const auto selected = publisherFontSelection::selectFace(table, family, 1, [&](uint8_t index) {
+    attempted.push_back(table.face(index)->weight);
+    return attempted.size() < 3 ? publisherFontSelection::Attempt::Unsupported : publisherFontSelection::Attempt::Ready;
+  });
+  EXPECT_EQ(selected.status, publisherFontSelection::Status::Selected);
+  EXPECT_EQ(attempted, (std::vector<uint16_t>{800, 900, 600}));
+}
+
+TEST(PublisherFontCache, InvalidNumericWeightDoesNotReplacePreviousTable) {
+  PublisherFontTable table;
+  uint8_t family = 0;
+  ASSERT_EQ(table.internFamily("F", family), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(family, 0, {}, "f.ttf", 400), PublisherFontTable::Result::Ok);
+  Buffer bytes;
+  ASSERT_TRUE(publisherFontCache::write(table, Buffer::write, &bytes));
+  const size_t weight = 3 + 1 + 1 + 4;  // Counts, name, and first four face-header bytes.
+  bytes.bytes[weight] = bytes.bytes[weight + 1] = 0;
+  EXPECT_EQ(publisherFontCache::read(Buffer::read, &bytes, table), publisherFontCache::Result::Invalid);
+  ASSERT_EQ(table.faceCount(), 1);
+  EXPECT_EQ(table.face(0)->weight, 400);
+}

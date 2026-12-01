@@ -23,7 +23,8 @@ inline bool write(const PublisherFontTable& table, Write output, void* context) 
   for (uint8_t i = 0; i < table.faceCount(); ++i) {
     const auto& face = *table.face(i);
     const auto path = table.path(face);
-    const uint8_t header[] = {face.family, face.style, face.baseLength, face.length};
+    const uint8_t header[] = {face.family, face.style, face.baseLength, face.length,
+                              static_cast<uint8_t>(face.weight), static_cast<uint8_t>(face.weight >> 8)};
     if (path.size() != face.length || !output(context, header, sizeof(header)) ||
         !output(context, reinterpret_cast<const uint8_t*>(path.data()), path.size()))
       return false;
@@ -63,12 +64,13 @@ inline Result readOptional(Read input, void* context, std::unique_ptr<PublisherF
     if (result != PublisherFontTable::Result::Ok || id != i + 1) return Result::Invalid;
   }
   for (uint8_t i = 0; i < counts[1]; ++i) {
-    uint8_t header[4]{};
+    uint8_t header[6]{};
     if (!input(context, header, sizeof(header))) return Result::Unavailable;
-    if (!header[3] || header[2] >= header[3]) return Result::Invalid;
+    const uint16_t weight = static_cast<uint16_t>(header[4] | (uint16_t(header[5]) << 8));
+    if (!header[3] || header[2] >= header[3] || !weight || weight > 1000) return Result::Invalid;
     if (!input(context, reinterpret_cast<uint8_t*>(scratch), header[3])) return Result::Unavailable;
     const auto result = table->addFace(header[0], header[1], {scratch, header[2]},
-                                       {scratch + header[2], static_cast<size_t>(header[3] - header[2])});
+                                       {scratch + header[2], static_cast<size_t>(header[3] - header[2])}, weight);
     if (result == PublisherFontTable::Result::OutOfMemory) return Result::OutOfMemory;
     if (result != PublisherFontTable::Result::Ok) return Result::Invalid;
   }
