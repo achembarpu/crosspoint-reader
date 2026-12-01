@@ -1,6 +1,7 @@
 add_executable(ShapedFontIdentityTest
   ShapedFontIdentityTest.cpp
   ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
+  ${REPO_ROOT}/lib/EpdFont/ShapedFontManifest.cpp
 )
 target_include_directories(ShapedFontIdentityTest PRIVATE ${REPO_ROOT}/lib/EpdFont)
 target_compile_definitions(ShapedFontIdentityTest PRIVATE SIMULATOR=1)

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ShapedFontIdentity.h"
+#include "ShapedFontManifest.h"
 
 namespace {
 struct Source {
@@ -99,4 +100,88 @@ TEST(ShapedFontIdentity, SameSizeAndTimestampFileReplacementChangesIdentity) {
   ASSERT_EQ(std::fclose(file), 0);
   EXPECT_NE(before, after);
   cleanup();
+}
+
+namespace {
+struct Manifest {
+  std::vector<uint8_t> bytes;
+  std::vector<shapedFontManifest::Entry> current;
+  bool failRead = false;
+  bool failResolve = false;
+  size_t failResolveAt = SIZE_MAX;
+  size_t resolutions = 0;
+};
+bool readManifest(void* context, uint64_t offset, uint8_t* out, size_t count) {
+  auto& m = *static_cast<Manifest*>(context);
+  if (m.failRead || offset > m.bytes.size() || count > m.bytes.size() - offset) return false;
+  std::memcpy(out, m.bytes.data() + offset, count);
+  return true;
+}
+bool resolveManifest(void* context, int32_t id, uint8_t style, shapedFontIdentity::Digest& out) {
+  auto& m = *static_cast<Manifest*>(context);
+  ++m.resolutions;
+  if (m.failResolve || m.resolutions == m.failResolveAt) return false;
+  for (const auto& entry : m.current) {
+    if (entry.fontId == id && entry.style == style) {
+      out = entry.digest;
+      return true;
+    }
+  }
+  return false;
+}
+void addEntry(Manifest& m, const shapedFontManifest::Entry& entry) {
+  uint8_t bytes[shapedFontManifest::ENTRY_BYTES];
+  ASSERT_TRUE(shapedFontManifest::encode(entry, bytes));
+  m.bytes.insert(m.bytes.end(), bytes, bytes + sizeof(bytes));
+  m.current.push_back(entry);
+}
+shapedFontManifest::Result validateManifest(Manifest& m) {
+  return shapedFontManifest::validate(readManifest, &m, 0, m.bytes.size(), resolveManifest, &m);
+}
+}  // namespace
+
+TEST(ShapedFontManifest, ChecksEverySelectedFaceAndDetectsReplacement) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  shapedFontManifest::Entry first{-4, 0, {}}, second{7, 1, {}};
+  first.digest.fill(0x12);
+  second.digest.fill(0x34);
+  addEntry(manifest, first);
+  addEntry(manifest, second);
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Valid);
+  EXPECT_EQ(manifest.resolutions, 2u);
+  manifest.current[1].digest[31] ^= 1;
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Changed);
+  manifest.failResolve = true;
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Unavailable);
+}
+
+TEST(ShapedFontManifest, RejectsMalformedOrUnreadableRecords) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  shapedFontManifest::Entry first{1, 0, {}}, second{1, 1, {}};
+  addEntry(manifest, first);
+  addEntry(manifest, second);
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Valid);
+  manifest.bytes[shapedFontManifest::HEADER_BYTES + shapedFontManifest::ENTRY_BYTES + 4] = 0;
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Invalid);  // duplicate locator
+  manifest.bytes.pop_back();
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Invalid);
+  manifest.failRead = true;
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Unavailable);
+}
+
+TEST(ShapedFontManifest, UnreadableFaceTakesPrecedenceOverEarlierMismatch) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  shapedFontManifest::Entry first{1, 0, {}}, second{2, 0, {}};
+  addEntry(manifest, first);
+  addEntry(manifest, second);
+  manifest.current[0].digest[0] = 1;
+  manifest.failResolveAt = 2;
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Unavailable);
+}
+
+TEST(ShapedFontManifest, RejectsCountAndOffsetOverflow) {
+  Manifest manifest{{shapedFontManifest::VERSION, 1, 1}};  // 257 faces
+  EXPECT_EQ(validateManifest(manifest), shapedFontManifest::Result::Invalid);
+  EXPECT_EQ(shapedFontManifest::validate(readManifest, &manifest, UINT64_MAX - 1, 3, resolveManifest, &manifest),
+            shapedFontManifest::Result::Invalid);
 }
