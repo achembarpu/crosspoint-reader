@@ -39,7 +39,7 @@ run = "python3 tools/picco/test_transfer_recovery_gate.py"
 [tasks.test-transfer-e2e]
 description = "Exercise uploads and reading progress in the Picco simulator"
 depends = ["build-sim"]
-run = "python3 tools/picco/test_transfer_e2e.py"
+run = "node --test test/test_plugin_fetch_range.cjs && python3 tools/picco/test_transfer_e2e.py"
 
 [tasks.test-opds-download-auth]
 description = "Exercise OPDS download authentication and destination protection"
@@ -55,6 +55,11 @@ run = "python3 tools/picco/test_opds_feed_redirect.py"
 description = "Exercise plugin browser navigation and simulator discovery"
 depends = ["build-sim"]
 run = "node --test test/test_webui_plugin_navigation.cjs && python3 tools/picco/test_plugin_browser.py"
+
+[tasks.test-dictionary-settings]
+description = "Check dictionary discovery in Reader settings"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_dictionary_settings_scan.py"
 
 [tasks.test-book-move]
 description = "Exercise reading state during interrupted book moves in the Picco simulator"

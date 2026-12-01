@@ -179,8 +179,9 @@ something queued, not only handlers subscribed to `sleep.enter`. So a
 sleep that ends the reading turn.
 
 If WiFi is not already up, the device brings it up for the drain: with battery at
-least 20% and a saved credential for the last-connected network, it shows a
-popup, joins with a 10-second deadline, drains, and proceeds to sleep. Sleep is
+least 20%, it uses the saved credential for the last-connected network. If that
+credential is unavailable and exactly one network is saved, it tries that network.
+It shows a popup, joins with a 10-second deadline, drains, and proceeds to sleep. Sleep is
 never blocked on the network — a failed join, low battery, or a mid-drain failure
 just sleeps with the previous image, and the queued events retry on the next
 drain like any other (at-least-once; a handler whose action only made sense for

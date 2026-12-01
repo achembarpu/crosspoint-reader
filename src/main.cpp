@@ -98,6 +98,15 @@ constexpr unsigned long X4PRO_POWER_CLICK_MAX_HOLD_MS = 300;
 // while the button is held; swallow the one release that ends that wake gesture.
 static bool wakePowerReleasePending = false;
 
+static bool isPowerGestureHeld() {
+#if defined(SIMULATOR)
+  return gpio.isPressed(HalGPIO::BTN_POWER);
+#else
+  // Shared confirm/power inputs report a physical hold before logical Power.
+  return gpio.isPressed(HalGPIO::BTN_POWER) || gpio.isPowerButtonPhysicallyPressed();
+#endif
+}
+
 // Fonts
 EpdFont notosans14RegularFont(&notosans_14_regular);
 EpdFont notosans14BoldFont(&notosans_14_bold);
@@ -418,7 +427,8 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
   if (powerManager.getBatteryPercentage() < 20) return;
   // Sleep can be the first WiFi use since boot or deep-sleep wake.
   WIFI_STORE.loadFromFile();
-  const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+  auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+  if (!cred && WIFI_STORE.getCredentialCount() == 1) cred = WIFI_STORE.getCredentialAt(0);
   if (!cred) return;
 
   GUI.drawPopup(renderer, tr(STR_CONNECTING_SAVED_WIFI));
@@ -483,6 +493,9 @@ void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
+  // Sleep-event delivery can take time; keep the saved preference for wake.
+  Frontlight.setOn(false);
+
   // Sleep may end in a power-off (battery death, latch); persist the clock
   // floor now so a later cold boot resumes from it.
   trustedtime::note();
@@ -523,9 +536,6 @@ void enterDeepSleep(bool fromTimeout = false) {
   wifi::stop();
 
 #if FREEINK_DEVICE_PICCO
-  // The I2C LED driver keeps its state through deep sleep; switch it off here
-  // (SETTINGS.frontlightOn keeps the preference for restore-on-wake).
-  Frontlight.setOn(false);
   const bool wakeOnHeldButton = holdSleepWhileUsbPowered();
 #else
   const bool wakeOnHeldButton = false;
@@ -611,6 +621,13 @@ void setup() {
   silentRebootPayload = 0;
 
   gpio.begin();
+  if (isSilentReboot) {
+    // Recovery screens can return from setup before the normal input reset.
+    gpio.update();
+    delay(10);
+    gpio.update();
+    wakePowerReleasePending = isPowerGestureHeld();
+  }
   powerManager.begin();
 
   // Board TX-power ceiling. It can only be set once WiFi has started, so it is
@@ -889,6 +906,8 @@ void setup() {
     gpio.update();
     delay(10);
     gpio.update();
+    // Ignore a power gesture still held when the visible screen is ready.
+    wakePowerReleasePending = isPowerGestureHeld();
   }
 
   allowSleepAt = millis() + 2000;
@@ -901,6 +920,12 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+
+  // Consume the wake/restart release before recovery or USB activity dispatch.
+  if (wakePowerReleasePending && !isPowerGestureHeld()) {
+    wakePowerReleasePending = false;
+    return;
+  }
 
   if (transferadmission::needsRecovery()) {
     ESP.restart();
@@ -948,6 +973,12 @@ void loop() {
     // USB Drive handed the raw SD card to the host. Do not run screenshots,
     // sleep, shortcuts, or normal navigation while its filesystem is detached.
     activityManager.loop();
+#if FREEINK_DEVICE_EEGO_A4
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock()) display.controllerIdle();
+    }
+#endif
     if (activityManager.preventAutoSleep()) {
       powerManager.setPowerSaving(false);
       delay(10);
@@ -1022,14 +1053,6 @@ void loop() {
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }
 
-  // Let wake continue as soon as its hold has been verified. The release can
-  // arrive after setup, so consume that one input frame rather than making it
-  // a page turn, refresh, or other short power-button action.
-  if (wakePowerReleasePending && !gpio.isPressed(HalGPIO::BTN_POWER)) {
-    wakePowerReleasePending = false;
-    return;
-  }
-
   static bool screenshotButtonsReleased = true;
   static bool screenshotComboActive = false;
   if (gpio.isPressed(HalGPIO::BTN_POWER) && gpio.isPressed(HalGPIO::BTN_DOWN)) {
@@ -1059,6 +1082,10 @@ void loop() {
   if (handleX4ProFrontlightDoubleClick()) {
     return;
   }
+
+  // If sleep was blocked, a long hold is still not a short power action.
+  // Paper Mono's SDK reports real PMIC clicks with a held time of zero.
+  if (gpio.wasReleased(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > SETTINGS.getPowerButtonDuration()) return;
 
   const bool x4ProDoubleClickPwrLight = BoardConfig::isX4Pro() && SETTINGS.doubleClickPwrLight;
 
@@ -1191,6 +1218,9 @@ void loop() {
       delay(10);
       return;
     }
+#if FREEINK_DEVICE_EEGO_A4
+    display.controllerIdle();
+#endif
     skipLoopDelay = activityManager.skipLoopDelay();
   }
 

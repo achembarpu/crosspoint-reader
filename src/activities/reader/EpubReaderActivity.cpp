@@ -716,6 +716,9 @@ void EpubReaderActivity::backgroundBuildTick() {
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
   const ReaderIdleSlice slice;
+#if FREEINK_DEVICE_EEGO_A4
+  display.controllerIdle();
+#endif
   const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &ReaderIdleSlice::shouldYield, &slice);
   if (renderer.frameBufferLoanCount() != loansBefore) {
     pageBufferStale = true;
@@ -985,6 +988,16 @@ void EpubReaderActivity::loop() {
     {
       RenderLock lock;
       loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0, [](int) {});
+    }
+    requestUpdate();
+    return;
+  }
+  if (bookmarkRecoveredNoticePending) {
+    bookmarkRecoveredNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_RECOVERED), options, 1, 0, [](int) {});
     }
     requestUpdate();
     return;
@@ -2539,6 +2552,9 @@ void EpubReaderActivity::renderBook() {
             if (buildPopupPending && millis() - buildStartMs >= BUILD_POPUP_DEADLINE_MS) {
               showBuildPopup(renderer, pagesUntilFullRefresh);
             }
+#if FREEINK_DEVICE_EEGO_A4
+            display.controllerIdle();
+#endif
             if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
               if (imageJump) pageReadFailed = true;
               LOG_ERR("ERS", "Failed during incremental section build");
@@ -2639,6 +2655,9 @@ void EpubReaderActivity::renderBook() {
       return;
     }
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+#if FREEINK_DEVICE_EEGO_A4
+      display.controllerIdle();
+#endif
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
@@ -2649,6 +2668,9 @@ void EpubReaderActivity::renderBook() {
   }
   if (section->isBuilding()) {
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
+#if FREEINK_DEVICE_EEGO_A4
+      display.controllerIdle();
+#endif
       if (!section->buildSomeMore(BUILD_PAGES_PER_CHUNK)) {
         LOG_ERR("ERS", "Failed during incremental section build");
         section.reset();
@@ -3038,12 +3060,23 @@ void EpubReaderActivity::renderContents(const Page& page, const int orientedMarg
   } ditherScope{renderer};
   renderer.setDitherImagesInBw(!imageGrayscale);
   const bool pageHasImages = imageGrayscale && page.hasImages();
+#if FREEINK_DEVICE_EEGO_A4
+  // Image pages use both gray levels; later text-only pages return to Gray3.
+  struct FullToneScope {
+    ~FullToneScope() { display.setOverlayFullTone(false); }
+  } fullToneScope;
+  display.setOverlayFullTone(pageHasImages);
+#endif
   const bool pageHasImagesNeedingDecode = pageHasImages && page.hasImagesNeedingDecode();
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
+#if FREEINK_DEVICE_EEGO_A4
+  const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
+#else
   const bool needsAnyGrayscale = needsTextGrayscale || (pageHasImages && !BoardConfig::isEegoA4());
+#endif
   const bool absoluteImageGrayscale = pageHasImages && !gpio.deviceIsX3() &&
                                       display.getController() == HalDisplay::Controller::UC8279 &&
                                       renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();

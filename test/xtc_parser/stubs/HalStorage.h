@@ -9,6 +9,10 @@ namespace fake_xtc {
 inline std::vector<uint8_t> bytes;
 inline int readsUntilFailure = -1;
 inline bool failSeek = false;
+inline bool failSpecificSeek = false;
+inline uint64_t failedSeekOffset = 0;
+inline bool shortRead = false;
+inline uint64_t shortReadOffset = 0;
 }  // namespace fake_xtc
 
 class HalFile {
@@ -18,17 +22,20 @@ class HalFile {
   uint64_t fileSize64() const { return fake_xtc::bytes.size(); }
   bool seek(uint64_t offset) { return seek64(offset); }
   bool seek64(uint64_t offset) {
-    if (fake_xtc::failSeek || offset > fake_xtc::bytes.size()) return false;
+    if (fake_xtc::failSeek || (fake_xtc::failSpecificSeek && offset == fake_xtc::failedSeekOffset) ||
+        offset > fake_xtc::bytes.size())
+      return false;
     pos_ = static_cast<size_t>(offset);
     return true;
   }
-  size_t read(void* dest, size_t count) {
-    if (!open_ || fake_xtc::readsUntilFailure == 0) return 0;
+  int read(void* dest, size_t count) {
+    if (!open_ || fake_xtc::readsUntilFailure == 0) return -1;
+    if (fake_xtc::shortRead && pos_ == fake_xtc::shortReadOffset) count = std::min(count, size_t{2});
     if (fake_xtc::readsUntilFailure > 0) --fake_xtc::readsUntilFailure;
     count = std::min(count, fake_xtc::bytes.size() - pos_);
     std::memcpy(dest, fake_xtc::bytes.data() + pos_, count);
     pos_ += count;
-    return count;
+    return static_cast<int>(count);
   }
   void open() {
     open_ = true;

@@ -34,6 +34,7 @@ class CatalogActivity : public UiListActivity {
   std::string errorMessage, statusMessage;
   size_t downloadProgress = 0, downloadTotal = 0;
   bool cancelDownload = false;
+  int lastDownloadStatus = 0;
 
   virtual void startBrowse() = 0;
   virtual void retryBrowse() { startBrowse(); }
@@ -53,12 +54,12 @@ class CatalogActivity : public UiListActivity {
     return state == State::WIFI_SELECTION || state == State::SEARCH_INPUT || state == State::LOADING ||
            state == State::DOWNLOADING || state == State::AUTH;
   }
-  void fail(StrId message);
+  void fail(StrId message, const std::string& detail = {});
   void beginLoading();
   void connectForBrowse(bool retry = false);
   void launchSearch();
   void beginDownload(const std::string& title);
-  void finishDownload(HttpDownloader::DownloadError result);
+  void finishDownload(HttpDownloader::DownloadError result, const std::string& detail = {});
   void onDownloadProgress(size_t downloaded, size_t total);
   // postBody non-null turns the transfer into a POST of that body (e.g. an
   // LCP license to the fulfillment service), with postContentType as its
