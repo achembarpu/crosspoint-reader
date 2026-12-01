@@ -1,4 +1,5 @@
 #include <PublisherFontCache.h>
+#include <PublisherFontManifest.h>
 #include <PublisherFontSelection.h>
 #include <PublisherFontTable.h>
 #include <gtest/gtest.h>
@@ -440,4 +441,135 @@ TEST(PublisherFontCache, InvalidNumericWeightDoesNotReplacePreviousTable) {
   EXPECT_EQ(publisherFontCache::read(Buffer::read, &bytes, table), publisherFontCache::Result::Invalid);
   ASSERT_EQ(table.faceCount(), 1);
   EXPECT_EQ(table.face(0)->weight, 400);
+}
+
+namespace {
+struct ManifestResolver {
+  std::array<publisherFontManifest::Entry, 4> expected{};
+  size_t calls = 0;
+  size_t unavailableAt = SIZE_MAX;
+  size_t changeAt = SIZE_MAX;
+  static publisherFontManifest::ResolveResult resolve(void* raw, uint8_t family, uint8_t style, uint8_t& face,
+                                                        publisherFontManifest::Digest& digest) {
+    auto& self = *static_cast<ManifestResolver*>(raw);
+    const auto call = self.calls++;
+    if (call == self.unavailableAt) return publisherFontManifest::ResolveResult::Unavailable;
+    for (const auto& entry : self.expected) {
+      if (entry.family == family && entry.style == style) {
+        face = entry.face;
+        digest = entry.digest;
+        if (call == self.changeAt) face = face == publisherFontManifest::NO_FACE ? 0 : (face + 1) % 32;
+        return publisherFontManifest::ResolveResult::Available;
+      }
+    }
+    return publisherFontManifest::ResolveResult::Unavailable;
+  }
+};
+}
+
+TEST(PublisherFontManifest, OrderedOutcomesDetectChangedFallbackAndExactSource) {
+  using namespace publisherFontManifest;
+  Entry regular{1, 0, 7, {}}, bold{1, 1, NO_FACE, {}};
+  regular.digest[0] = 0x42;
+  Collector manifest;
+  ASSERT_TRUE(manifest.record(bold));
+  ASSERT_TRUE(manifest.record(regular));
+  EXPECT_EQ(manifest[0].style, 0);
+  EXPECT_EQ(manifest[1].style, 1);
+  EXPECT_TRUE(manifest.record(regular));
+  ManifestResolver resolver;
+  resolver.expected[0] = regular;
+  resolver.expected[1] = bold;
+  Buffer bytes;
+  ASSERT_EQ(writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes), Result::Valid);
+  EXPECT_EQ(resolver.calls, 4u);  // Rechecked after the write.
+  resolver.calls = 0;
+  ASSERT_EQ(validate(Buffer::read, &bytes, bytes.bytes.size(), ManifestResolver::resolve, &resolver), Result::Valid);
+  bytes.position = bytes.operations = 0;
+  resolver.calls = 0;
+  resolver.changeAt = 0;  // A formerly missing earlier face becomes the selected source.
+  EXPECT_EQ(validate(Buffer::read, &bytes, bytes.bytes.size(), ManifestResolver::resolve, &resolver), Result::Changed);
+  bytes.position = bytes.operations = 0;
+  resolver.calls = 0;
+  resolver.changeAt = SIZE_MAX;
+  resolver.expected[0].digest[31] ^= 1;  // Same face index, different source bytes.
+  EXPECT_EQ(validate(Buffer::read, &bytes, bytes.bytes.size(), ManifestResolver::resolve, &resolver), Result::Changed);
+  bytes.position = bytes.operations = 0;
+  resolver.calls = 0;
+  resolver.expected[0] = regular;
+  resolver.expected[1].face = 3;  // Previously no usable face, now one exists.
+  EXPECT_EQ(validate(Buffer::read, &bytes, bytes.bytes.size(), ManifestResolver::resolve, &resolver), Result::Changed);
+}
+
+TEST(PublisherFontManifest, LaterReadFailureOrInvalidRecordOverridesEarlierChange) {
+  using namespace publisherFontManifest;
+  Entry first{1, 0, 1, {}}, second{1, 1, 2, {}};
+  Collector manifest;
+  ASSERT_TRUE(manifest.record(first)); ASSERT_TRUE(manifest.record(second));
+  ManifestResolver resolver;
+  resolver.expected[0] = first; resolver.expected[1] = second;
+  Buffer bytes;
+  ASSERT_EQ(writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes), Result::Valid);
+  const size_t fullLength = bytes.bytes.size();
+  bytes.bytes.pop_back(); bytes.position = bytes.operations = 0;
+  resolver.calls = 0; resolver.changeAt = 0;
+  EXPECT_EQ(validate(Buffer::read, &bytes, fullLength, ManifestResolver::resolve, &resolver), Result::Unavailable);
+  bytes.bytes.push_back(0); bytes.position = bytes.operations = 0;
+  bytes.bytes[HEADER_BYTES + ENTRY_BYTES + 1] = 9;  // Invalid style in the second record.
+  resolver.calls = 0;
+  EXPECT_EQ(validate(Buffer::read, &bytes, fullLength, ManifestResolver::resolve, &resolver), Result::Invalid);
+}
+
+TEST(PublisherFontManifest, FailedWriteOrChangedSecondVerificationCannotPublish) {
+  using namespace publisherFontManifest;
+  Entry entry{1, 0, 1, {}};
+  Collector manifest;
+  ASSERT_TRUE(manifest.record(entry));
+  ManifestResolver resolver;
+  resolver.expected[0] = entry;
+  Buffer bytes;
+  bytes.failAt = 1;
+  EXPECT_EQ(writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes), Result::Unavailable);
+  bytes = {};
+  resolver.calls = 0; resolver.changeAt = 1;
+  EXPECT_EQ(writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes), Result::Changed);
+}
+
+TEST(PublisherFontManifest, AllocationOrConflictingOutcomePoisonsCollector) {
+  using namespace publisherFontManifest;
+  Collector allocation;
+  Entry entry{1, 0, 1, {}};
+  failNextArena = true;
+  EXPECT_FALSE(allocation.record(entry));
+  EXPECT_TRUE(allocation.failed());
+  EXPECT_FALSE(allocation.record(entry));
+  Collector conflicting;
+  ASSERT_TRUE(conflicting.record(entry));
+  entry.face = 2;
+  EXPECT_FALSE(conflicting.record(entry));
+  EXPECT_TRUE(conflicting.failed());
+  Entry noFace{1, 1, NO_FACE, {}};
+  noFace.digest[0] = 1;
+  EXPECT_FALSE(valid(noFace));
+}
+
+TEST(PublisherFontManifest, BoundedSortedEntriesAndUnavailableTakePrecedenceOverChange) {
+  using namespace publisherFontManifest;
+  Collector manifest;
+  for (uint8_t family = 1; family <= PublisherFontTable::MAX_FACES; ++family)
+    for (uint8_t style = 0; style < 4; ++style)
+      ASSERT_TRUE(manifest.record({family, style, NO_FACE, {}}));
+  EXPECT_EQ(manifest.size(), MAX_ENTRIES);
+  EXPECT_FALSE(manifest.record({static_cast<uint8_t>(PublisherFontTable::MAX_FACES + 1), 0, NO_FACE, {}}));
+  EXPECT_TRUE(manifest.failed());
+
+  Collector two;
+  ASSERT_TRUE(two.record({1, 0, NO_FACE, {}}));
+  ASSERT_TRUE(two.record({1, 1, NO_FACE, {}}));
+  ManifestResolver resolver;
+  resolver.expected[0] = {1, 0, NO_FACE, {}};
+  resolver.expected[1] = {1, 1, NO_FACE, {}};
+  resolver.changeAt = 0;
+  resolver.unavailableAt = 1;
+  EXPECT_EQ(two.verify(ManifestResolver::resolve, &resolver), Result::Unavailable);
 }
