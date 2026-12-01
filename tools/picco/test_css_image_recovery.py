@@ -4,6 +4,7 @@
 import json
 import shutil
 import tempfile
+import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -86,6 +87,40 @@ def main() -> None:
                 raise RuntimeError(f"{label}, restart {restart}: recovered image differs")
             if not original.exists() or original.read_bytes() != old_modern:
                 raise RuntimeError(f"{label}, restart {restart}: previous v80 layout was changed")
+    # A page-zero image with two possible v80 owners must not fall through
+    # to the fresh-chapter shortcut when the prior layout is ambiguous.
+    first_image = root / "image-first.epub"
+    with zipfile.ZipFile(fixture) as source, zipfile.ZipFile(first_image, "w", zipfile.ZIP_DEFLATED) as output:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "OEBPS/chapter0.xhtml":
+                data = data.replace(b"<body>", b'<body><div><img src="image0.png" alt=""/></div>', 1)
+            output.writestr(item, data)
+    smoke.run_scenario(root, "image-first-source", enter + ["1000:QUIT"], [], [], first_image)
+    first_sd = root / "image-first-source/sd"
+    first_cache, = (first_sd / ".crosspoint").glob("epub_*")
+    first_saved = read_saved_progress(first_cache / "progress.bin")
+    if len(first_saved) != 27 or first_saved[2:4] != b"\0\0":
+        raise RuntimeError("first-image fixture did not save an image on page zero")
+    ambiguous_sd = root / "v80-image-zero-ambiguous/sd"
+    shutil.copytree(first_sd, ambiguous_sd)
+    ambiguous_cache, = (ambiguous_sd / ".crosspoint").glob("epub_*")
+    image_layout = bytearray(published_section(ambiguous_cache, 0).read_bytes())
+    image_layout[38] = 1
+    for generated in (ambiguous_cache / "sections").glob("0.g*.bin"):
+        generated.unlink()
+    primary = ambiguous_cache / "sections/0.g.bin"
+    peer = ambiguous_cache / "sections/0.g.alt.bin"
+    primary.write_bytes(image_layout)
+    peer.write_bytes(image_layout)
+    page_only = first_saved[:6]
+    seed_legacy_progress(ambiguous_cache / "progress.bin", page_only)
+    smoke.run_scenario(root, "v80-image-zero-ambiguous",
+                       enter[:-1] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "1000:QUIT"], [], [], first_image)
+    if read_saved_progress(ambiguous_cache / "progress.bin") != page_only:
+        raise RuntimeError("ambiguous page-zero image progress changed")
+    if primary.read_bytes() != image_layout or peer.read_bytes() != image_layout:
+        raise RuntimeError("ambiguous page-zero image layouts changed")
     print(f"CSS image recovery passed; artifacts: {root}")
 
 
