@@ -101,6 +101,26 @@ raw directory sequentially without reopening each child or resolving every
 long name. The host simulator uses its native checked iterator and exact host
 file identities instead of the simulator's lossy 32-bit cluster mapping.
 
+A separate warm-open comparison used the private English EPUB's actual cache
+root, which contained five entries after first reading. A modeled FAT directory
+for those names had nine records plus its end marker. The production raw
+matcher made 20 logical 32-byte directory reads (640 bytes) and two seeks. For
+the same root plus 5,000 synthetic image entries, the model had 13,909 records
+and the matcher made 27,820 logical reads (890,240 bytes) and two seeks. The
+pre-migration v20 CSS inspection did not traverse the whole root; it made a
+cache existence lookup and a CSS-file open, then 29 CSS reads / 26,310 bytes.
+The candidate makes those lookups plus one directory open, then 31 CSS reads /
+26,330 bytes. Counting the modeled directory reads gives candidate totals of
+51 reads / 26,970 bytes for the real cache and 27,851 reads / 916,570 bytes
+for the synthetic image-heavy root, excluding the existing path-lookup reads
+and the rest of book opening. With styles disabled the baseline skipped CSS
+inspection; the candidate performs the same inspection and directory scan.
+These are logical calls to the actual matcher against generated FAT records,
+not measured device sectors or latency. Actual LFN allocation and the FAT
+sector cache affect physical I/O. The two-pass large-root cost is significant;
+a combined validation and name-matching pass could reduce it but is not part of
+this candidate.
+
 The scan allows 1,052,656 entries, enough for the four section slots, their
 possible interruption artifacts, two HTML files per maximum 16-bit spine, and
 root overhead. It refuses excess or unreadable known directories before creating
