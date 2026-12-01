@@ -31,6 +31,9 @@ using Resolve = ResolveResult (*)(void* context, int32_t fontId, uint8_t style, 
 class Collector {
  public:
   bool record(int32_t fontId, uint8_t style, Resolve resolve, void* context);
+  // Reacquire an existing face after eviction and reject changed source bytes.
+  bool refresh(int32_t fontId, uint8_t style, Resolve resolve, void* context);
+  bool contains(int32_t fontId, uint8_t style) const;
   Result verify(Resolve resolve, void* context) const;
   bool failed() const { return failed_; }
   uint16_t size() const { return count_; }

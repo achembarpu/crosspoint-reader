@@ -49,6 +49,29 @@ bool Collector::record(int32_t fontId, uint8_t style, Resolve resolve, void* con
   return true;
 }
 
+bool Collector::contains(const int32_t fontId, const uint8_t style) const {
+  if (failed_) return false;
+  for (uint16_t i = 0; i < count_; ++i) {
+    if (entries_[i].fontId == fontId && entries_[i].style == style) return true;
+  }
+  return false;
+}
+
+bool Collector::refresh(const int32_t fontId, const uint8_t style, Resolve resolve, void* context) {
+  if (failed_) return false;
+  for (uint16_t i = 0; i < count_; ++i) {
+    if (entries_[i].fontId != fontId || entries_[i].style != style) continue;
+    shapedFontIdentity::Digest current{};
+    if (!resolve || resolve(context, fontId, style, current) != ResolveResult::Available ||
+        current != entries_[i].digest) {
+      failed_ = true;
+      return false;
+    }
+    return true;
+  }
+  return record(fontId, style, resolve, context);
+}
+
 Result Collector::verify(Resolve resolve, void* context) const {
   if (failed_ || !resolve) return Result::Unavailable;
   bool changed = false;

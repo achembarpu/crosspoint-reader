@@ -470,3 +470,30 @@ TEST(ShapedFontManifest, ChangedResolutionDoesNotHideAnUnavailableFace) {
   EXPECT_EQ(shapedFontManifest::validate(readManifest, &manifest, 0, manifest.bytes.size(), resolve, &unavailable),
             shapedFontManifest::Result::Unavailable);
 }
+
+TEST(ShapedFontManifest, RefreshRejectsAnEvictedFaceThatWasReplacedOrIsUnavailable) {
+  Manifest source;
+  shapedFontManifest::Entry primary{41, 0, {}}, fallback{42, 1, {}};
+  primary.digest.fill(1);
+  fallback.digest.fill(2);
+  source.current = {primary, fallback};
+  shapedFontManifest::Collector collector;
+  ASSERT_TRUE(collector.refresh(41, 0, resolveManifest, &source));
+  ASSERT_TRUE(collector.refresh(42, 1, resolveManifest, &source));
+  EXPECT_TRUE(collector.contains(41, 0));
+  EXPECT_TRUE(collector.contains(42, 1));
+  EXPECT_FALSE(collector.contains(42, 0));
+  EXPECT_TRUE(collector.refresh(42, 1, resolveManifest, &source));
+  source.current[1].digest[0] ^= 1;
+  EXPECT_FALSE(collector.refresh(42, 1, resolveManifest, &source));
+  EXPECT_TRUE(collector.failed());
+  EXPECT_FALSE(collector.contains(41, 0));
+  EXPECT_FALSE(collector.refresh(41, 0, resolveManifest, &source));
+
+  shapedFontManifest::Collector unavailable;
+  source.current[1] = fallback;
+  ASSERT_TRUE(unavailable.refresh(42, 1, resolveManifest, &source));
+  source.current.pop_back();
+  EXPECT_FALSE(unavailable.refresh(42, 1, resolveManifest, &source));
+  EXPECT_TRUE(unavailable.failed());
+}
