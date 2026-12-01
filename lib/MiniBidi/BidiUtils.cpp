@@ -105,12 +105,32 @@ bool isTransparentMark(const uint32_t cp) {
   return cp >= 0x0591 && bidi_class(cp) == NSM;
 }
 
-bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
+namespace {
+bool prepareVisual(std::string& out, size_t size) {
+  out.clear();
+  out.reserve(size);
+  return true;
+}
+bool prepareVisual(TextBuffer& out, size_t size) {
+  out.clear();
+  return out.reserve(size);
+}
+void noteVisualFailure(std::string&) {}
+void noteVisualFailure(TextBuffer& out) { out.fail(); }
+bool visualOk(const std::string&) { return true; }
+bool visualOk(const TextBuffer& out) { return out.ok(); }
+}  // namespace
+
+template <typename Output>
+bool applyBidiVisualImpl(const char* utf8, Output& out, int paragraphLevel) {
   if (!utf8 || !*utf8) return false;
   const std::lock_guard<std::mutex> lock(bidiMutex);
 
   auto* const workspace = getWorkspace();
-  if (!workspace) return false;
+  if (!workspace) {
+    noteVisualFailure(out);
+    return false;
+  }
   bidi_char* const line = workspace->line;
   bidi_char* const shaped = workspace->shaped;
   int count = 0;
@@ -120,6 +140,7 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
   while (*p) {
     if (count >= BIDI_MAX_LINE) {
       LOG_DBG("BIDI", "applyBidiVisual: input exceeds BIDI_MAX_LINE (%d chars), returning unprocessed", BIDI_MAX_LINE);
+      noteVisualFailure(out);
       return false;
     }
 
@@ -155,8 +176,7 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
   do_bidi(autodir, level, line, count);
   do_shape(line, shaped, count);
 
-  out.clear();
-  out.reserve(std::strlen(utf8));
+  if (!prepareVisual(out, std::strlen(utf8))) return false;
   // Lam-Alef collapse sentinel and zero-width joining formatters have done
   // their job during shaping and have no glyphs to render.
   const auto filtered = [](const uint32_t cp) { return cp == LIGATURE_PLACEHOLDER || cp == 0x200C || cp == 0x200D; };
@@ -168,7 +188,7 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
     for (; end < count && matched < 4; ++end)
       if (!isTransparentMark(shaped[end].wc)) matched = shaped[end].wc == U"הוהי"[matched] ? matched + 1 : 5;
     if (matched == 4) {
-      out += "'ה";
+      out.append("'ה", sizeof("'ה") - 1);
       i = end - 1;
       continue;
     }
@@ -197,7 +217,15 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
       i = j - 1;
     }
   }
-  return true;
+  return visualOk(out);
+}
+
+bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
+  return applyBidiVisualImpl(utf8, out, paragraphLevel);
+}
+
+bool applyBidiVisual(const char* utf8, TextBuffer& out, int paragraphLevel) {
+  return applyBidiVisualImpl(utf8, out, paragraphLevel);
 }
 
 bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,

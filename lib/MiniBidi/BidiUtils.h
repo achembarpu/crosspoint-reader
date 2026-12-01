@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+class TextBuffer;
+
 namespace BidiUtils {
 
 // Paragraph-level P2/P3: scan the first N strong chars per word to find base direction.
@@ -24,6 +26,8 @@ bool isTransparentMark(uint32_t cp);
 // paragraphLevel: -1 = auto-detect, 0 = LTR, 1 = RTL
 // On failure (including workspace OOM), returns false and leaves out unchanged.
 bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel = -1);
+// Checked output marks allocation and input-limit failures in the buffer.
+bool applyBidiVisual(const char* utf8, TextBuffer& out, int paragraphLevel = -1);
 
 // Returns false with empty visualOrder when no order is produced, including OOM.
 // If provided, visualBoundaries has room for words.size() bytes. Each entry after

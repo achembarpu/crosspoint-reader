@@ -59,6 +59,29 @@ using CP = std::vector<uint32_t>;
 
 }  // namespace
 
+bool failCheckedBidiAllocation = false;
+void* growCheckedBidi(void* ptr, size_t size) { return failCheckedBidiAllocation ? nullptr : std::realloc(ptr, size); }
+
+TEST(MiniBidiCheckedOutput, MatchesOrdinaryBidiAndRecoversFromAllocationFailure) {
+  const char* text = "שלום কি";
+  std::string expected;
+  ASSERT_TRUE(BidiUtils::applyBidiVisual(text, expected));
+  TextBuffer output(growCheckedBidi, std::free, 4096);
+  failCheckedBidiAllocation = true;
+  EXPECT_FALSE(BidiUtils::applyBidiVisual(text, output));
+  EXPECT_FALSE(output.ok());
+  failCheckedBidiAllocation = false;
+  ASSERT_TRUE(BidiUtils::applyBidiVisual(text, output));
+  EXPECT_EQ(std::string(output.data(), output.size()), expected);
+}
+
+TEST(MiniBidiCheckedOutput, RejectsOversizedInputWithoutPartialOutput) {
+  const std::string text(4097, 'x');
+  TextBuffer output(std::realloc, std::free, 8192);
+  EXPECT_FALSE(BidiUtils::applyBidiVisual(text.c_str(), output));
+  EXPECT_FALSE(output.ok());
+}
+
 TEST(BidiDirection, EnglishLettersAndAdjacentNeutralCharacters) {
   for (uint32_t cp = 'A'; cp <= 'Z'; ++cp) EXPECT_EQ(bidi_class(cp), L);
   for (uint32_t cp = 'a'; cp <= 'z'; ++cp) EXPECT_EQ(bidi_class(cp), L);
