@@ -5,6 +5,7 @@
 
 #include "FtFont.h"
 #include "TtfEpdFont.h"
+#include "ShapingTokens.h"
 #include "Utf8.h"
 #include "esp_heap_caps.h"
 
@@ -523,4 +524,22 @@ TEST_F(TtfCacheTest, GlyphAndBitmapStorageRemainWithinConfiguredBounds) {
   }
   font.releaseResidentCaches();
   EXPECT_EQ(ttfTest::liveBytes, 0U);
+}
+
+TEST_F(TtfCacheTest, LiteralPrivateUseAndShapedGlyphFaultSeparately) {
+  constexpr uint32_t literal = shaping::GLYPH_TOKEN_BASE + 2;
+  const uint32_t shaped = shaping::glyphKey(literal);
+  EXPECT_TRUE(font.family().hasCodepoint(literal));
+  EXPECT_TRUE(font.family().hasCodepoint(shaped));
+  ASSERT_NE(glyph(literal), nullptr);
+  ASSERT_NE(glyph(shaped), nullptr);
+  EXPECT_EQ(ttfTest::rasterCalls[7], 1u);
+  EXPECT_EQ(ttfTest::rasterCalls[2], 1u);
+  font.clearCache();
+  std::string text;
+  utf8AppendCodepoint(literal, text);
+  ASSERT_TRUE(font.build(text.c_str(), 0, true));
+  ASSERT_TRUE(font.addCoverage(text.c_str()));
+  EXPECT_EQ(ttfTest::rasterCalls[7], 2u);
+  EXPECT_EQ(ttfTest::rasterCalls[2], 2u);
 }

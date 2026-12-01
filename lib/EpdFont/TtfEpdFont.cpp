@@ -1,6 +1,7 @@
 #include "TtfEpdFont.h"
 
 #include "TtfCoverage.h"
+#include "ShapingTokens.h"
 
 #if CROSSPOINT_VECTOR_FONTS
 
@@ -467,7 +468,8 @@ const EpdGlyph* TtfEpdFont::faultGlyph(Face& f, const uint32_t cp) {
   TtfEpdFont* const sourceOwner = master_ ? master_ : this;
   Source& source = sourceOwner->sources_[f.srcIndex];
   source.readFailed = false;
-  freeink::font::FtFont::GlyphId gid = f.ft->glyphId(cp);
+  freeink::font::FtFont::GlyphId gid =
+      shaping::isGlyphKey(cp) ? shaping::glyphIdForKey(cp) : f.ft->glyphId(cp);
   if (source.readFailed) {
     f.incomplete = true;
     pendingFrameRetry_ = true;
@@ -637,6 +639,7 @@ const uint8_t* TtfEpdFont::bitmapThunk(void* ctx, const EpdGlyph* glyph) {
   return static_cast<Face*>(ctx)->bmp.data() + glyph->dataOffset;
 }
 bool TtfEpdFont::coverageThunk(void* ctx, const uint32_t codepoint) {
+  if (shaping::isGlyphKey(codepoint)) return true;
   // All styles share one file → coverage comes from the always-live regular face.
   Face& reg = static_cast<Face*>(ctx)->owner->faces_[0];
   TtfEpdFont* const owner = reg.owner;
@@ -659,13 +662,13 @@ EpdFontFamily TtfEpdFont::family() const {
   return EpdFontFamily(pointSize_, &faces_[0].font, &faces_[1].font, &faces_[2].font, &faces_[3].font);
 }
 
-bool TtfEpdFont::build(const char* utf8, const uint8_t style) {
+bool TtfEpdFont::build(const char* utf8, const uint8_t style, const bool glyphTokens) {
   if (!loaded_ || style >= 4) return false;
   flushFace(faces_[style]);
-  return addCoverage(utf8, style);
+  return addCoverage(utf8, style, nullptr, nullptr, glyphTokens);
 }
 bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style, bool (*shouldYield)(const void*),
-                             const void* context) {
+                             const void* context, const bool glyphTokens) {
   if (!loaded_ || utf8 == nullptr || style >= 4) return false;
   Face& f = faces_[style];
   if (f.incomplete && !retryDeferred_) flushFace(f);
@@ -675,7 +678,9 @@ bool TtfEpdFont::addCoverage(const char* utf8, const uint8_t style, bool (*shoul
   const auto* p = reinterpret_cast<const unsigned char*>(utf8);
   while (*p != '\0') {
     if (shouldYield && shouldYield(context)) return false;
-    faultGlyph(f, utf8NextCodepoint(&p));
+    uint32_t cp = utf8NextCodepoint(&p);
+    if (glyphTokens && shaping::isGlyphToken(cp)) cp = shaping::glyphKey(cp);
+    faultGlyph(f, cp);
   }
   return true;
 }

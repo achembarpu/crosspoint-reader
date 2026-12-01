@@ -94,9 +94,9 @@ class TtfEpdFont {
   void releaseResidentCaches();
 
   // Optional batch pre-warm of a face (defaults to regular; styles fault lazily).
-  bool build(const char* utf8, uint8_t style = 0);
+  bool build(const char* utf8, uint8_t style = 0, bool glyphTokens = false);
   bool addCoverage(const char* utf8, uint8_t style = 0, bool (*shouldYield)(const void*) = nullptr,
-                   const void* context = nullptr);
+                   const void* context = nullptr, bool glyphTokens = false);
 
  private:
   // A borrowed source file (one per style role that the caller supplies).

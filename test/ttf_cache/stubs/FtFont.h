@@ -69,6 +69,7 @@ class FtFont {
       unsigned char byte = 0;
       if (read_(readCtx_, 0, &byte, 1) != 1) return 0;
     }
+    if (cp == 0xF0002) return 7;
     return cp > 0 && cp < 65536 ? cp : 0;
   }
   bool lineMetrics26_6(uint32_t, LineMetrics& out) {
