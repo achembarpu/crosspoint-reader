@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Do not mistake an unrecoverable prior v80 page zero for an empty chapter."""
+"""Recover a uniquely identifiable prior v80 page zero from either slot."""
 
 import shutil
 import tempfile
@@ -39,12 +39,15 @@ def main():
         damaged[0] = 0xff
         css.write_bytes(damaged)
         separate_simulated_cluster(css, cache, root / name / "inode-fixture")
-        smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*Saved progress needs attention", "1000:QUIT"], [], [])
-        if read_saved_progress(cache / "progress.bin") != progress:
-            raise RuntimeError(f"{slot}: unrecoverable progress changed")
+        smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*1/5", "1000:QUIT"], [], [])
+        restored = read_saved_progress(cache / "progress.bin")
+        if len(restored) < 10 or restored[:4] != progress or restored[6:10] != bytes(4):
+            raise RuntimeError(f"{slot}: page-zero position was not recovered")
+        if not any(path.read_bytes() == progress for path in cache.glob("progress.legacy.*")):
+            raise RuntimeError(f"{slot}: original page-only progress was not preserved")
         if target.read_bytes() != old_bytes:
             raise RuntimeError(f"{slot}: old v80 layout changed")
-    print(f"Stale v80 page-zero progress preserved; artifacts: {root}")
+    print(f"Stale v80 page-zero progress recovered; artifacts: {root}")
 
 
 if __name__ == "__main__":
