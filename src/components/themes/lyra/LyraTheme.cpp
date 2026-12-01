@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "LyraProgressLayout.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "components/icons/blocks.h"
@@ -285,12 +286,10 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     const int smallLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
     const int titleBlockHeight = titleLineHeight * static_cast<int>(titleLines.size());
     const int authorHeight = book.author.empty() ? 0 : smallLineHeight * 3 / 2;
-    constexpr int progressGap = 12;
-    constexpr int barGap = 2;
-    constexpr int barHeight = 4;
     const bool showProgress =
-        progress >= 0 && textWidth >= renderer.getTextWidth(UI_10_FONT_ID, "100%", EpdFontFamily::BOLD);
-    const int progressHeight = showProgress ? progressGap + smallLineHeight + barGap + barHeight : 0;
+        lyraProgressFits(progress, textWidth, renderer.getTextWidth(UI_10_FONT_ID, "100%", EpdFontFamily::BOLD),
+                         tileHeight, titleBlockHeight, authorHeight, smallLineHeight);
+    const int progressHeight = showProgress ? LYRA_PROGRESS_GAP + smallLineHeight + LYRA_BAR_GAP + LYRA_BAR_HEIGHT : 0;
     const int totalBlockHeight = titleBlockHeight + authorHeight + progressHeight;
     int titleY = tileY + tileHeight / 2 - totalBlockHeight / 2;
     const int textX = tileX + hPaddingInSelection + coverWidth + LyraMetrics::values.verticalSpacing;
@@ -304,14 +303,14 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
       titleY += smallLineHeight;
     }
     if (showProgress) {
-      const int progressY = titleY + progressGap;
+      const int progressY = titleY + LYRA_PROGRESS_GAP;
       char label[12];
       snprintf(label, sizeof(label), "%d%%", progress);
       renderer.drawText(UI_10_FONT_ID, textX, progressY, label, true, EpdFontFamily::BOLD);
-      const int barY = progressY + smallLineHeight + barGap;
-      renderer.drawRect(textX, barY, textWidth, barHeight);
-      renderer.fillRect(textX + 1, barY + 1, textWidth - 2, barHeight - 2, false);
-      renderer.fillRect(textX + 1, barY + 1, (textWidth - 2) * progress / 100, barHeight - 2);
+      const int barY = progressY + smallLineHeight + LYRA_BAR_GAP;
+      renderer.drawRect(textX, barY, textWidth, LYRA_BAR_HEIGHT);
+      renderer.fillRect(textX + 1, barY + 1, textWidth - 2, LYRA_BAR_HEIGHT - 2, false);
+      renderer.fillRect(textX + 1, barY + 1, (textWidth - 2) * progress / 100, LYRA_BAR_HEIGHT - 2);
     }
   } else {
     drawEmptyRecents(renderer, rect);
