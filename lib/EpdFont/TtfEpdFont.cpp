@@ -181,6 +181,7 @@ bool TtfEpdFont::loadVariantOf(TtfEpdFont& master, const uint16_t pointSize, con
   while (root->master_) root = root->master_;
   if (!root->loaded_) return false;
   master_ = root;
+  privateShapingFaces_ = root->privateShapingFaces_;
   for (uint8_t& lock : faceLocks_) lock = 0;
   pointSize_ = pointSize;
   size26_6_ = (static_cast<uint32_t>(pointSize) * FONT_RASTER_DPI * 64u + 36u) / 72u;

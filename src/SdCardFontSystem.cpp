@@ -399,6 +399,44 @@ int SdCardFontSystem::resolveFontId(const char* familyName, uint8_t /*pointSize*
 
 #if CROSSPOINT_VECTOR_FONTS
 
+bool SdCardFontSystem::refreshTtfForShaping(uint8_t style, shapedFontIdentity::Digest& regularDigest,
+                                            shapedFontIdentity::Digest& styleDigest) {
+  if (!renderer_ || !ttf_ || ttfUi_.size() != ttfUiIds_.size()) return false;
+  const size_t count = ttfUi_.size() + ttfVariants_.size();
+  if (count > TtfEpdFont::MAX_SHAPED_VARIANTS) return false;
+  HalStorage::ExclusiveStorage lock;
+  TtfEpdFont* originals[TtfEpdFont::MAX_SHAPED_VARIANTS] = {};
+  // Declare the new master first so staged borrowers are destroyed before it
+  // on every failure path.
+  std::unique_ptr<TtfEpdFont> master;
+  std::unique_ptr<TtfEpdFont> staged[TtfEpdFont::MAX_SHAPED_VARIANTS];
+  GfxRenderer::TtfFontReplacement replacements[TtfEpdFont::MAX_SHAPED_VARIANTS + 1] = {};
+  size_t index = 0;
+  for (const auto& font : ttfUi_) originals[index++] = font.get();
+  for (const auto& variant : ttfVariants_) originals[index++] = variant.font.get();
+  shapedFontIdentity::Digest regular{}, selected{};
+  if (!ttf_->prepareShapedFamily(style, originals, count, master, staged, regular, selected)) return false;
+  replacements[0] = {ttfFontId_, ttf_.get(), master.get()};
+  index = 0;
+  for (size_t i = 0; i < ttfUi_.size(); ++i, ++index)
+    replacements[index + 1] = {ttfUiIds_[i], originals[index], staged[index].get()};
+  for (const auto& variant : ttfVariants_) {
+    replacements[index + 1] = {variant.fontId, originals[index], staged[index].get()};
+    ++index;
+  }
+  if (!renderer_->replaceTtfFonts(replacements, count + 1)) return false;
+  // Keep the old master alive until every old borrowing variant is destroyed.
+  ttf_.swap(master);
+  index = 0;
+  for (auto& font : ttfUi_) font.swap(staged[index++]);
+  for (auto& variant : ttfVariants_) variant.font.swap(staged[index++]);
+  // staged[] destroys old variants before the local old master.
+  for (size_t i = 0; i < count; ++i) staged[i].reset();
+  regularDigest = regular;
+  styleDigest = selected;
+  return true;
+}
+
 void SdCardFontSystem::freeTtfSources() {
   for (auto& s : ttfSources_) {
     s.bytes.clear();

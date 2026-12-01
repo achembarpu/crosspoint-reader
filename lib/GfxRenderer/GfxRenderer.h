@@ -207,6 +207,14 @@ class GfxRenderer {
   // ordinary EpdFontFamily (insertFont), plus tracked here so ensureSdCardFontReady()
   // rebuilds their per-page glyph set on demand — the eager analogue of the SD
   // font prewarm. The TtfEpdFont is owned by the caller (SdCardFontSystem).
+  struct TtfFontReplacement {
+    int fontId;
+    TtfEpdFont* expected;
+    TtfEpdFont* replacement;
+  };
+  // At a quiescent reader boundary, replace all registered family members only
+  // after every expected registration has been checked.
+  bool replaceTtfFonts(const TtfFontReplacement* replacements, size_t count);
   void registerTtfFont(int fontId, TtfEpdFont* font) { ttfFonts_[fontId] = font; }
   void unregisterTtfFont(int fontId) { ttfFonts_.erase(fontId); }
   const std::map<int, TtfEpdFont*>& getTtfFonts() const { return ttfFonts_; }

@@ -336,6 +336,32 @@ void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   }
 }
 
+bool GfxRenderer::replaceTtfFonts(const TtfFontReplacement* replacements, size_t count) {
+#if CROSSPOINT_VECTOR_FONTS
+  if (!replacements || !count) return false;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& item = replacements[i];
+    const auto font = fontMap.find(item.fontId);
+    const auto ttf = ttfFonts_.find(item.fontId);
+    if (!item.expected || !item.replacement || font == fontMap.end() || ttf == ttfFonts_.end() ||
+        ttf->second != item.expected)
+      return false;
+    for (size_t j = 0; j < i; ++j)
+      if (replacements[j].fontId == item.fontId) return false;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    const auto& item = replacements[i];
+    fontMap.find(item.fontId)->second = item.replacement->family();
+    ttfFonts_.find(item.fontId)->second = item.replacement;
+  }
+  return true;
+#else
+  (void)replacements;
+  (void)count;
+  return false;
+#endif
+}
+
 int GfxRenderer::resolveTextFontId(const int fontId, const char* text, const EpdFontFamily::Style style) const {
   if (fallbackFontMap_.empty() || text == nullptr || *text == '\0') {
     return fontId;

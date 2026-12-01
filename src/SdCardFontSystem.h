@@ -38,6 +38,13 @@ class SdCardFontSystem {
   /// Also re-discovers if the registry has been marked dirty (e.g. by web upload).
   void ensureLoaded(GfxRenderer& renderer);
 
+#if CROSSPOINT_VECTOR_FONTS
+  // Reader must be quiescent: this replaces the master and every borrowed
+  // variant together, or keeps the old generation on failure.
+  bool refreshTtfForShaping(uint8_t style, shapedFontIdentity::Digest& regularDigest,
+                            shapedFontIdentity::Digest& styleDigest);
+#endif
+
   /// Resolve an SD card font ID from family name + reader point size.
   /// Returns 0 if not found. Used by CrossPointSettings::getReaderFontId().
   int resolveFontId(const char* familyName, uint8_t pointSize) const;
