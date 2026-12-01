@@ -213,6 +213,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       "sleepTimeoutMinutes", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                            StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Toggle(StrId::STR_SHOW_FILE_EXTENSIONS, &CrossPointSettings::showFileExtensions,
+                           "showFileExtensions", StrId::STR_CAT_SYSTEM));
 #if FREEINK_DEVICE_PICCO
   emit(SettingInfo::Toggle(StrId::STR_DIAGNOSTICS, &CrossPointSettings::diagnosticsEnabled, "diagnosticsEnabled",
                            StrId::STR_DEVELOPER_SETTINGS));

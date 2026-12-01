@@ -383,6 +383,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t pluginHubPromptHidden = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
+  // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)
+  uint8_t showFileExtensions = 1;
 #if FREEINK_DEVICE_PICCO
   uint8_t diagnosticsEnabled = 0;
   uint8_t performanceTraceEnabled = 0;
