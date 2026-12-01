@@ -18,7 +18,7 @@ def published_section(cache: Path, spine: int) -> Path:
             header = source.read(71)
         if not header:
             return (1, 0)
-        if header[0] in (83, 199) and len(header) >= 71 and generation == header[23:39] and header[39] == 1 and not any(header[40:49]):
+        if header[0] in (83, 199) and len(header) >= 71 and generation == header[23:39] and header[39] == 2 and not any(header[40:49]):
             return (5, 0) if header[0] == 83 else (4, struct.unpack_from("<H", header, 49)[0])
         if header[0] == 79 and len(header) >= 44:
             return (3, 0)

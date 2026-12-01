@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 import smoke
-from progress_fixture import read_saved_progress
+from progress_fixture import read_saved_progress, seed_legacy_progress
 from section_fixture import legacy_section_bytes, published_section
 from test_image_reflow import make_fixture
 
@@ -60,6 +60,32 @@ def main() -> None:
             raise RuntimeError(f"restart {i}: recovered image differs")
         if not section.exists() or section.read_bytes() != old:
             raise RuntimeError(f"restart {i}: legacy layout was removed or overwritten")
+    # A previous v80 renderer revision may still own a page-only image position.
+    # Recover its source anchor before replacing either modern layout slot.
+    for progress_size in (None, 4, 6, 11):
+        label = f"v80-page-only-{progress_size}" if progress_size else "v80-anchored"
+        modern_sd = root / label / "sd"
+        shutil.copytree(source_sd, modern_sd)
+        modern_cache, = (modern_sd / ".crosspoint").glob("epub_*")
+        old_modern = bytearray(published_section(modern_cache, 0).read_bytes())
+        old_modern[38] = 1
+        for generated in (modern_cache / "sections").glob("0.g*.bin"):
+            generated.unlink()
+        original = modern_cache / "sections/0.g.bin"
+        original.write_bytes(old_modern)
+        if progress_size:
+            position = saved[:10] + b"\x02" if progress_size == 11 else saved[:progress_size]
+            seed_legacy_progress(modern_cache / "progress.bin", position)
+        for restart in range(2):
+            smoke.run_scenario(root, label, enter + ["1000:SHOT:{output}/after.bmp", "1400:QUIT"], [], [], fixture)
+            restored = read_saved_progress(modern_cache / "progress.bin")
+            if len(restored) != 27 or restored[10:] != saved[10:]:
+                raise RuntimeError(f"{label}, restart {restart}: image source identity changed")
+            after = Image.open(root / label / "after.bmp").convert("1").crop((60, 14, 420, 614))
+            if ImageChops.difference(before, after).getbbox():
+                raise RuntimeError(f"{label}, restart {restart}: recovered image differs")
+            if not original.exists() or original.read_bytes() != old_modern:
+                raise RuntimeError(f"{label}, restart {restart}: previous v80 layout was changed")
     print(f"CSS image recovery passed; artifacts: {root}")
 
 
