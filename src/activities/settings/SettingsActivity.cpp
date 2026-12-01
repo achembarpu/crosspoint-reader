@@ -113,8 +113,7 @@ void SettingsActivity::rebuildSettings() {
   // reader activity ran — otherwise the font-family picker shows stale list.
   sdFontSystem.refreshIfDirty();
 
-  // Rescan /dictionaries on every rebuild to pick up dictionaries copied to the
-  // SD card since the last visit. Only the Reader section shows the row.
+  // Only Reader settings display dictionaries; rescan there to pick up SD changes.
   std::vector<DictionaryEntry> dictionaries;
   if (section == SettingsSection::Reader) DictionaryRegistry::discover(dictionaries);
 
