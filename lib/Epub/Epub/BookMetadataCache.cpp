@@ -699,6 +699,73 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
 /* ============= READING / LOADING FUNCTIONS ================ */
 
+bool BookMetadataCache::readProgressSnapshot(const std::string& cachePath, const int spineIndex,
+                                             ProgressSnapshot& out) {
+  HalStorage::ExclusiveStorage storage;
+  HalFile file;
+  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, file)) return false;
+  const size_t fileSize = file.size();
+  uint8_t version = 0;
+  uint32_t lutOffset = 0;
+  uint16_t spineCount = 0, tocCount = 0;
+  if (!serialization::tryReadPod(file, version) || version != BOOK_CACHE_VERSION ||
+      !serialization::tryReadPod(file, lutOffset) || !serialization::tryReadPod(file, spineCount) ||
+      !serialization::tryReadPod(file, tocCount) || !spineCount || spineIndex < 0 || spineIndex > spineCount ||
+      lutOffset > fileSize)
+    return false;
+
+  // Skip the five length-prefixed metadata fields without allocating them.
+  for (int i = 0; i < 5; ++i) {
+    uint32_t length = 0;
+    if (file.position() > lutOffset || lutOffset - file.position() < sizeof(length) ||
+        !serialization::tryReadPod(file, length) || length > lutOffset - file.position() ||
+        (length && !file.seek(file.position() + length)))
+      return false;
+  }
+  if (file.position() != lutOffset) return false;
+  const uint64_t spineStart =
+      static_cast<uint64_t>(lutOffset) + (static_cast<uint64_t>(spineCount) + tocCount) * sizeof(uint32_t);
+  if (spineStart > fileSize || spineCount > (fileSize - spineStart) / (sizeof(uint32_t) * 2 + sizeof(int16_t)))
+    return false;
+
+  const auto readCumulative = [&](uint16_t index, uint32_t& result) {
+    const uint64_t lutPos = static_cast<uint64_t>(lutOffset) + static_cast<uint64_t>(index) * sizeof(uint32_t);
+    uint32_t start = 0, end = 0, length = 0;
+    if (!file.seek(static_cast<size_t>(lutPos)) || !serialization::tryReadPod(file, start)) return false;
+    if (index + 1 < spineCount || tocCount) {
+      if (!serialization::tryReadPod(file, end)) return false;
+    } else {
+      if (fileSize > UINT32_MAX) return false;
+      end = static_cast<uint32_t>(fileSize);
+    }
+    if (start < spineStart || (index == 0 && start != spineStart) || end > fileSize || end < start ||
+        end - start < sizeof(uint32_t) * 2 + sizeof(int16_t) || !file.seek(start) ||
+        !serialization::tryReadPod(file, length) || length != end - start - sizeof(uint32_t) * 2 - sizeof(int16_t) ||
+        !file.seek(static_cast<size_t>(start) + sizeof(uint32_t) + length) || !serialization::tryReadPod(file, result))
+      return false;
+    int16_t tocIndex = 0;
+    return serialization::tryReadPod(file, tocIndex);
+  };
+
+  ProgressSnapshot result{};
+  result.spineCount = spineCount;
+  if (!readCumulative(spineCount - 1, result.total) || !result.total) return false;
+  if (spineIndex == spineCount) {
+    result.previous = result.current = result.total;
+  } else {
+    if (spineIndex > 0 && !readCumulative(static_cast<uint16_t>(spineIndex - 1), result.previous)) return false;
+    if (spineIndex == spineCount - 1) {
+      result.current = result.total;
+    } else if (!readCumulative(static_cast<uint16_t>(spineIndex), result.current)) {
+      return false;
+    }
+    if (result.previous > result.current || result.current > result.total) return false;
+  }
+  if (!file.close()) return false;
+  out = result;
+  return true;
+}
+
 BookMetadataCache::LoadResult BookMetadataCache::load() {
   loaded = false;
   windowFirst = -1;

@@ -12,6 +12,14 @@
 class BookMetadataCache {
  public:
   enum class LoadResult { Loaded, Rebuild, Unavailable };
+  struct ProgressSnapshot {
+    uint16_t spineCount = 0;
+    uint32_t previous = 0;
+    uint32_t current = 0;
+    uint32_t total = 0;
+  };
+  // Read only entries needed for Home progress. Does not validate unrelated entries.
+  static bool readProgressSnapshot(const std::string& cachePath, int spineIndex, ProgressSnapshot& out);
   struct BookMetadata {
     std::string title;
     std::string author;
