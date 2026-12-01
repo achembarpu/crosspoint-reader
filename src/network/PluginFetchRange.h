@@ -19,7 +19,10 @@ class PluginFetchRange {
     return segmentAllowed && segmentLimit_ > 0 && written >= requestedOffset_ &&
            written - requestedOffset_ >= segmentLimit_;
   }
-  bool allowsRestart() const { return segmentLimit_ == 0; }
+  // Without a strong validator an initial transfer retries a full GET, not a Range.
+  bool allowsRestart(bool hasStrongValidator) const {
+    return segmentLimit_ == 0 || (requestedOffset_ == 0 && !hasStrongValidator);
+  }
   template <typename Stage>
   bool rewind(Stage& stage) {
     if (!stage.rewind()) return false;
