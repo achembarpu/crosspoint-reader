@@ -23,8 +23,8 @@ bool findStem(const char* folderPath, std::string& stemOut) {
   if (!dir || !dir.isDirectory()) return false;
 
   dir.rewindDirectory();
-  char name[128];
-  char foundStem[128];
+  char name[MAX_NAME_BYTES];
+  char foundStem[MAX_NAME_BYTES];
   foundStem[0] = '\0';
   for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
     entry.getName(name, sizeof(name));
@@ -71,7 +71,7 @@ void discover(std::vector<DictionaryEntry>& out) {
     }
 
     rootDir.rewindDirectory();
-    char name[128];
+    char name[MAX_NAME_BYTES];
     for (auto entry = rootDir.openNextFile(); entry; entry = rootDir.openNextFile()) {
       entry.getName(name, sizeof(name));
       if (!entry.isDirectory() || name[0] == '.') continue;
@@ -106,6 +106,15 @@ bool resolveBasePath(const char* folderName, std::string& basePathOut) {
     if (!findStem(folderPath.c_str(), stem)) continue;
     basePathOut = folderPath + "/" + stem;
     return true;
+  }
+  if (std::strlen(folderName) == 31) {
+    std::vector<DictionaryEntry> entries;
+    discover(entries);
+    std::vector<std::string> names;
+    names.reserve(entries.size());
+    for (const auto& entry : entries) names.push_back(entry.name);
+    const int legacy = legacySelectionIndex(names, folderName);
+    if (legacy >= 0) return resolveBasePath(names[legacy].c_str(), basePathOut);
   }
   return false;
 }
