@@ -12,6 +12,32 @@ std::string storePath() {
     if (path.ends_with(".bin")) return path;
   return "";
 }
+void writeLegacyStore(const std::string& path, const std::string& book, size_t textLength) {
+  auto& bytes = fake::files.at(path)->bytes;
+  bytes.clear();
+  const auto pod = [&bytes](auto value) {
+    const auto* begin = reinterpret_cast<const uint8_t*>(&value);
+    bytes.insert(bytes.end(), begin, begin + sizeof(value));
+  };
+  const auto string = [&bytes, &pod](const std::string& value) {
+    pod(static_cast<uint32_t>(value.size()));
+    bytes.insert(bytes.end(), value.begin(), value.end());
+  };
+  pod(uint8_t{1});
+  pod(uint16_t{2});
+  string("Book");
+  string("Author");
+  string(book);
+  const auto record = [&bytes, &pod](const std::string& text) {
+    for (int i = 0; i < 8; ++i) pod(uint16_t{0});
+    pod(uint32_t{0});
+    bytes.insert(bytes.end(), CLIPPING_CHAPTER_TITLE_MAX, 0);
+    pod(static_cast<uint32_t>(text.size()));
+    bytes.insert(bytes.end(), text.begin(), text.end());
+  };
+  record(std::string(textLength, 'x'));
+  record("normal");
+}
 }  // namespace
 
 TEST(ClippingStore, FailedLoadCannotPublishOrOverwriteValidPrefix) {
@@ -280,4 +306,90 @@ TEST(ClippingStore, MoveRefusesExistingDestinationHistoryAndDeleteCleansSidecars
   EXPECT_FALSE(Storage.exists((path + ".deleted").c_str()));
   EXPECT_FALSE(Storage.exists((path + ".bak").c_str()));
   EXPECT_FALSE(Storage.exists((path + ".tmp").c_str()));
+}
+
+
+TEST(ClippingStore, OversizedLegacyTextIsReadableAsPreviewAndNeverRewritten) {
+  for (const size_t length : {CLIPPING_TEXT_MAX + 1, size_t{70001}}) {
+    fake::reset();
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store), Result::Added);
+    const auto path = storePath();
+    store.unload();
+    writeLegacyStore(path, "/book.epub", length);
+    const auto original = fake::files.at(path)->bytes;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_TRUE(store.hasOversizedLegacyText());
+    ASSERT_EQ(store.clippingAt(0)->textLength, length);
+    std::string text;
+    EXPECT_FALSE(store.readClippingText(0, text));
+    EXPECT_TRUE(text.empty());
+    ASSERT_TRUE(store.readClippingText(1, text));
+    EXPECT_EQ(text, "normal");
+    char preview[260];
+    size_t previewLength = 0;
+    ASSERT_TRUE(store.readClippingPreview(0, preview, sizeof(preview), previewLength));
+    EXPECT_GT(previewLength, 0u);
+    EXPECT_EQ(add(store, "new"), Result::SaveFailed);
+    EXPECT_FALSE(store.removeClippingAt(0));
+    EXPECT_FALSE(store.removeClippingAt(1));
+    EXPECT_FALSE(store.saveToFile());
+    EXPECT_FALSE(store.prepareSync());
+    EXPECT_FALSE(store.finishUploads());
+    uint32_t offset = 0;
+    char id[65] = {};
+    EXPECT_FALSE(store.nextDeletion(offset, id));
+    EXPECT_FALSE(store.finishDeletions());
+    Clipping remote;
+    snprintf(remote.id, sizeof(remote.id), "remote");
+    EXPECT_FALSE(store.applyRemote(remote, "remote", false));
+    EXPECT_FALSE(store.applyRemote(remote, "", true));
+    store.unload();
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    EXPECT_EQ(store.clippingAt(0)->textLength, length);
+    EXPECT_TRUE(store.hasOversizedLegacyText());
+    store.unload();
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+  }
+}
+
+TEST(ClippingStore, LegacyTextAtLimitStillUpgradesNormally) {
+  fake::reset();
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  const auto path = storePath();
+  store.unload();
+  writeLegacyStore(path, "/book.epub", CLIPPING_TEXT_MAX);
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  EXPECT_FALSE(store.hasOversizedLegacyText());
+  ASSERT_EQ(add(store, "new"), Result::Added);
+  store.unload();
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  std::string text;
+  ASSERT_TRUE(store.readClippingText(0, text));
+  EXPECT_EQ(text, std::string(CLIPPING_TEXT_MAX, 'x'));
+  ASSERT_TRUE(store.readClippingText(1, text));
+  EXPECT_EQ(text, "normal");
+  ASSERT_TRUE(store.readClippingText(2, text));
+  EXPECT_EQ(text, "new");
+}
+
+TEST(ClippingStore, FolderMoveStillPreservesOversizedLegacyStore) {
+  fake::reset();
+  fake::add("/books/sub/book.epub");
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/books/sub/book.epub", "Book", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  const auto path = storePath();
+  store.unload();
+  writeLegacyStore(path, "/books/sub/book.epub", 70001);
+  const auto original = fake::files.at(path)->bytes;
+  ASSERT_TRUE(ClippingStore::moveBook("/books", "/renamed"));
+  ASSERT_TRUE(store.loadForBook("/renamed/sub/book.epub", "", "", "epub"));
+  EXPECT_TRUE(store.hasOversizedLegacyText());
+  EXPECT_EQ(store.clippingAt(0)->textLength, 70001u);
+  EXPECT_EQ(fake::files.at(storePath())->bytes, original);
 }

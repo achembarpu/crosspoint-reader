@@ -81,6 +81,7 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long fontDamagedMessageTime = 0UL;
   bool showClippingMessage = false;
   bool legacyClippingNoticePending = false;
+  bool oversizedClippingNoticePending = false;
   StrId clippingMessage = StrId::STR_CLIPPING_SAVED;
   unsigned long clippingMessageTime = 0UL;
   bool currentPageBookmarked = false;

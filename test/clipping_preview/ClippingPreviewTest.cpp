@@ -87,6 +87,22 @@ TEST(ClippingPreview, LeadingWhitespaceDoesNotConsumePreviewBudget) {
   EXPECT_LE(reader.maxRequest, 64u);
 }
 
+TEST(ClippingPreview, LargeLeadingWhitespaceStopsAtBound) {
+  Reader reader{std::string(5 * 1024 * 1024, ' ') + "text"};
+  PreviewOutput out;
+  ASSERT_TRUE(readPreview(reader, reader.text.size(), out));
+  EXPECT_EQ(out.text(), ELLIPSIS);
+  EXPECT_LE(reader.pos, clippingPreview::MAX_SCAN_BYTES + 64);
+}
+
+TEST(ClippingPreview, ScanBoundDoesNotSplitUtf8) {
+  Reader reader{std::string(clippingPreview::MAX_SCAN_BYTES - 1, ' ') + "😀tail"};
+  PreviewOutput out;
+  ASSERT_TRUE(readPreview(reader, reader.text.size(), out));
+  EXPECT_EQ(out.text(), std::string("😀") + ELLIPSIS);
+  EXPECT_LE(reader.pos, clippingPreview::MAX_SCAN_BYTES + 64);
+}
+
 TEST(ClippingPreview, UnicodeWhitespaceCollapsesAndTrailingWhitespaceIsDropped) {
   Reader reader{"hello\xc2\xa0\xe2\x80\x83\xe2\x80\xafworld \t"};
   PreviewOutput out;
