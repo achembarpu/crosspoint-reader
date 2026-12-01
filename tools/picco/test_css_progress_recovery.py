@@ -54,7 +54,8 @@ def main() -> None:
         raise RuntimeError("source did not produce the expected version 80 section")
     before = Image.open(root / "source/before.bmp").convert("1").crop((0, 0, 480, 760))
 
-    for version, partial in ((78, False), (79, False), (78, True), (79, True)):
+    for version, partial in ((78, False), (79, False), (78, True), (79, True),
+                             (80, False), (80, True)):
         for size in (4, 6, 10, 11):
             label = f"v{version}-{'partial' if partial else 'complete'}-{size}"
             sd = root / label / "sd"
@@ -62,8 +63,10 @@ def main() -> None:
             cache, = (sd / ".crosspoint").glob("epub_*")
             for generated in (cache / "sections").glob("0.g*.bin"):
                 generated.unlink()
-            section = cache / "sections/0.bin"
-            old = bytearray(legacy_section_bytes(section_bytes, version))
+            section = cache / ("sections/0.g.bin" if version == 80 else "sections/0.bin")
+            old = bytearray(section_bytes if version == 80 else legacy_section_bytes(section_bytes, version))
+            if version == 80:
+                old[38] = 1  # Layout revision before vector style selection.
             old[0] = 0xfe - (version - 28) if partial else version
             if partial:
                 old.extend(struct.pack("<II", 1, 1))
@@ -78,11 +81,12 @@ def main() -> None:
                                                "summary": "legacy page", "si": 0,
                                                "pc": 5, "pp": 1}]}
             bookmark.write_text(json.dumps(bookmark_data))
-            css = cache / "css_rules.cache"
-            damaged = bytearray(css.read_bytes())
-            damaged[0] = 0xff
-            css.write_bytes(damaged)
-            separate_simulated_cluster(css, cache, root / label / "inode-fixture")
+            if version != 80:
+                css = cache / "css_rules.cache"
+                damaged = bytearray(css.read_bytes())
+                damaged[0] = 0xff
+                css.write_bytes(damaged)
+                separate_simulated_cluster(css, cache, root / label / "inode-fixture")
             run_scenario(root, label, enter + ["0:WAIT:SCREEN:.*2/5",
                          "700:SHOT:{output}/after.bmp", "1200:QUIT"], [], [])
             restored = read_saved_progress(cache / "progress.bin")
@@ -97,6 +101,26 @@ def main() -> None:
                 raise RuntimeError(f"{label}: legacy bookmark was changed")
             if not section.exists() or section.read_bytes() != old:
                 raise RuntimeError(f"{label}: old layout was removed or overwritten")
+    # Page-only data does not identify which of two layouts owns it.
+    # Preserve both layouts and the exact progress rather than guessing.
+    sd = root / "v80-ambiguous/sd"
+    shutil.copytree(source_sd, sd)
+    cache, = (sd / ".crosspoint").glob("epub_*")
+    for generated in (cache / "sections").glob("0.g*.bin"):
+        generated.unlink()
+    old = bytearray(section_bytes)
+    old[38] = 1
+    primary = cache / "sections/0.g.bin"
+    peer = cache / "sections/0.g.alt.bin"
+    primary.write_bytes(old)
+    peer.write_bytes(old)
+    progress = saved[:6]
+    seed_legacy_progress(cache / "progress.bin", progress)
+    run_scenario(root, "v80-ambiguous", enter + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "1000:QUIT"], [], [])
+    if read_saved_progress(cache / "progress.bin") != progress:
+        raise RuntimeError("ambiguous v80 position changed")
+    if primary.read_bytes() != old or peer.read_bytes() != old:
+        raise RuntimeError("ambiguous v80 layouts changed")
     print(f"CSS progress recovery passed; artifacts: {root}")
 
 

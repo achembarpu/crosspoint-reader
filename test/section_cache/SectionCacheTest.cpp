@@ -136,6 +136,9 @@ TEST(SectionCacheHeader, RendererRevisionMustMatchEvenForLookup) {
   file.data[sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + 16]++;
   sectionCache::Header header;
   EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Rebuild);
+  file = fixture(spec, false);
+  file.data[sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + 16] = 1;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true), sectionCache::LoadResult::Loaded);
 }
 
 TEST(SectionCacheHeader, UnknownShapingExtensionIsUnavailableEvenForRecoveryInspection) {

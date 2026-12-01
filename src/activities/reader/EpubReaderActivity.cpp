@@ -2361,7 +2361,8 @@ void EpubReaderActivity::renderBook() {
         if (startsWithImage) {
           auto source = oldPage->leadingImageSourcePosition();
           if (!source) source = resolveLegacyImage(*oldPage);
-          if (!cachedVisibleTextOffset || *cachedVisibleTextOffset != oldPage->visibleTextOffset || !source ||
+          if (!cachedVisibleTextOffset) cachedVisibleTextOffset = oldPage->visibleTextOffset;
+          if (*cachedVisibleTextOffset != oldPage->visibleTextOffset || !source ||
               !ensureCachedHtmlIdentity()) {
             pageReadFailed = true;
             section.reset();
@@ -2370,7 +2371,7 @@ void EpubReaderActivity::renderBook() {
           }
           cachedImagePosition =
               ProgressFile::ImagePosition{source->offset, source->occurrence, imageIdentityCrc, imageIdentitySize};
-          const int previousCount = legacyProgress[4] | (legacyProgress[5] << 8);
+          const int previousCount = legacyProgressSize >= 6 ? legacyProgress[4] | (legacyProgress[5] << 8) : 0;
           if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, nextPageNumber, previousCount,
                                              cachedVisibleTextOffset, cachedImagePosition)) {
             pageReadFailed = true;
