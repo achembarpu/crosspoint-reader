@@ -242,3 +242,46 @@ TEST(FontCacheManagerTest, InterruptedIdlePrewarmConsumesItsScanAndKeepsWarmedGl
   EXPECT_EQ(ttf.prewarms, 2U);
   EXPECT_EQ(ttf.warmedGlyphs, 2U);
 }
+
+TEST(FontCacheManagerTest, PrewarmKeepsShapedAndLiteralPrivateUseApart) {
+  SdCardFont font;
+  const std::map<int, EpdFontFamily> noBuiltinFonts;
+  const std::map<int, SdCardFont*> sdFonts{{7, &font}};
+  FontCacheManager manager(noBuiltinFonts, sdFonts, kNoTtfFonts);
+  const uint32_t literal = shaping::glyphToken(2);
+  std::string text;
+  utf8AppendCodepoint(literal, text);
+  std::string shaped;
+  utf8AppendCodepoint(shaping::advanceToken(16), shaped);
+  utf8AppendCodepoint(literal, shaped);
+  utf8AppendCodepoint(shaping::LITERAL_ESCAPE, shaped);
+  utf8AppendCodepoint(literal, shaped);
+  auto scope = manager.createPrewarmScope();
+  manager.recordText(text.c_str(), 7, EpdFontFamily::REGULAR);
+  manager.recordText(shaped.c_str(), 7, EpdFontFamily::REGULAR, true);
+  ASSERT_TRUE(scope.endScanAndPrewarm());
+  ASSERT_EQ(font.prewarmCallCount, 2);
+  EXPECT_EQ(font.prewarmCalls[0].mode, shaping::TextMode::GlyphTokens);
+  EXPECT_FALSE(font.prewarmCalls[0].accumulate);
+  EXPECT_EQ(font.prewarmCalls[1].mode, shaping::TextMode::Literal);
+  EXPECT_TRUE(font.prewarmCalls[1].accumulate);
+  EXPECT_STREQ(font.prewarmCalls[0].text, text.c_str());
+  EXPECT_STREQ(font.prewarmCalls[1].text, text.c_str());
+}
+
+TEST(FontCacheManagerTest, TtfPrewarmReceivesShapedGlyphTokens) {
+  TtfEpdFont ttf;
+  EpdFontData data{reinterpret_cast<const void*>(1)};
+  const std::map<int, EpdFontFamily> fonts{{5, EpdFontFamily(&data, nullptr, nullptr, nullptr)}};
+  const std::map<int, SdCardFont*> noSdFonts;
+  const std::map<int, TtfEpdFont*> ttfFonts{{5, &ttf}};
+  FontCacheManager manager(fonts, noSdFonts, ttfFonts);
+  std::string shaped;
+  utf8AppendCodepoint(shaping::advanceToken(16), shaped);
+  utf8AppendCodepoint(shaping::glyphToken(2), shaped);
+  auto scope = manager.createPrewarmScope();
+  manager.recordText(shaped.c_str(), 5, EpdFontFamily::REGULAR, true);
+  ASSERT_TRUE(scope.endScanAndPrewarm());
+  EXPECT_EQ(ttf.prewarms, 1u);
+  EXPECT_TRUE(ttf.lastGlyphTokens);
+}

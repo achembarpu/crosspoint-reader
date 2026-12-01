@@ -7,6 +7,7 @@
 #include <FontDecompressor.h>
 #include <Logging.h>
 #include <SdCardFont.h>
+#include <ShapingTokens.h>
 #include <TtfEpdFont.h>
 #include <Utf8.h>
 
@@ -65,7 +66,7 @@ void FontCacheManager::releaseSdFontCaches() {
 }
 
 bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask, bool accumulate,
-                                    YieldCheck shouldYield, const void* context) {
+                                    YieldCheck shouldYield, const void* context, bool glyphTokens) {
   if (shouldYield && shouldYield(context)) return false;
 #if defined(FREEINK_DEVICE_PICCO) && FREEINK_DEVICE_PICCO && !defined(SIMULATOR)
   HalPerformanceTrace::StageScope performanceStage(HalPerformanceTrace::Io::FontPrewarm);
@@ -78,7 +79,7 @@ bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
   if (tit != ttfFonts_.end() && tit->second) {
     for (uint8_t i = 0; i < 4; ++i) {
       if (styleMask & (1 << i)) {
-        const bool complete = tit->second->addCoverage(utf8Text, i, shouldYield, context);
+        const bool complete = tit->second->addCoverage(utf8Text, i, shouldYield, context, glyphTokens);
         if (!complete && shouldYield) return false;
       }
     }
@@ -89,7 +90,8 @@ bool FontCacheManager::prewarmCache(int fontId, const char* utf8Text, uint8_t st
   // SD card font prewarm path: prewarm all requested styles in one call
   auto it = sdCardFonts_.find(fontId);
   if (it != sdCardFonts_.end()) {
-    int missed = it->second->prewarm(utf8Text, styleMask, /*metadataOnly=*/false, /*loadKernLig=*/true, accumulate);
+    int missed = it->second->prewarm(utf8Text, styleMask, /*metadataOnly=*/false, /*loadKernLig=*/true, accumulate,
+                                     glyphTokens ? shaping::TextMode::GlyphTokens : shaping::TextMode::Literal);
     if (missed > 0) {
       LOG_DBG("FCM", "prewarmCache(SD): %d glyph(s) not found (styleMask=0x%02X)", missed, styleMask);
     }
@@ -145,7 +147,7 @@ uint8_t FontCacheManager::resolveScanStyle(int fontId, EpdFontFamily::Style styl
   return baseStyle;
 }
 
-void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::Style style) {
+void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::Style style, bool shapedText) {
   if (!text || *text == '\0') return;
 
   uint8_t fontSlot = scanFontCount_;
@@ -163,9 +165,13 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
   const uint8_t resolvedStyle = resolveScanStyle(fontId, style);
   const uint8_t group = fontSlot * 4 + resolvedStyle;
   const unsigned char* cursor = reinterpret_cast<const unsigned char*>(text);
+  shaping::PendingGlyph pending;
   while (*cursor) {
     uint32_t codepoint = utf8NextCodepoint(&cursor);
     if (codepoint == 0) break;
+    if (shapedText && pending.consume(codepoint)) continue;
+    if (shapedText && pending.isGlyph(codepoint)) codepoint = shaping::glyphKey(codepoint);
+    pending.reset();
     // Small caps draw lowercase letters with their uppercase glyphs.
     if (style & EpdFontFamily::SMALL_CAPS) codepoint = utf8SmallCapsUpper(codepoint);
 
@@ -226,19 +232,32 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(YieldCheck shouldYield, c
     }
 
     const uint16_t groupStart = groupStarts[group];
-    char* const utf8Text = reinterpret_cast<char*>(manager_->scanCodepoints_ + groupStart);
-    char* output = utf8Text;
-    for (uint16_t i = 0; i < groupCount; i++) {
-      const uint32_t codepoint = manager_->scanCodepoints_[groupStart + i] & SCAN_CODEPOINT_MASK;
-      output = utf8AppendCodepoint(output, codepoint);
-    }
-    *output = '\0';
-
+    const uint16_t groupEnd = groupStart + groupCount;
+    uint16_t glyphStart = groupStart;
+    while (glyphStart < groupEnd && !shaping::isGlyphKey(manager_->scanCodepoints_[glyphStart] & SCAN_CODEPOINT_MASK))
+      ++glyphStart;
     const uint8_t fontSlot = static_cast<uint8_t>(group) / 4;
     const uint8_t style = static_cast<uint8_t>(group) & 0x03;
-    // This group is the complete glyph set for one font/style in this render.
-    complete = manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style, /*accumulate=*/false,
-                                      shouldYield, context);
+    bool first = true;
+    // Encode the higher shaped-key entries first so the terminator cannot
+    // overwrite a lower slice that has not been prewarmed yet.
+    for (int slice = 0; slice < 2; ++slice) {
+      const uint16_t from = slice == 0 ? glyphStart : groupStart;
+      const uint16_t to = slice == 0 ? groupEnd : glyphStart;
+      if (from == to) continue;
+      char* const utf8Text = reinterpret_cast<char*>(manager_->scanCodepoints_ + from);
+      char* output = utf8Text;
+      for (uint16_t i = from; i < to; ++i) {
+        uint32_t cp = manager_->scanCodepoints_[i] & SCAN_CODEPOINT_MASK;
+        if (slice == 0) cp = shaping::tokenForGlyphKey(cp);
+        output = utf8AppendCodepoint(output, cp);
+      }
+      *output = '\0';
+      complete = manager_->prewarmCache(manager_->scanFontIds_[fontSlot], utf8Text, 1 << style,
+                                        /*accumulate=*/!first, shouldYield, context, slice == 0);
+      if (!complete) break;
+      first = false;
+    }
     if (!complete) break;
   }
 
