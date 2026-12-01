@@ -51,6 +51,11 @@ description = "Exercise OPDS feed authentication errors and redirects"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_opds_feed_redirect.py"
 
+[tasks.test-plugin-browser]
+description = "Exercise plugin browser navigation and simulator discovery"
+depends = ["build-sim"]
+run = "node --test test/test_webui_plugin_navigation.cjs && python3 tools/picco/test_plugin_browser.py"
+
 [tasks.test-book-move]
 description = "Exercise reading state during interrupted book moves in the Picco simulator"
 depends = ["build-sim"]
