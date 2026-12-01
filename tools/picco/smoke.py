@@ -146,7 +146,7 @@ def main() -> None:
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
         "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*1/5",
-        "300:TAP:40,95,800", "0:WAIT:SCREEN:.*Clip.*Bookmark", "500:TAP:80,50",
+        "300:TAP:40,95,800", "0:WAIT:SCREEN:.*Clip.*Bookmark", "500:TAP:80,190",
         "0:WAIT:SCREEN:.*Clipping Saved", "3000:TAP:40,95,800",
         "0:WAIT:SCREEN:.*Delete This Clipping", "400:TAP:10,10", "0:WAIT:SCREEN:.*Short Chapter.*1/5",
         "1000:TAP:40,95,800",
