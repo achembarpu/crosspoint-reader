@@ -49,6 +49,7 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   // Open the selected bookmark: finishes with a ProgressChangeResult for the reader.
   void openSelectedBookmark();
 
+  void showStorageUnavailable();
   void startRename();
   void showBookmarkActions();
 

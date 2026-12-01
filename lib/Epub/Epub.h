@@ -38,6 +38,8 @@ class Epub {
   std::unique_ptr<BookMetadataCache> bookMetadataCache;
   // CSS parser for styling
   std::unique_ptr<CssParser> cssParser;
+  CssParser::CacheGeneration cssGeneration{};
+  bool cssGenerationValid = false;
   // CSS files
   std::vector<std::string> cssFiles;
   // Optional encrypted-entry accessor. Entries are decoded in memory and stay
@@ -70,6 +72,11 @@ class Epub {
   bool closeMetadataFile() const { return !bookMetadataCache || bookMetadataCache->closeReadFile(); }
   void setupCacheDir() const;
   const std::string& getCachePath() const;
+  bool getCssGeneration(CssParser::CacheGeneration& out) const {
+    if (!cssGenerationValid) return false;
+    out = cssGeneration;
+    return true;
+  }
   const std::string& getPath() const;
   // Empty unless the encrypted-entry accessor failed to open.
   const std::string& getProtectionError() const { return protectionError; }

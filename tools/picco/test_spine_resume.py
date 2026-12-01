@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from section_fixture import published_section
+from section_fixture import legacy_section_bytes, published_section
 
 from progress_fixture import read_saved_progress, seed_legacy_progress
 
@@ -78,14 +78,15 @@ def main() -> None:
             raise RuntimeError("legacy text progress was not backed up during the format upgrade")
     seed_legacy_progress(progress, b"\1\0\0\0")
     check("spine-one", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
-    # Recreate a version 19 CSS cache and keep its existing section and legacy
-    # position: the automatic format upgrade must not force repagination.
+    # Recreate a version 19 CSS cache and its old section. The automatic
+    # upgrade must recover the position and preserve the old layout.
     css_cache = cache_dirs[0] / "css_rules.cache"
     compact = css_cache.read_bytes()
-    rule_count, style_count = struct.unpack_from("<HH", compact, 2)
+    rule_count = struct.unpack_from("<H", compact, 2)[0]
+    style_count = struct.unpack_from("<H", compact, 24)[0]
     style_size = 88
-    styles = [compact[6 + i * style_size:6 + (i + 1) * style_size] for i in range(style_count)]
-    pos = 6 + style_count * style_size
+    styles = [compact[26 + i * style_size:26 + (i + 1) * style_size] for i in range(style_count)]
+    pos = 26 + style_count * style_size
     legacy = bytearray(bytes((19, compact[1])) + struct.pack("<H", rule_count))
     for _ in range(rule_count):
         length, style_index = struct.unpack_from("<HH", compact, pos)
@@ -93,12 +94,16 @@ def main() -> None:
         legacy.extend(struct.pack("<H", length) + compact[pos:pos + length] + styles[style_index])
         pos += length
     css_cache.write_bytes(legacy)
-    section = published_section(cache_dirs[0], 1)
-    section_before = section.read_bytes()
+    current = published_section(cache_dirs[0], 1)
+    section_before = legacy_section_bytes(current.read_bytes(), 79)
+    for generated in (cache_dirs[0] / "sections").glob("1.g*.bin"):
+        generated.unlink()
+    section = cache_dirs[0] / "sections/1.bin"
+    section.write_bytes(section_before)
     seed_legacy_progress(progress, b"\1\0\0\0")
     check("css-cache-upgrade", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
-    if css_cache.read_bytes()[0] != 20 or section.read_bytes() != section_before:
-        raise RuntimeError("CSS upgrade failed or replaced an unchanged section")
+    if css_cache.read_bytes()[0] != 23 or section.read_bytes() != section_before:
+        raise RuntimeError("CSS upgrade failed or replaced the legacy section")
     seed_legacy_progress(progress, b"\0\0\0")
     error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]
     run_scenario(root, name, error_steps, [r"Could not safely read progress"], [], fixture)
@@ -115,12 +120,11 @@ def main() -> None:
     source_sd = root / "upgrade-source/sd"
     source_cache, = (source_sd / ".crosspoint").glob("epub_*")
     saved = read_saved_progress(source_cache / "progress.bin")
-    section = published_section(source_cache, 0)
-    section_bytes = bytearray(section.read_bytes())
-    if section_bytes[0] != 79:
-        raise RuntimeError("expected a completed current section")
-    section_bytes[0] = 78
-    section.write_bytes(section_bytes)
+    current = published_section(source_cache, 0)
+    section_bytes = legacy_section_bytes(current.read_bytes(), 78)
+    for generated in (source_cache / "sections").glob("0.g*.bin"):
+        generated.unlink()
+    (source_cache / "sections/0.bin").write_bytes(section_bytes)
     before = Image.open(root / "upgrade-source/before.bmp").convert("1")
     for label, old_position in (("six-byte", saved[:6]), ("page-only", saved[:10] + b"\x02")):
         sd = root / label / "sd"

@@ -129,19 +129,22 @@ def main() -> None:
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if not active_progress_file(progress).exists() or read_saved_progress(progress) != saved or (cache / "progress.bin.tmp").exists() or published_section(cache, 0).exists():
-        raise RuntimeError("successful cache clear did not preserve progress and remove the generated section")
+    if not active_progress_file(progress).exists() or read_saved_progress(progress) != saved or \
+            (cache / "progress.bin.tmp").exists() or (cache / "css_rules.cache").exists():
+        raise RuntimeError("successful cache clear did not preserve progress and invalidate the CSS generation")
     smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"],
                        [r"SCREEN:.*2/5"], [])
 
-    # A page-only KOReader sync can target a chapter without an existing cache.
-    # Rebuilding must honor the page number rather than misread offset zero.
+    # A page-only position without its old layout cannot identify a source
+    # location. Preserve it and report unavailable instead of guessing.
     page_only = "page-only"
     smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*1/5", "400:QUIT"], [], [])
     page_cache, = (root / page_only / "sd/.crosspoint").glob("epub_*")
     seed_legacy_progress(page_cache / "progress.bin", bytes([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]))
     shutil.rmtree(page_cache / "sections")
-    smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*2/5", "400:QUIT"], [], [])
+    smoke.run_scenario(root, page_only, enter + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"], [], [])
+    if read_saved_progress(page_cache / "progress.bin") != bytes([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]):
+        raise RuntimeError("unresolvable page-only progress changed")
 
     # Cancelling Contents before clearing must preserve progress and exit metadata.
     sd = root / name / "sd"
@@ -155,7 +158,7 @@ def main() -> None:
                      "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP", "1200:ENTER",
                      "0:WAIT:Entering activity: Home", "800:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
-    if read_saved_progress(progress) != before or published_section(cache, 0).exists():
+    if read_saved_progress(progress) != before or (cache / "css_rules.cache").exists():
         raise RuntimeError("cache clear after cancelling chapter selection lost progress or did nothing")
     events = [json.loads(line) for line in (plugin / "events.jsonl").read_text().splitlines()]
     exit_event = next(event for event in events if event["e"] == "reader.exit")

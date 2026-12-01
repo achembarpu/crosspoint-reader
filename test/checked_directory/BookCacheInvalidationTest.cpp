@@ -36,7 +36,7 @@ int main() {
                            "cover_original_v2.bmp.tmp",
                            "cover.bmp.tmp",
                            "cover_legacy_v3_crop.bmp",
-                           "css_rules.cache"})
+                           "css_rules.cache", "css_rules.cache.tmp", "css_rules.cache.bak", ".tmp.css"})
     Storage.entries[root + "/" + name] = false;
   Storage.contents[root + "/progress.bin"] = "saved-progress";
   Storage.contents[root + "/progress.bin.tmp"] = "recoverable-progress";
@@ -49,9 +49,11 @@ int main() {
   assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
   assert(Storage.contents[root + "/progress.bin.tmp"] == "recoverable-progress");
   assert(Storage.contents[root + "/links.bin"] == "saved-links");
-  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif"})
+  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif", "css_rules.cache.tmp", "css_rules.cache.bak", ".tmp.css"})
     assert(Storage.entries.count(root + "/" + name));
   assert(Storage.entries.count(root + "/sections/notes.user"));
+  assert(Storage.entries.count(root + "/sections/0.bin"));
+  assert(Storage.entries.count(root + "/sections/0.alt.bin"));
   for (const char* name : {"book.bin",
                            "book.bin.tmp",
                            "img_0_0.jpg",
@@ -75,9 +77,7 @@ int main() {
                            "cover_original_v2.bmp.tmp",
                            "cover.bmp.tmp",
                            "cover_legacy_v3_crop.bmp",
-                           "css_rules.cache",
-                           "sections/0.bin",
-                           "sections/0.alt.bin"})
+                           "css_rules.cache"})
     assert(!Storage.entries.count(root + "/" + name));
   assert(invalidateBookDerivedCache("/book.epub"));
   Storage.entries[root + "/book.bin"] = false;
@@ -95,6 +95,8 @@ int main() {
   Storage.failScan = Storage.scans + 3;
   assert(!invalidateBookDerivedCache("/book.epub"));
   assert(Storage.entries.count(root + "/sections/notes.user"));
+  assert(Storage.entries.count(root + "/sections/0.bin"));
+  assert(Storage.entries.count(root + "/sections/0.alt.bin"));
   Storage.entries.clear();
   Storage.failScan = 0;
   assert(invalidateBookDerivedCache("/book.epub"));

@@ -57,8 +57,9 @@ def main() -> None:
                 for filename in ("progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "sections/notes.user"):
                     assert (cache / filename).read_bytes() == b"preserve", (folder, filename)
                 if not blocked:
-                    for filename in ("book.bin", "img_0_0.jpg", "img_0_0_v2.pxc", "thumb_120.bmp", "sections/0.bin"):
+                    for filename in ("book.bin", "img_0_0.jpg", "img_0_0_v2.pxc", "thumb_120.bmp"):
                         assert not (cache / filename).exists(), (folder, filename)
+                    assert (cache / "sections/0.bin").read_bytes() == b"generated"
             if not blocked:
                 assert not (config / "sleep_123.bmp").exists()
             assert (config / "sleep_notes.bmp").read_bytes() == b"preserve"

@@ -5,6 +5,8 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 import shutil
+import struct
+import zlib
 import subprocess
 import tempfile
 import time
@@ -15,6 +17,7 @@ import urllib.request
 from PIL import Image, ImageChops
 
 from progress_fixture import read_saved_progress, seed_legacy_progress
+from section_fixture import legacy_section_bytes, published_section
 from smoke import ARTIFACTS, FIXTURE, PROGRAM, ROOT
 from test_transfer_e2e import check, choose_ports, run_simulator, simulator_env
 from test_xtc_progress import make_book as make_xtc
@@ -75,6 +78,25 @@ def sole_cache(sd, extension):
     return roots[0]
 
 
+def write_bookmark_snapshots(base, book_path, document):
+    token = bytes(range(1, 17))
+    path = book_path.encode()
+    prefix = b"BKM1" + token + struct.pack("<H", len(path)) + path
+    Path(str(base) + ".owner").write_bytes(prefix + struct.pack("<I", zlib.crc32(prefix)))
+    payload = json.dumps(document, separators=(",", ":")).encode()
+    for index, sequence in enumerate((1, 2)):
+        prefix = b"BKS1" + token + struct.pack("<II", sequence, len(payload))
+        Path(str(base) + f".{index}").write_bytes(prefix + struct.pack("<I", zlib.crc32(prefix + payload)) + payload)
+
+
+def marker_identity(path):
+    data = path.read_bytes()
+    length = struct.unpack_from("<H", data, 20)[0]
+    check(data[:4] == b"BKM1" and len(data) == 26 + length, "invalid bookmark owner marker")
+    check(struct.unpack_from("<I", data, len(data) - 4)[0] == zlib.crc32(data[:-4]), "owner checksum changed")
+    return data[4:20], data[22:-4].decode()
+
+
 def seed(root, extension):
     sd = root / "sd"
     (sd / "books").mkdir(parents=True)
@@ -100,14 +122,20 @@ def seed(root, extension):
     progress = read_saved_progress(cache / "progress.bin")
     if extension == "epub":
         # Exercise legacy saves whose page numbers depend on cached sections.
+        current = published_section(cache, 0)
+        legacy = legacy_section_bytes(current.read_bytes(), 79)
+        for generated in (cache / "sections").glob("0.g*.bin"):
+            generated.unlink()
+        (cache / "sections/0.bin").write_bytes(legacy)
         progress = progress[:6]
         seed_legacy_progress(cache / "progress.bin", progress)
         bookmarks = sd / ".crosspoint/bookmarks"
         bookmarks.mkdir(exist_ok=True)
-        (bookmarks / "books_sample.json").write_text(json.dumps({
-            "bookmarks": [{"si": 0, "pc": 5, "pp": 1, "percentage": 0.05,
-                           "name": "Saved place", "summary": "Test annotation"}],
-        }))
+        document = {"bookmarks": [{"si": 0, "pc": 5, "pp": 1, "percentage": 0.05,
+                                     "name": "Saved place", "summary": "Test annotation"}]}
+        base = bookmarks / "books_sample.json"
+        base.write_text(json.dumps(document))
+        write_bookmark_snapshots(base, "/books/sample.epub", document)
         check((sd / ".crosspoint/clippings" / f"{cache.name}.bin").is_file(), "actual reader clipping is missing")
         (sd / "books/sample.epub.meta.json").write_text('{"source":"test"}')
     (cache / "keep-note").write_bytes(b"Keep unrecognized state")
@@ -136,6 +164,24 @@ def verify(root, extension, before, progress, page_two, expected_shot, moved):
         previous = before / ".crosspoint/bookmarks/books_sample.json"
         check((bookmarks / f"{parent}_sample.json").read_bytes() == previous.read_bytes(), "bookmarks changed")
         check(not (bookmarks / f"{absent}_sample.json").exists(), "bookmark remained bound to the vacant path")
+        for suffix in (".0", ".1"):
+            previous_slot = Path(str(previous) + suffix)
+            current_slot = bookmarks / f"{parent}_sample.json{suffix}"
+            if previous_slot.exists():
+                check(current_slot.read_bytes() == previous_slot.read_bytes(), f"bookmark {suffix} changed")
+            else:
+                check(not current_slot.exists(), f"unexpected bookmark {suffix}")
+            check(not (bookmarks / f"{absent}_sample.json{suffix}").exists(), f"old bookmark {suffix} survived")
+        old_owner = Path(str(previous) + ".owner")
+        current_owner = bookmarks / f"{parent}_sample.json.owner"
+        if old_owner.exists():
+            old_token, old_path = marker_identity(old_owner)
+            token, owner_path = marker_identity(current_owner)
+            check(token == old_token and old_path == "/books/sample.epub" and owner_path == "/" + relative,
+                  "bookmark owner did not follow the exact book path")
+        else:
+            check(not current_owner.exists(), "unexpected bookmark owner")
+        check(not (bookmarks / f"{absent}_sample.json.owner").exists(), "old bookmark owner survived")
         old_clip = before / ".crosspoint/clippings" / f"{old_cache.name}.bin"
         new_clip = sd / ".crosspoint/clippings" / f"{cache.name}.bin"
         check(new_clip.read_bytes() == old_clip.read_bytes(), "highlight/clipping changed")
@@ -195,6 +241,37 @@ def run_case(root, before, extension, case, progress, page_two, shot):
     print(f"PASS {extension} {case}: exact page and saved state", flush=True)
 
 
+def check_orphan_snapshot_owner(root, before, progress, page_two, shot):
+    root.mkdir()
+    sd = root / "sd"
+    shutil.copytree(before, sd)
+    base = sd / ".crosspoint/bookmarks/books_sample.json"
+    Path(str(base) + ".0").unlink()
+    Path(str(base) + ".1").unlink()
+    orphan_before = root / "before"
+    shutil.copytree(sd, orphan_before)
+    with serve(sd, choose_ports(), "orphan-owner") as (request, _):
+        status, _ = request("/books/sample.epub", "MOVE", headers={"Destination": "/other/sample.epub"})
+        check(status == 201, f"owner-only move failed: {status}")
+    verify(root, "epub", orphan_before, progress, page_two, shot, moved=True)
+    print("PASS orphan owner moved with its exact path binding", flush=True)
+
+
+def check_orphan_snapshot_slot(root, before):
+    root.mkdir()
+    sd = root / "sd"
+    shutil.copytree(before, sd)
+    base = sd / ".crosspoint/bookmarks/books_sample.json"
+    Path(str(base) + ".owner").unlink()
+    before_slot = Path(str(base) + ".0").read_bytes()
+    with serve(sd, choose_ports(), "orphan-slot") as (request, _):
+        status, _ = request("/books/sample.epub", "MOVE", headers={"Destination": "/other/sample.epub"})
+        check(status == 409, f"unowned bookmark slot was not refused: {status}")
+    check((sd / "books/sample.epub").is_file() and Path(str(base) + ".0").read_bytes() == before_slot,
+          "unowned bookmark data changed")
+    print("PASS orphan slot blocks a move without changing saved data", flush=True)
+
+
 def check_uncertain_destination(root, before, progress, page_two, shot):
     root.mkdir()
     sd = root / "sd"
@@ -236,6 +313,8 @@ def main():
                 run_case(seed_dir / case, before, extension, case, progress, page_two, shot)
             if extension == "epub":
                 check_uncertain_destination(seed_dir / "ambiguous", before, progress, page_two, shot)
+                check_orphan_snapshot_owner(seed_dir / "orphan-owner", before, progress, page_two, shot)
+                check_orphan_snapshot_slot(seed_dir / "orphan-slot", before)
     except Exception:
         print(f"Artifacts: {root}", flush=True)
         raise

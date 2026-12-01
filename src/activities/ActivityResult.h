@@ -68,6 +68,11 @@ struct ProgressChangeResult {
   // Preferred over xpath/percentage on resolution: it is immune to re-pagination.
   bool hasVisibleTextOffset = false;
   uint32_t visibleTextOffset = 0;
+  bool hasImagePosition = false;
+  uint32_t imageSourceOffset = 0;
+  uint32_t imageOccurrence = 0;
+  uint32_t imageChapterCrc = 0;
+  uint32_t imageChapterSize = 0;
 };
 
 enum class NetworkMode;

@@ -23,6 +23,7 @@
 #include "ProtectedPaths.h"
 #include "RecentBooksStore.h"
 #include "util/BookStateGuard.h"
+#include "util/BookmarkSlots.h"
 #include "util/BookmarkUtil.h"
 #include "util/StoragePathUtils.h"
 #include "util/TaskWatchdog.h"
@@ -42,7 +43,7 @@ constexpr const char* CLIPPING_SUFFIXES[] = {"", ".bak", ".tmp", ".deleted", ".m
 enum class Phase : uint32_t { Copying = 1, Committed = 2 };
 enum class RecordStatus { Missing, Valid, Error };
 enum class Presence { Absent, File, Directory, Error };
-enum class Kind : uint8_t { File = 1, Directory, State, Recents };
+enum class Kind : uint8_t { File = 1, Directory, State, Recents, BookmarkOwner };
 
 struct Digest {
   uint64_t size = 0;
@@ -319,7 +320,7 @@ bool addEntry(HalFile& plan, Kind kind, const std::string& source, const std::st
     return false;
   Entry entry{};
   entry.kind = kind;
-  if (kind == Kind::File || kind == Kind::Directory) {
+  if (kind == Kind::File || kind == Kind::Directory || kind == Kind::BookmarkOwner) {
     if (work.nextIndex == UINT32_MAX) return false;
     entry.index = work.nextIndex++;
   }
@@ -410,6 +411,28 @@ bool hasUniqueLegacyPaths(const std::string& directory, const std::string& sourc
 
 const char* referenceName(Kind kind) { return kind == Kind::State ? "STATE" : "RECENT"; }
 
+bool stageBookmarkOwner(HalFile& plan, const std::string& directory, const std::string& source,
+                        const std::string& destination, const std::string& oldBookmark,
+                        const std::string& newBookmark, Work& work) {
+  const auto owner = oldBookmark + ".owner";
+  const auto ownerPresence = presence(owner);
+  if (ownerPresence == Presence::Absent) {
+    // Orphan snapshots have no proven owner; leave them and refuse the move.
+    return presence(oldBookmark + ".0") == Presence::Absent && presence(oldBookmark + ".1") == Presence::Absent;
+  }
+  if (ownerPresence != Presence::File || presence(newBookmark + ".owner") != Presence::Absent) return false;
+  HalFile slot;
+  size_t size = 0;
+  const auto status = bookmarkSlots::open(oldBookmark, source, slot, size);
+  if (status == bookmarkSlots::ReadResult::Unavailable ||
+      (status == bookmarkSlots::ReadResult::Loaded && !slot.close())) return false;
+  const auto staged = directory + "/BMARK.NEW";
+  Digest previous{};
+  return digestFile(owner.c_str(), previous, work) &&
+         bookmarkSlots::stageReboundOwner(owner, source, destination, staged) &&
+         addEntry(plan, Kind::BookmarkOwner, staged, newBookmark + ".owner", work, previous);
+}
+
 bool stageReference(HalFile& plan, Kind kind, const std::string& directory, const std::string& oldCache,
                     const std::string& newCache, Work& work) {
   const bool recent = kind == Kind::Recents;
@@ -447,7 +470,8 @@ bool buildPlan(const std::string& source, const std::string& destination, const 
       return false;
   }
   if (!xtc) {
-    for (const char* suffix : {"", ".tmp", ".bak"})
+    if (!stageBookmarkOwner(plan, directory, source, destination, oldBookmark, newBookmark, work)) return false;
+    for (const char* suffix : {"", ".tmp", ".bak", ".0", ".1"})
       if (!addOptional(plan, oldBookmark + suffix, newBookmark + suffix, work)) return false;
     const auto oldClip = "/.crosspoint/clippings/epub_" + std::to_string(from) + ".bin";
     const auto newClip = "/.crosspoint/clippings/epub_" + std::to_string(to) + ".bin";
@@ -521,6 +545,14 @@ bool processItem(Step step, const std::string& privatePath, Work& work, HalFile&
     case Step::Retire:
     case Step::RetireDirs: {
       if (directory != (step == Step::RetireDirs)) return true;
+      if (entry.kind == Kind::BookmarkOwner) {
+        const auto oldOwner = BookmarkUtil::getBookmarkPath(work.record.source) + ".owner";
+        const auto oldState = presence(oldOwner);
+        if (oldState == Presence::Absent) return true;
+        return oldState == Presence::File && matches(oldOwner.c_str(), entry.previous, work) &&
+               matches(item.destination, entry.digest, work) && independentFiles(oldOwner.c_str(), item.destination) &&
+               Storage.remove(oldOwner.c_str());
+      }
       const auto source = presence(item.source);
       if (source == Presence::Absent) return true;
       if (directory)
@@ -547,7 +579,7 @@ bool readItem(HalFile& plan, Item& item, uint64_t remaining, uint16_t& recordSiz
   if (!entry.sourceLength || !entry.destinationLength || entry.sourceLength >= MAX_PATH ||
       entry.destinationLength >= MAX_PATH || remaining < expectedSize ||
       (entry.kind != Kind::File && entry.kind != Kind::Directory && entry.kind != Kind::State &&
-       entry.kind != Kind::Recents))
+       entry.kind != Kind::Recents && entry.kind != Kind::BookmarkOwner))
     return false;
   if (plan.read(item.source, entry.sourceLength) != entry.sourceLength ||
       plan.read(item.destination, entry.destinationLength) != entry.destinationLength ||
@@ -604,7 +636,7 @@ bool writeInfo(const std::string& directory, const Record& record) {
 }
 
 void cleanup(const std::string& directory) {
-  for (const char* name : {"PLAN.MET", "COPIES.MET", "STATE.NEW", "STATE.OLD", "RECENT.NEW", "RECENT.OLD", "INFO.TXT"})
+  for (const char* name : {"PLAN.MET", "COPIES.MET", "STATE.NEW", "STATE.OLD", "RECENT.NEW", "RECENT.OLD", "BMARK.NEW", "INFO.TXT"})
     Storage.remove((directory + "/" + name).c_str());
   Storage.rmdir(directory.c_str());
 }

@@ -200,7 +200,7 @@ struct SlotInspection {
 };
 
 SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec, bool ignoreLayout,
-                           bool checkAbsence = true, bool allowPrevious = false) {
+                           bool checkAbsence = true, bool allowPrevious = false, bool legacyOnly = false) {
   using sectionCache::LoadResult;
   SlotInspection slot;
   auto cached = Storage.open(path.c_str(), O_RDONLY);
@@ -213,13 +213,19 @@ SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec
   if (cached.isDirectory()) return slot;
   slot.hasData = cached.size() != 0;
   slot.result = !slot.hasData ? LoadResult::Rebuild
-                              : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
-                                                         SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout);
-  // Version 78 uses the same page encoding. Keep it readable only when
-  // recovering an old page-number position or protecting a build's input.
+                : legacyOnly ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
+                             : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
+                                                        SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout,
+                                                        allowPrevious);
+  // Versions 78 and 79 use the same page encoding. Read them only for
+  // recovery; a generated section must match all CSS generation bytes.
   if (allowPrevious && ignoreLayout && slot.hasData && slot.result == LoadResult::Rebuild) {
-    slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 78, 204, slot.header, true)
-                                 : LoadResult::Unavailable;
+    if (!legacyOnly)
+      slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
+                                   : LoadResult::Unavailable;
+    if (slot.result == LoadResult::Rebuild)
+      slot.result = cached.seek(0) ? sectionCache::readHeader(cached, spec, 78, 204, slot.header, true)
+                                   : LoadResult::Unavailable;
   }
   if (!cached.close()) slot.result = LoadResult::Unavailable;
   return slot;
@@ -238,7 +244,7 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
     : epub(epub),
       spineIndex(spineIndex),
       renderer(renderer),
-      filePath(epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin") {}
+      filePath(epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".g2.bin") {}
 
 // Suspend any in-progress build so every section.reset() / navigation / sleep path
 // persists the pages already laid out as a partial .bin instead of discarding them
@@ -280,8 +286,9 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
                                    sizeof(spec.viewportHeight) + sizeof(pageCount) + sizeof(spec.hyphenationEnabled) +
                                    sizeof(spec.embeddedStyle) + sizeof(spec.imageRendering) +
                                    sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
-                                   sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(uint32_t) +
-                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
+                                   sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(spec.cssGeneration) +
+                                   sizeof(READER_LAYOUT_REVISION) + sizeof(uint32_t) + sizeof(uint32_t) +
+                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
                 "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
@@ -298,7 +305,9 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
          serialization::tryWritePod(file, spec.focusReadingEnabled) &&
          serialization::tryWritePod(file, spec.characterSpacing) &&
          serialization::tryWritePod(file, spec.wordSpacingPercent) &&
-         serialization::tryWritePod(file, spec.publisherFonts) && serialization::tryWritePod(file, pageCount) &&
+         serialization::tryWritePod(file, spec.publisherFonts) &&
+         serialization::tryWritePod(file, spec.cssGeneration) && serialization::tryWritePod(file, READER_LAYOUT_REVISION) &&
+         serialization::tryWritePod(file, pageCount) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
@@ -335,18 +344,13 @@ sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& sp
       if (!other.present && storage.definitelyAbsent(otherPath.c_str())) other.result = LoadResult::Rebuild;
       const auto& primary = alternateSelected_ ? other : selected;
       if (!ignoreLayout && !primary.present && primary.result == LoadResult::Rebuild) {
-        // The old writer may have moved the canonical slot before power
-        // failed. Resolve its backup using the old checked recovery path.
+        // An unowned backup may be the only copy of user recovery context.
+        // Leave it untouched and report unavailable.
         const auto primaryPath = primarySlotPath();
         const auto backup = makeSectionBackupPath(primaryPath);
         const auto recovery = backup ? sectionCache::recoverBackup(storage, primaryPath.c_str(), backup.get())
                                      : sectionCache::RecoveryResult::Unavailable;
         if (recovery == sectionCache::RecoveryResult::Unavailable) return LoadResult::Unavailable;
-        if (recovery == sectionCache::RecoveryResult::Restored) {
-          selected = inspectSlot(primaryPath, spec, ignoreLayout);
-          filePath = primaryPath;
-          alternateSelected_ = false;
-        }
       }
       if (selected.result != LoadResult::Loaded && other.result == LoadResult::Unavailable)
         return LoadResult::Unavailable;
@@ -365,32 +369,19 @@ sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& sp
 }
 
 sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) {
-  return selectPublishedSlot(spec, false);
+  ReaderRenderSpec bound = spec;
+  if (!epub->getCssGeneration(bound.cssGeneration)) return sectionCache::LoadResult::Unavailable;
+  return selectPublishedSlot(bound, false);
 }
 
 bool Section::loadSectionFileForLookup() {
-  return selectPublishedSlot(ReaderRenderSpec{}, true) == sectionCache::LoadResult::Loaded;
-}
-
-bool Section::clearCache() const {
-  HalStorage::ExclusiveStorage lock;
-  SectionReplacementStorage storage;
-  const std::string primary = primarySlotPath();
-  const auto backup = makeSectionBackupPath(primary);
-  const std::string temp = primary + ".part";
-  if (!backup || !sectionCache::prepareReplacement(storage, primary.c_str(), backup.get(), temp.c_str())) {
-    LOG_ERR("SCT", "Cannot safely clear section recovery files");
-    return false;
-  }
-  const auto other = otherSlotPath();
-  if (!removeSectionSlot(other) || !removeSectionSlot(filePath)) {
-    LOG_ERR("SCT", "Failed to clear section slots");
-    return false;
-  }
-  return true;
+  ReaderRenderSpec bound;
+  if (!epub->getCssGeneration(bound.cssGeneration)) return false;
+  return selectPublishedSlot(bound, true) == sectionCache::LoadResult::Loaded;
 }
 
 bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
+  slotUnavailable_ = true;
   using sectionCache::LoadResult;
   HalStorage::ExclusiveStorage lock;
   const auto primary = primarySlotPath();
@@ -418,22 +409,44 @@ bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
         filePath.swap(other);
         alternateSelected_ = !alternateSelected_;
         hasPublishedCache_ = true;
+      } else if (current.present && !peer.present && peer.result == LoadResult::Rebuild) {
+        // An unknown or interrupted primary is not ours to overwrite. Use a
+        // definitely absent peer and preserve that primary for recovery.
+        filePath.swap(other);
+        alternateSelected_ = !alternateSelected_;
       }
     }
   }
 
   ctx.outputPath = hasPublishedCache_ ? otherSlotPath() : filePath;
   file = Storage.open(ctx.outputPath.c_str(), O_RDWR | O_CREAT | O_EXCL);
-  if (file) return true;
-  const auto output = inspectSlot(ctx.outputPath, spec, true);
-  if (!output.present || output.result == LoadResult::Unavailable) return false;
-  // New slots are never renamed. Check any surviving file's allocation
-  // before reusing its name so a cross-linked card cannot damage the reader.
-  if (hasPublishedCache_ && output.hasData &&
+  if (file) {
+    slotUnavailable_ = false;
+    return true;
+  }
+  const auto output = inspectSlot(ctx.outputPath, spec, true, true, true);
+  if (!output.present || output.result != LoadResult::Loaded ||
+      (output.header.version != SECTION_FILE_VERSION && output.header.version != SECTION_FILE_PARTIAL_VERSION)) {
+    LOG_ERR("SCT", "No safely reusable section slot");
+    return false;
+  }
+  // Never free a cluster that is also referenced by another live layout,
+  // including either recovery-only legacy slot.
+  if (hasPublishedCache_ &&
       storage.relation(filePath.c_str(), ctx.outputPath.c_str()) != sectionCache::FileRelation::Different)
     return false;
+  const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
+  for (const auto& path : {legacy, legacyPeer}) {
+    const auto old = inspectSlot(path, spec, true, true, true, true);
+    if (old.result == LoadResult::Unavailable ||
+        (old.present && old.hasData &&
+         storage.relation(path.c_str(), ctx.outputPath.c_str()) != sectionCache::FileRelation::Different))
+      return false;
+  }
   if (!Storage.remove(ctx.outputPath.c_str())) return false;
   file = Storage.open(ctx.outputPath.c_str(), O_RDWR | O_CREAT | O_EXCL);
+  slotUnavailable_ = !file;
   return static_cast<bool>(file);
 }
 
@@ -453,7 +466,10 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
   return buildComplete_;
 }
 
-bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn) {
+bool Section::startBuild(const ReaderRenderSpec& requestedSpec, const std::function<void()>& popupFn) {
+  slotUnavailable_ = false;
+  ReaderRenderSpec spec = requestedSpec;
+  if (!epub->getCssGeneration(spec.cssGeneration)) return false;
   if (build_) {
     LOG_ERR("SCT", "startBuild called while a build is already active");
     return false;
@@ -567,9 +583,13 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   ctx->contentBase = (lastSlash != std::string::npos) ? localPath.substr(0, lastSlash + 1) : "";
   ctx->imageBasePath = epub->getCachePath() + "/img_" + std::to_string(spineIndex) + "_";
 
-  if (spec.embeddedStyle) {
+  if (spec.embeddedStyle && std::any_of(spec.cssGeneration.begin(), spec.cssGeneration.end(),
+                                        [](uint8_t value) { return value != 0; })) {
     ctx->cssParser = epub->getCssParser();
     if (ctx->cssParser) {
+      // Do not hydrate one generation and stamp another if a concurrent
+      // cache clear or CSS publication occurs between the two reads.
+      HalStorage::ExclusiveStorage cssLock;
       const CssParser::CacheLoadResult cacheResult = ctx->cssParser->loadFromCache();
       if (cacheResult == CssParser::CacheLoadResult::LowMemory) {
         LOG_ERR("SCT", "Insufficient heap to hydrate CSS; section build deferred");
@@ -578,8 +598,21 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
         if (!ctx->reusedHtml) Storage.remove(ctx->tmpHtmlPath.c_str());
         return false;
       }
-      if (cacheResult == CssParser::CacheLoadResult::Invalid) {
-        LOG_ERR("SCT", "Failed to load CSS from cache");
+      if (cacheResult == CssParser::CacheLoadResult::Invalid ||
+          cacheResult == CssParser::CacheLoadResult::Unavailable) {
+        LOG_ERR("SCT", "Failed to load checked CSS from cache; section build deferred");
+        ctx->cssParser->clear();
+        discardBuildSlot(ctx->outputPath);
+        if (!ctx->reusedHtml) Storage.remove(ctx->tmpHtmlPath.c_str());
+        return false;
+      }
+      CssParser::CacheGeneration currentGeneration{};
+      if (!ctx->cssParser->getValidatedGeneration(currentGeneration) || currentGeneration != spec.cssGeneration) {
+        LOG_ERR("SCT", "CSS changed while starting section build");
+        ctx->cssParser->clear();
+        discardBuildSlot(ctx->outputPath);
+        if (!ctx->reusedHtml) Storage.remove(ctx->tmpHtmlPath.c_str());
+        return false;
       }
     }
   }
@@ -949,7 +982,8 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   if (filePath != build_->outputPath) {
     filePath.swap(build_->outputPath);
     alternateSelected_ = !alternateSelected_;
-    if (!Storage.remove(build_->outputPath.c_str())) LOG_ERR("SCT", "Could not retire previous section slot");
+    // Keep the other committed slot. Reuse is checked on the next build,
+    // after proving it is ours and not cross-linked to a recovery layout.
   }
   hasPublishedCache_ = true;
   return true;
@@ -1089,14 +1123,15 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
 // Read a page from the committed file at filePath (finalized section or partial from a
 // previous session). Uses a local handle so it is safe while a build holds the member
 // `file` open on its own slot.
-std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int page) const {
+std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int page, bool legacy) const {
   HalFile f;
   if (!Storage.openFileForRead("SCT", path, f)) {
     return nullptr;
   }
 
   uint32_t visibleTextOffset = 0;
-  if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset)) return nullptr;
+  if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset,
+                                legacy ? sectionCache::LEGACY_HEADER_SIZE : HEADER_SIZE)) return nullptr;
   auto p = Page::deserialize(f, epub->getCachePath());
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
@@ -1131,15 +1166,16 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
 std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, int page) const {
   if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
   using sectionCache::LoadResult;
-  const auto known = inspectSlot(filePath, spec, true, true, true);
-  const auto peerPath = otherSlotPath();
-  const auto peer = inspectSlot(peerPath, spec, true, true, true);
+  const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const std::string peerPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
+  const auto known = inspectSlot(legacyPath, spec, true, true, true, true);
+  const auto peer = inspectSlot(peerPath, spec, true, true, true, true);
   if (known.result == LoadResult::Unavailable || peer.result == LoadResult::Unavailable) return nullptr;
   // An old page-number position does not identify its layout. If both
   // slots survived publication, never guess which layout owned that page.
   if (known.result == LoadResult::Loaded && peer.result == LoadResult::Loaded) return nullptr;
-  if (known.result == LoadResult::Loaded && page < known.header.pageCount) return loadPageAt(filePath, page);
-  if (peer.result == LoadResult::Loaded && page < peer.header.pageCount) return loadPageAt(peerPath, page);
+  if (known.result == LoadResult::Loaded && page < known.header.pageCount) return loadPageAt(legacyPath, page, true);
+  if (peer.result == LoadResult::Loaded && page < peer.header.pageCount) return loadPageAt(peerPath, page, true);
   return nullptr;
 }
 
@@ -1148,8 +1184,15 @@ bool Section::hasUnresolvedBuildFile() const {
   const auto backup = makeSectionBackupPath(primary);
   SectionReplacementStorage storage;
   const auto temporary = primary + ".part";
-  return !backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
-                     (!storage.definitelyAbsent(backup.get()) || !storage.definitelyAbsent(temporary.c_str())));
+  if (!backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
+                  (!storage.definitelyAbsent(backup.get()) || !storage.definitelyAbsent(temporary.c_str()))))
+    return true;
+  const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const auto legacyBackup = makeSectionBackupPath(legacy);
+  const auto legacyTemporary = legacy + ".part";
+  return !legacyBackup || (!storage.definitelyAbsentBoth(legacyBackup.get(), legacyTemporary.c_str()) &&
+                           (!storage.definitelyAbsent(legacyBackup.get()) ||
+                            !storage.definitelyAbsent(legacyTemporary.c_str())));
 }
 
 bool Section::isSectionDefinitelyAbsent() const {
@@ -1165,7 +1208,9 @@ bool Section::isSectionDefinitelyAbsent() const {
                                                       version == SECTION_FILE_INCOMPLETE_VERSION);
     return candidate.close() && incomplete;
   };
-  return noPublishedLayout(filePath) && noPublishedLayout(otherSlotPath());
+  const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
+  const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
+  return noPublishedLayout(legacyPath) && noPublishedLayout(legacyPeer);
 }
 
 std::string Section::getTextFromSectionFile() {

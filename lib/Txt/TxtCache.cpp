@@ -9,7 +9,8 @@
 
 void Txt::invalidateCache(const std::string& cachePath) {
   Storage.removeDir((cachePath + "/html").c_str());
-  Storage.removeDir((cachePath + "/sections").c_str());
+  // Legacy page-number progress and bookmarks may still require old section
+  // files. New sections carry a generation and are rebuilt on demand.
 }
 
 Txt::CacheStatus Txt::validateCache(const std::string& filepath, const std::string& cachePath, size_t cachedSize) {

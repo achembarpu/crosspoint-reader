@@ -15,6 +15,8 @@ render = source.split("void EpubReaderActivity::render(RenderLock&& lock) {", 1)
 program = r"""
 #include <cassert>
 #include <functional>
+enum class StrId { STR_OK_BUTTON, STR_SAVED_HIGHLIGHTS_UNAVAILABLE, STR_BOOKMARK_STORAGE_UNAVAILABLE };
+struct Internationalization { const char* get(StrId) { return "test"; } } I18N;
 struct RenderLock {};
 struct Renderer { void clearScreen() {} };
 struct OptionPopup { struct DeferredSelection { void run() {} }; };
@@ -25,12 +27,13 @@ struct Popup {
     if (dismiss) active = false;
   }
   void processRender(Renderer&, int&) {}
+  void showMessage(const char*, const char*, const char* const*, int, int, std::function<void(int)>) { active = true; }
 };
 struct Reader {
   Popup loadFailurePopup;
   Renderer renderer;
   int mappedInput = 0, home = 0, normalLoops = 0, normalRenders = 0;
-  bool cacheClearExitPending = false;
+  bool cacheClearExitPending = false, legacyClippingNoticePending = false, bookmarkStorageNoticePending = false;
   void requestUpdate() {}
   void onGoHome() { ++home; }
   void loop() {
