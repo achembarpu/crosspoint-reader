@@ -101,6 +101,7 @@ class HalFile {
     return seek(static_cast<size_t>(pos));
   }
   bool seekCur(size_t offset) { return file_ && std::fseek(file_, static_cast<long>(offset), SEEK_CUR) == 0; }
+  bool sync() { return file_ && std::fflush(file_) == 0; }
   bool close() {
     if (!file_) return false;
     const bool ok = std::fclose(file_) == 0;
