@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <string>
 #include <filesystem>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -12,6 +14,7 @@ inline int writesBeforeFailure = -1;
 inline int shortWriteAfter = -1;
 inline bool failNextSync = false;
 inline int syncsBeforeFailure = -1;
+inline std::string legacyRoot;
 }
 class HalFile {
  public:
@@ -55,12 +58,19 @@ class HalFile {
  private:
   std::FILE* file_ = nullptr;
 };
+inline std::string bookmarkTestPath(const std::string& path) {
+  constexpr const char* prefix = "/.crosspoint/bookmarks";
+  if (!BookmarkSlotTest::legacyRoot.empty() && path.compare(0, std::strlen(prefix), prefix) == 0)
+    return BookmarkSlotTest::legacyRoot + path.substr(std::strlen(prefix));
+  return path;
+}
 class HalStorage {
  public:
   class ExclusiveStorage {};
   static HalStorage& getInstance() { static HalStorage storage; return storage; }
   HalFile open(const char* path, int flags) {
-    const int fd = ::open(path, flags, 0600);
+    const auto mapped = bookmarkTestPath(path);
+    const int fd = ::open(mapped.c_str(), flags, 0600);
     if (fd < 0) return HalFile();
     std::FILE* stream = fdopen(fd, (flags & O_RDWR) ? "r+b" : "rb");
     if (!stream) { ::close(fd); return HalFile(); }
@@ -68,11 +78,12 @@ class HalStorage {
   }
   bool isPathDefinitelyAbsent(const std::string& path) const {
     std::error_code error;
-    auto p = std::filesystem::path(path);
-    if (path == "/.crosspoint/bookmarks" && !std::filesystem::exists("/.crosspoint")) return true;
+    auto p = std::filesystem::path(bookmarkTestPath(path));
+    if (path == "/.crosspoint/bookmarks" && BookmarkSlotTest::legacyRoot.empty() &&
+        !std::filesystem::exists("/.crosspoint")) return true;
     if (!std::filesystem::is_directory(p.parent_path(), error) || error) return false;
     return !std::filesystem::exists(p, error) && !error;
   }
-  bool remove(const char* path) { return std::remove(path) == 0; }
+  bool remove(const char* path) { return std::remove(bookmarkTestPath(path).c_str()) == 0; }
 };
 #define Storage HalStorage::getInstance()

@@ -45,11 +45,20 @@ int main() {
   Storage.entries[root + "/sections/0.bin"] = false;
   Storage.entries[root + "/sections/0.alt.bin"] = false;
   Storage.entries[root + "/sections/notes.user"] = false;
+  // An unowned legacy replacement or active CSS transaction must be left
+  // intact before any other cache file is removed.
+  assert(!clearBookDerivedCache(root));
+  assert(Storage.entries.count(root + "/book.bin"));
+  assert(Storage.entries.count(root + "/css_rules.cache"));
+  assert(Storage.entries.count(root + "/css_rules.cache.tmp"));
+  assert(Storage.entries.count(root + "/css_rules.cache.bak"));
+  Storage.entries.erase(root + "/css_rules.cache.tmp");
+  Storage.entries.erase(root + "/css_rules.cache.bak");
   assert(clearBookDerivedCache(root));
   assert(Storage.contents[root + "/progress.bin"] == "saved-progress");
   assert(Storage.contents[root + "/progress.bin.tmp"] == "recoverable-progress");
   assert(Storage.contents[root + "/links.bin"] == "saved-links");
-  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif", "css_rules.cache.tmp", "css_rules.cache.bak", ".tmp.css"})
+  for (const char* name : {"progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "img_0_x123_notes.gif", ".tmp.css"})
     assert(Storage.entries.count(root + "/" + name));
   assert(Storage.entries.count(root + "/sections/notes.user"));
   assert(Storage.entries.count(root + "/sections/0.bin"));

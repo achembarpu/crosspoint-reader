@@ -158,7 +158,10 @@ bool retirePending(const std::string& base, const std::string& bookPath, int new
   const std::string legacyDir = "/.crosspoint/bookmarks";
   if (!Storage.isPathDefinitelyAbsent(legacyDir)) {
     const auto legacy = BookmarkUtil::getBookmarkPath(bookPath);
-    if (!Storage.isPathDefinitelyAbsent(legacy) && !differentFiles(path, legacy)) return false;
+    for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"}) {
+      const auto recovery = legacy + suffix;
+      if (!Storage.isPathDefinitelyAbsent(recovery) && !differentFiles(path, recovery)) return false;
+    }
   }
   return Storage.remove(path.c_str());
 }
@@ -237,6 +240,14 @@ bool write(const std::string& basePath, const std::string& bookPath, size_t size
     if (newest < 0 || !differentFiles(path, basePath + SLOT_SUFFIXES[newest]) || !differentFiles(path, marker))
       return false;
     if (!Storage.isPathDefinitelyAbsent(basePath) && !differentFiles(path, basePath)) return false;
+    const std::string legacyDir = "/.crosspoint/bookmarks";
+    if (!Storage.isPathDefinitelyAbsent(legacyDir)) {
+      const auto legacy = BookmarkUtil::getBookmarkPath(bookPath);
+      for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"}) {
+        const auto recovery = legacy + suffix;
+        if (!Storage.isPathDefinitelyAbsent(recovery) && !differentFiles(path, recovery)) return false;
+      }
+    }
     if (!Storage.remove(path.c_str())) return false;
   } else if (!Storage.isPathDefinitelyAbsent(path)) {
     return false;

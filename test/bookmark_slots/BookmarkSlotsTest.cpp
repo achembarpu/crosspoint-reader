@@ -21,12 +21,13 @@ class BookmarkSlotsTest : public ::testing::Test {
     fs::remove_all(directory);
     fs::create_directories(directory);
     base = (directory / "book.json").string();
+    BookmarkSlotTest::legacyRoot = (directory / "legacy").string();
     BookmarkSlotTest::writesBeforeFailure = -1;
     BookmarkSlotTest::shortWriteAfter = -1;
     BookmarkSlotTest::failNextSync = false;
     BookmarkSlotTest::syncsBeforeFailure = -1;
   }
-  void TearDown() override { fs::remove_all(directory); }
+  void TearDown() override { BookmarkSlotTest::legacyRoot.clear(); fs::remove_all(directory); }
   static std::string contents(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -144,6 +145,25 @@ TEST_F(BookmarkSlotsTest, PendingSlotAliasedToLegacyOrForeignArtifactIsNeverReti
   EXPECT_EQ(contents(base), pending);
   EXPECT_EQ(contents(base + ".1"), pending);
   EXPECT_FALSE(write("another"));
+}
+
+TEST_F(BookmarkSlotsTest, PendingSlotAliasedToLegacySidecarsIsNeverRetired) {
+  ASSERT_TRUE(write("previous"));
+  BookmarkSlotTest::writesBeforeFailure = 1;
+  ASSERT_FALSE(write("replacement"));
+  fs::create_directories(BookmarkSlotTest::legacyRoot);
+  for (const char* suffix : {"", ".tmp", ".bak", ".owner", ".0", ".1"}) {
+    const auto legacy = fs::path(BookmarkSlotTest::legacyRoot) / (std::string("books_book.json") + suffix);
+    fs::create_hard_link(base + ".1", legacy);
+    const auto saved = contents(legacy.string());
+    HalFile file;
+    size_t size = 0;
+    ASSERT_EQ(bookmarkSlots::open(base, "/books/book.epub", file, size), bookmarkSlots::ReadResult::LoadedWithWarning);
+    EXPECT_TRUE(file.close());
+    EXPECT_EQ(contents(legacy.string()), saved);
+    EXPECT_TRUE(fs::exists(base + ".1"));
+    fs::remove(legacy);
+  }
 }
 
 TEST_F(BookmarkSlotsTest, EveryMarkerWriteFailurePreservesTheLegacyFile) {

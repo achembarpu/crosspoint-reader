@@ -33,7 +33,8 @@ inline uint16_t exfatChecksum(uint16_t sum, const uint8_t* entry, bool primary) 
 
 template <typename File>
 bool countEntries(File& dir, uint8_t type, size_t& count, const uint8_t* shortName = nullptr,
-                  bool* shortNameFound = nullptr, bool exfatRoot = false, Service service = {}) {
+                  bool* shortNameFound = nullptr, bool exfatRoot = false, Service service = {},
+                  size_t maxCount = static_cast<size_t>(-1)) {
   count = 0;
   if (type != 12 && type != 16 && type != 32 && type != 64) return false;
   if (!dir.seekSet(0)) return false;
@@ -60,7 +61,7 @@ bool countEntries(File& dir, uint8_t type, size_t& count, const uint8_t* shortNa
         expectedChecksum = entry[2] | (static_cast<uint16_t>(entry[3]) << 8);
         checksum = exfatChecksum(0, entry, true);
         expectStream = true;
-        ++count;
+        if (++count > maxCount) return false;
       } else {
         if (entry[0] != (expectStream ? 0xc0 : 0xc1)) return false;
         if (expectStream && (!entry[3] || remaining != 1 + (entry[3] + 14) / 15)) return false;
@@ -94,9 +95,141 @@ bool countEntries(File& dir, uint8_t type, size_t& count, const uint8_t* shortNa
     if (entry[0] == '.') continue;
     if (attr & 0xc0) return false;
     if (!(attr & 0x08)) {
-      ++count;
+      if (++count > maxCount) return false;
       if (shortName && shortNameFound && std::memcmp(entry, shortName, 11) == 0) *shortNameFound = true;
     }
+  }
+}
+
+// Find a few known ASCII long names without asking SdFat to reconstruct
+// every other name by repeatedly seeking through a large FAT directory.
+// Short aliases are checked as well; invalid or malformed entries fail closed.
+template <typename File>
+bool findAsciiLongNames(File& dir, uint8_t type, const char* const* names, size_t count,
+                        uint8_t& found, Service service = {}, size_t maxCount = static_cast<size_t>(-1)) {
+  if (!names || !count || count > 8) return false;
+  size_t lengths[8]{};
+  for (size_t i = 0; i < count; ++i) {
+    if (!names[i]) return false;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(names[i]); *p; ++p)
+      if (*p >= 0x80 || ++lengths[i] > 255) return false;
+  }
+  size_t expected = 0;
+  if (!countEntries(dir, type, expected, nullptr, nullptr, false, service, maxCount) || !dir.seekSet(0)) return false;
+  auto upper = [](uint16_t c) { return c >= 'a' && c <= 'z' ? c - ('a' - 'A') : c; };
+  auto compare = [&](uint8_t mask, size_t offset, uint16_t c) {
+    for (size_t i = 0; i < count; ++i) {
+      if (!(mask & (1u << i))) continue;
+      if (offset >= lengths[i] ? (c != 0 && c != 0xffff) : (upper(c) != upper(names[i][offset])))
+        mask &= ~(1u << i);
+    }
+    return mask;
+  };
+  uint8_t entry[32], mask = 0, remaining = 0;
+  size_t seen = 0, nameOffset = 0;
+  bool streamSeen = false;
+  found = 0;
+  while (true) {
+    service();
+    const int n = dir.read(entry, sizeof(entry));
+    if (n == 0 || (n == 32 && entry[0] == 0)) return remaining == 0 && seen == expected;
+    if (n != 32) return false;
+    if (type == 64) {
+      if (!remaining) {
+        if (!(entry[0] & 0x80)) continue;
+        if (entry[0] != 0x85 || entry[1] < 2) return false;
+        remaining = entry[1]; mask = (1u << count) - 1; streamSeen = false; nameOffset = 0;
+      } else {
+        if (!streamSeen) {
+          if (entry[0] != 0xc0) return false;
+          streamSeen = true;
+          for (size_t i = 0; i < count; ++i) if (lengths[i] != entry[3]) mask &= ~(1u << i);
+        } else {
+          if (entry[0] != 0xc1) return false;
+          for (unsigned j = 0; j < 15; ++j, ++nameOffset) {
+            const uint16_t c = entry[2 + 2*j] | (uint16_t(entry[3 + 2*j]) << 8);
+            mask = compare(mask, nameOffset, c);
+          }
+        }
+        if (!--remaining) { found |= mask; ++seen; }
+      }
+      continue;
+    }
+    if (entry[0] == 0xe5) { mask = 0; continue; }
+    if (entry[11] == 0x0f) {
+      if (entry[0] & 0x40) {
+        mask = (1u << count) - 1;
+        const size_t units = (entry[0] & 0x1f) * 13;
+        for (size_t i = 0; i < count; ++i)
+          if (lengths[i] > units || lengths[i] <= units - 13) mask &= ~(1u << i);
+      }
+      const size_t base = ((entry[0] & 0x1f) - 1) * 13;
+      constexpr uint8_t positions[] = {1,3,5,7,9,14,16,18,20,22,24,28,30};
+      for (size_t j = 0; j < 13; ++j) {
+        const uint8_t p = positions[j];
+        mask = compare(mask, base + j, entry[p] | (uint16_t(entry[p + 1]) << 8));
+      }
+      continue;
+    }
+    if (entry[0] == '.' || (entry[11] & 0x08)) { mask = 0; continue; }
+    found |= mask;
+    char shortName[13]{};
+    size_t shortLen = 0;
+    for (size_t j = 0; j < 8 && entry[j] != ' '; ++j) shortName[shortLen++] = entry[j];
+    if (entry[8] != ' ') {
+      shortName[shortLen++] = '.';
+      for (size_t j = 8; j < 11 && entry[j] != ' '; ++j) shortName[shortLen++] = entry[j];
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (lengths[i] != shortLen) continue;
+      bool same = true;
+      for (size_t j = 0; j < shortLen; ++j)
+        if (upper(static_cast<unsigned char>(shortName[j])) != upper(static_cast<unsigned char>(names[i][j]))) same = false;
+      if (same) found |= 1u << i;
+    }
+    mask = 0; ++seen;
+  }
+}
+
+// Identities need no names: read each short FAT entry / exFAT stream entry
+// directly after the full raw-directory validation. This avoids SdFat's
+// per-name parent-chain seek and preserves bounded, sequential I/O.
+template <typename File, typename Visitor>
+bool visitIdentities(File& dir, uint8_t type, Visitor visitor, Service service = {},
+                     size_t maxCount = static_cast<size_t>(-1)) {
+  size_t expected = 0;
+  if (!countEntries(dir, type, expected, nullptr, nullptr, false, service, maxCount) || !dir.seekSet(0)) return false;
+  auto word = [](const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); };
+  auto dword = [&](const uint8_t* p) { return word(p) | (word(p + 2) << 16); };
+  uint8_t entry[32];
+  size_t seen = 0;
+  uint8_t remaining = 0;
+  bool isDir = false;
+  while (true) {
+    service();
+    const int n = dir.read(entry, sizeof(entry));
+    if (n == 0 || (n == 32 && entry[0] == 0)) return remaining == 0 && seen == expected;
+    if (n != 32) return false;
+    if (type == 64) {
+      if (!remaining) {
+        if (!(entry[0] & 0x80)) continue;
+        if (entry[0] != 0x85 || entry[1] < 2) return false;
+        remaining = entry[1];
+        isDir = (word(entry + 4) & 0x10) != 0;
+      } else {
+        if (entry[0] == 0xc0) {
+          const uint32_t cluster = dword(entry + 20);
+          const uint64_t size = uint64_t(dword(entry + 24)) | (uint64_t(dword(entry + 28)) << 32);
+          if (++seen > expected || !visitor(isDir, cluster, size)) return false;
+        } else if (entry[0] != 0xc1) return false;
+        --remaining;
+      }
+      continue;
+    }
+    if (entry[0] == 0xe5 || entry[0] == '.' || entry[11] == 0x0f || (entry[11] & 0x08)) continue;
+    if (type != 32 && word(entry + 20)) return false;
+    const uint32_t cluster = word(entry + 26) | (type == 32 ? word(entry + 20) << 16 : 0);
+    if (++seen > expected || !visitor((entry[11] & 0x10) != 0, cluster, dword(entry + 28))) return false;
   }
 }
 
@@ -114,10 +247,7 @@ bool visit(File& dir, uint8_t type, char* name, size_t nameSize, Visitor visitor
     if (!len || len >= nameSize || !entry.close() || !visitor(name, isDir)) return false;
   }
   auto extra = dir.openNextFile();
-  if (extra) {
-    extra.close();
-    return false;
-  }
+  if (extra) { extra.close(); return false; }
   return true;
 }
 }  // namespace checked_directory

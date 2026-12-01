@@ -14,6 +14,30 @@ from section_fixture import legacy_section_bytes, published_section
 from smoke import ARTIFACTS, run_scenario
 
 
+def separate_simulated_cluster(css: Path, cache: Path, scratch: Path) -> None:
+    # The simulator represents a FAT cluster as inode | 2, which can make
+    # unrelated host files look cross-linked. Keep this recovery fixture's
+    # CSS allocation distinct so it exercises repagination rather than that
+    # conservative false-positive path.
+    occupied = {path.stat().st_ino | 2 for path in cache.rglob("*") if path.is_file() and path != css}
+    occupied.update(path.stat().st_ino | 2 for path in cache.parent.iterdir() if path.is_file())
+    for directory in ("bookmarks", "bookmarks-owned", "clippings"):
+        global_dir = cache.parent / directory
+        if global_dir.is_dir():
+            occupied.update(path.stat().st_ino | 2 for path in global_dir.rglob("*") if path.is_file())
+    scratch.mkdir(parents=True, exist_ok=True)
+    payload = css.read_bytes()
+    for i in range(64):
+        candidate = scratch / f"candidate-{i}"
+        candidate.write_bytes(payload)
+        inode = candidate.stat().st_ino
+        if (inode | 2) not in occupied and inode % 4 in (2, 3):
+            css.rename(scratch / "original-css")
+            candidate.rename(css)
+            return
+    raise RuntimeError("could not establish distinct simulator allocation identities")
+
+
 def main() -> None:
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="css-progress-recovery-", dir=ARTIFACTS))
@@ -58,6 +82,7 @@ def main() -> None:
             damaged = bytearray(css.read_bytes())
             damaged[0] = 0xff
             css.write_bytes(damaged)
+            separate_simulated_cluster(css, cache, root / label / "inode-fixture")
             run_scenario(root, label, enter + ["0:WAIT:SCREEN:.*2/5",
                          "700:SHOT:{output}/after.bmp", "1200:QUIT"], [], [])
             restored = read_saved_progress(cache / "progress.bin")

@@ -450,6 +450,20 @@ bool stageReference(HalFile& plan, Kind kind, const std::string& directory, cons
          addEntry(plan, kind, stage, original, work, previous);
 }
 
+// A CSS receipt is bound to the original cache path and allocation identity.
+// Copying it to a new cache root would make recovery unprovable.
+bool noCssPublicationArtifacts(const std::string& root) {
+  const auto status = presence(root);
+  if (status == Presence::Absent) return true;
+  if (status != Presence::Directory) return false;
+  return Storage.visitDirectoryChecked(root.c_str(), [](const char* name, bool, void*) {
+    for (const char* artifact : {"css_rules.cache.tmp", "css_rules.cache.bak", "css_rules.cache.intent",
+                                 "css_rules.cache.stage", "css_rules.cache.previous"})
+      if (!strcasecmp(name, artifact)) return false;
+    return true;
+  }, nullptr);
+}
+
 bool buildPlan(const std::string& source, const std::string& destination, const std::string& directory,
                const std::string& planPath, Work& work) {
   const auto from = std::hash<std::string>{}(source);
@@ -466,9 +480,11 @@ bool buildPlan(const std::string& source, const std::string& destination, const 
   if (!plan) return false;
   for (const char* prefix : CACHE_PREFIXES) {
     const auto oldCache = cacheRoot(prefix, from);
+    const auto newCache = cacheRoot(prefix, to);
+    if (!noCssPublicationArtifacts(oldCache) || !noCssPublicationArtifacts(newCache)) return false;
     const auto state = presence(oldCache);
     if (state != Presence::Absent &&
-        (state != Presence::Directory || !addTree(plan, oldCache, cacheRoot(prefix, to), 0, work)))
+        (state != Presence::Directory || !addTree(plan, oldCache, newCache, 0, work)))
       return false;
   }
   if (!xtc) {

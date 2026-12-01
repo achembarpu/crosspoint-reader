@@ -77,6 +77,9 @@ class HalStorage {
   // callback. A false result includes malformed entries and I/O failures.
   using DirectoryVisitor = bool (*)(const char* name, bool isDirectory, void* context);
   bool visitDirectoryChecked(const char* path, DirectoryVisitor visitor, void* context);
+  bool findAsciiLongNamesChecked(const char* path, const char* const* names, size_t count, uint8_t& found, size_t maxEntries);
+  using DirectoryIdentityVisitor = bool (*)(bool isDirectory, uint32_t firstCluster, uint64_t size, void* context);
+  bool visitDirectoryIdentitiesChecked(const char* path, DirectoryIdentityVisitor visitor, void* context, size_t maxEntries);
   // Caller must exclude concurrent mutations until the destination is created.
   bool isPathDefinitelyAbsent(const std::string& path);
   // Checked C-string form; paths over 768 bytes are treated as unavailable.
