@@ -36,6 +36,8 @@ STR_BOOKMARK_RECOVERED: "Previous bookmarks recovered. Recent changes may be mis
 STR_BOOKMARK_RECOVERED_READONLY: "Some bookmarks may be missing. Saved files were kept; changes are unavailable."
 STR_BOOKMARK_LEGACY_UNVERIFIED: "Unverified legacy bookmark; may belong to another book"
 STR_READING_CACHE_UNAVAILABLE: "Reading cache unavailable. Saved data was kept."
+STR_OVERSIZED_CLIPPINGS_READ_ONLY: "A saved clipping is too long. Clippings are read-only and cannot sync; the full text is preserved."
+STR_OVERSIZED_CLIPPING_OPEN: "This saved clipping is too long to open. Its full text is preserved."
 STR_SAVED_HIGHLIGHTS_UNAVAILABLE: "Some saved highlights cannot be located. Their text remains in Clippings."
 STR_IMAGE_PROGRESS_UNAVAILABLE: "Saved image unavailable. Check storage, enable images or restore the original book. Progress is preserved."
 STR_OUT_OF_BOUNDS: "Out of bounds"

@@ -95,6 +95,12 @@ void EpubReaderClippingListActivity::openSelected() {
 void EpubReaderClippingListActivity::readSelected() {
   if (nav.selected < 0 || nav.selected >= listCount()) return;
   const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(nav.selected));
+  if (clipping && clipping->textLength > CLIPPING_TEXT_MAX) {
+    static constexpr StrId OPTIONS[] = {StrId::STR_OK_BUTTON};
+    confirmPopup.show(StrId::STR_OVERSIZED_CLIPPING_OPEN, OPTIONS, 1, 0, [](int) {});
+    requestUpdate();
+    return;
+  }
   std::string text;
   if (!clipping || !CLIPPINGS.readClippingText(static_cast<size_t>(nav.selected), text)) return;
   const std::string title = clipping->chapterTitle[0] != '\0' ? clipping->chapterTitle : tr(STR_CLIPPINGS);
