@@ -7,6 +7,11 @@ FreeInk SDK submodules. The simulator is pinned by `tools/picco/setup.py` to
 `84c3421da6f707d6ebe919b3fafca7387ff06464`, plus the local Picco profile-test
 and sleep-wake patches. Updating either checkout requires rechecking their compatibility.
 
+The silent-restart power-gesture handling adapts upstream commit `867a1210`
+by gkaindl and Uri Tauber. Sleep-event selection of a sole saved Wi-Fi network
+adapts part of upstream commit `589522ec` by Justin Mitchell. The fork retains
+its own recovery, plugin-event and saved-position safeguards.
+
 ## First-time setup
 
 Install mise, uv, CMake, Xcode command-line tools and SDL2 (`sdl2-config` must
