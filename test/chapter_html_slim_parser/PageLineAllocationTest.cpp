@@ -234,3 +234,70 @@ TEST(PageRecordAllocation, LinkStorageFailureStopsLayoutWithoutEmittingPartialPa
   }
   std::filesystem::remove(path);
 }
+
+TEST(PublisherExactContext, AllocationFailureStopsLayoutBeforePublishing) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-publisher-exact-oom.xhtml";
+  {
+    std::ofstream html(path);
+    html << "<html><body><div><p>Text.</p></div></body></html>";
+  }
+  CssParser css("unused");
+  css.enablePublisherFontCollection();
+  std::string source = "div p{font-weight:bold}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(css.loadFromChunks(producer, &source), CssParser::ParseResult::Complete);
+  GfxRenderer renderer;
+  const std::string input = path.string();
+  for (int failure : {0, 1, 2}) {
+    size_t emitted = 0;
+    ChapterHtmlSlimParser parser(nullptr, input, renderer, 0, 1.0f, false, 0, 350, 350, false, false,
+                                 [&emitted](std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t) { ++emitted; },
+                                 true, "", "", 0, {}, nullptr, &css);
+    parser.enablePublisherExactContext();
+    ASSERT_TRUE(parser.beginParse());
+    if (failure == 0) failNothrowAfter = 0; // Exact stack object.
+    if (failure == 1) failArrayBytes = 256; // First owned ancestor buffer.
+    const auto status = parser.parseStep();
+    EXPECT_EQ(status, failure == 2 ? ChapterHtmlSlimParser::ParseStatus::Done
+                                   : ChapterHtmlSlimParser::ParseStatus::Error);
+    EXPECT_EQ(parser.hadLayoutOom(), failure != 2);
+    EXPECT_EQ(emitted, 0u);
+    failNothrowAfter = -1;
+    failArrayBytes = 0;
+    parser.abortParse();
+  }
+  std::filesystem::remove(path);
+}
+
+TEST(PublisherExactContext, NestedDepthFailureLeavesNormalReadingPathUnchanged) {
+  const auto path = std::filesystem::temp_directory_path() / "crosspoint-publisher-exact-depth.xhtml";
+  {
+    std::ofstream html(path);
+    for (int i = 0; i < 17; ++i) html << "<div>";
+    html << "<p>Text.</p>";
+    for (int i = 0; i < 17; ++i) html << "</div>";
+  }
+  CssParser css("unused");
+  std::string source = "div p{font-weight:bold}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(css.loadFromChunks(producer, &source), CssParser::ParseResult::Complete);
+  GfxRenderer renderer;
+  const std::string input = path.string();
+  for (bool exact : {false, true}) {
+    size_t emitted = 0;
+    ChapterHtmlSlimParser parser(nullptr, input, renderer, 0, 1.0f, false, 0, 350, 350, false, false,
+                                 [&emitted](std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t) { ++emitted; },
+                                 true, "", "", 0, {}, nullptr, &css);
+    if (exact) parser.enablePublisherExactContext();
+    EXPECT_EQ(parser.parseAndBuildPages(), !exact);
+    EXPECT_EQ(parser.hadLayoutOom(), exact);
+    EXPECT_EQ(emitted, exact ? 0u : 1u);
+  }
+  std::filesystem::remove(path);
+}
