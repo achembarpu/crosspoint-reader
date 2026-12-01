@@ -91,6 +91,8 @@ __attribute__((always_inline)) inline bool readVisibleTextOffset(File& file, uin
 }
 
 enum class LoadResult { Loaded, Rebuild, Unavailable };
+template <typename File>
+using ValidateManifest = LoadResult (*)(File&, uint32_t offset, uint32_t length, void* context);
 struct Header {
   uint16_t pageCount = 0;
   bool partial = false;
@@ -118,7 +120,8 @@ bool stampSectionSlot(File& file, uint8_t version) {
 // seek is ambiguous; the caller must not replace or delete the old cache.
 template <typename File>
 LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version, uint8_t partialVersion, Header& out,
-                      bool ignoreLayout = false, bool ignoreGeneration = false) {
+                      bool ignoreLayout = false, bool ignoreGeneration = false,
+                      ValidateManifest<File> validateManifest = nullptr, void* manifestContext = nullptr) {
   static_assert(sizeof(bool) == sizeof(uint8_t));
   const size_t headerBytes = headerSize(version);
   std::array<uint8_t, HEADER_SIZE> bytes{};
@@ -162,9 +165,9 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     read(identityFlags);
     read(out.manifestOffset);
     read(out.manifestLength);
-    // No reader may expose a shaped section until it can resolve and verify
-    // every face. The writer does not yet publish these fields.
-    if (identityFlags != 0 || out.manifestOffset != 0 || out.manifestLength != 0) return LoadResult::Unavailable;
+    if (identityFlags & ~HAS_SHAPED_MANIFEST) return LoadResult::Unavailable;
+    if (!(identityFlags & HAS_SHAPED_MANIFEST) && (out.manifestOffset || out.manifestLength))
+      return LoadResult::Unavailable;
   }
   read(out.pageCount);
   read(lut);
@@ -190,8 +193,15 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   if (lut < headerBytes || lut > anchors || anchors > paragraphs || paragraphs > listItems || listItems > visible ||
       visible > end || anchors - lut != out.pageCount * sizeof(uint32_t) || paragraphs - anchors < sizeof(uint16_t) ||
       listItems - paragraphs != (out.pageCount + 1u) * sizeof(uint16_t) ||
-      visible - listItems != out.pageCount * sizeof(uint16_t) || end - visible != visibleBytes + trailerBytes)
+      visible - listItems != out.pageCount * sizeof(uint16_t) || end - visible < visibleBytes + trailerBytes)
     return LoadResult::Unavailable;
+  const size_t tableEnd = visible + visibleBytes + trailerBytes;
+  if (identityFlags & HAS_SHAPED_MANIFEST) {
+    if (out.manifestOffset != tableEnd || out.manifestLength < 3 || out.manifestLength != end - tableEnd)
+      return LoadResult::Unavailable;
+  } else if (tableEnd != end) {
+    return LoadResult::Unavailable;
+  }
   if (out.partial) {
     if (!out.pageCount || !file.seek(visible + visibleBytes)) return LoadResult::Unavailable;
     uint32_t values[2];
@@ -199,6 +209,11 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     if (values[0] > values[1]) return LoadResult::Unavailable;
     out.partialBytesConsumed = values[0];
     out.partialTotalBytes = values[1];
+  }
+  if (identityFlags & HAS_SHAPED_MANIFEST) {
+    // Never expose stored glyph IDs without proving the source face matches.
+    if (!validateManifest) return LoadResult::Unavailable;
+    return validateManifest(file, out.manifestOffset, out.manifestLength, manifestContext);
   }
   return LoadResult::Loaded;
 }

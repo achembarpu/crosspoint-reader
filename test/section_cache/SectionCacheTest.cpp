@@ -564,3 +564,41 @@ TEST(SectionCacheHeader, ShapedIdentityIsUnavailableUntilValidationIsWired) {
     EXPECT_FALSE(sectionCache::readVisibleTextHeader(file, 80, 202, visible));
   }
 }
+
+TEST(SectionCacheHeader, ShapedManifestMustBeBoundedAndValidatedForLookup) {
+  ReaderRenderSpec spec;
+  constexpr size_t flags = sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) +
+                           sectionCache::GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION);
+  const auto validator = [](File& file, uint32_t offset, uint32_t length, void* context) {
+    ++*static_cast<int*>(context);
+    if (length != 3 || !file.seek(offset)) return sectionCache::LoadResult::Unavailable;
+    uint8_t bytes[3];
+    if (file.read(bytes, sizeof(bytes)) != sizeof(bytes)) return sectionCache::LoadResult::Unavailable;
+    return bytes[0] == 1 ? sectionCache::LoadResult::Loaded : sectionCache::LoadResult::Rebuild;
+  };
+  for (const bool partial : {false, true}) {
+    auto file = fixture(spec, partial);
+    const uint32_t offset = file.data.size(), length = 3;
+    file.data[flags] = sectionCache::HAS_SHAPED_MANIFEST;
+    memcpy(file.data.data() + flags + 1, &offset, sizeof(offset));
+    memcpy(file.data.data() + flags + 5, &length, sizeof(length));
+    file.data.insert(file.data.end(), {1, 1, 0});
+    sectionCache::Header header;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Unavailable);
+    file.pos = 0;
+    int calls = 0;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validator, &calls),
+              sectionCache::LoadResult::Loaded);
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(header.manifestOffset, offset);
+    file.data[offset] = 2;
+    file.pos = 0;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validator, &calls),
+              sectionCache::LoadResult::Rebuild);
+    file.data[flags + 1] ^= 1;
+    file.pos = 0;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validator, &calls),
+              sectionCache::LoadResult::Unavailable);
+    EXPECT_EQ(calls, 2);
+  }
+}
