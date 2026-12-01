@@ -1271,3 +1271,97 @@ TEST_F(CssParserTest, UpgradesPreviousCacheWithoutChangingRules) {
   EXPECT_FALSE(fs::exists(previousFile()));
   EXPECT_FALSE(fs::exists(receiptFile()));
 }
+
+TEST_F(CssParserTest, PublisherCollectionIsOptInAndPreservesPreviousCache) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".saved { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  CssParser::CacheGeneration generation{};
+  ASSERT_TRUE(parser.getValidatedGeneration(generation));
+  const auto saved = readCache();
+  ASSERT_EQ(loadCss(parser, "@font-face { font-family: Hidden; src: url(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.publisherFonts(), nullptr);
+  parser.clear();
+  parser.enablePublisherFontCollection();
+  EXPECT_FALSE(parser.getValidatedGeneration(generation));
+  ASSERT_EQ(loadCss(parser, "@font-face { font-family: Hidden; src: url(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  EXPECT_EQ(parser.publisherFonts()->faceCount(), 1);
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), saved);
+}
+
+TEST_F(CssParserTest, PublisherCollectionPreservesExactNamesStylesAndCssBaseDirectories) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  const std::string css =
+      ".a { font-family: hzkvwrsji; } .b { font-family: vjpflhpsq; }"
+      "@font-face { font-family: hzkvwrsji; src: url(font.ttf); }"
+      "@font-face { font-family: vjpflhpsq; font-weight: bold; font-style: italic; "
+      "src: url(font.ttf); }";
+  struct Source {
+    const std::string* css;
+  } source{&css};
+  const auto chunks = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<Source*>(raw)->css;
+    for (size_t i = 0; i < text.size(); ++i)
+      if (!consume(context, reinterpret_cast<const uint8_t*>(text.data() + i), 1)) return false;
+    return true;
+  };
+  ASSERT_EQ(parser.loadFromChunks(chunks, &source, "OPS/a/"), CssParser::ParseResult::Complete);
+  ASSERT_EQ(parser.loadFromChunks(chunks, &source, "OPS/b/"), CssParser::ParseResult::Complete);
+  const auto* table = parser.publisherFonts();
+  ASSERT_NE(table, nullptr);
+  ASSERT_EQ(table->familyCount(), 2);
+  ASSERT_EQ(table->faceCount(), 4);
+  const auto a = parser.resolveStyle("p", "a");
+  const auto b = parser.resolveStyle("p", "b");
+  EXPECT_TRUE(a.hasFontFamily());
+  EXPECT_TRUE(b.hasFontFamily());
+  EXPECT_NE(a.fontFamily, b.fontFamily);
+  EXPECT_EQ(table->findFamily("HZKVWRSJI"), a.fontFamily);
+  EXPECT_EQ(table->findFamily("vjpflhpsq"), b.fontFamily);
+  EXPECT_EQ(table->path(*table->face(0)), "OPS/a/font.ttf");
+  EXPECT_EQ(table->path(*table->face(2)), "OPS/b/font.ttf");
+  EXPECT_EQ(table->face(1)->style, 3);
+}
+
+TEST_F(CssParserTest, PublisherCollectionSkipsUnsupportedSourcesAndMarksOversizePartial) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: url(font.woff2), url(https://x/font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.publisherFonts(), nullptr);
+  const std::string oversized = "@font-face { font-family: A; src: url(" + std::string(1100, 'a') + "); }";
+  EXPECT_EQ(loadCss(parser, oversized), CssParser::ParseResult::Partial);
+  EXPECT_FALSE(parser.saveToCache(true));
+}
+
+TEST_F(CssParserTest, PublisherGenericFamiliesOverrideAnInheritedPublisherFamily) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".named { font-family: \"A, B\", serif; } .generic { font-family: serif; }"),
+            CssParser::ParseResult::Complete);
+  const auto named = parser.resolveStyle("p", "named");
+  const auto generic = parser.resolveStyle("p", "generic");
+  ASSERT_TRUE(named.hasFontFamily());
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  EXPECT_EQ(parser.publisherFonts()->family(named.fontFamily), "A, B");
+  EXPECT_TRUE(generic.hasFontFamily());
+  EXPECT_EQ(generic.fontFamily, 0);
+  auto inherited = named;
+  inherited.applyOver(generic);
+  EXPECT_EQ(inherited.fontFamily, 0);
+}
+
+TEST_F(CssParserTest, PublisherFaceUsesSupportedRelativeFallback) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, "@font-face { font-family: A; src: URL(font.woff2), URL(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  ASSERT_EQ(parser.publisherFonts()->faceCount(), 1);
+  EXPECT_EQ(parser.publisherFonts()->path(*parser.publisherFonts()->face(0)), "font.ttf");
+}

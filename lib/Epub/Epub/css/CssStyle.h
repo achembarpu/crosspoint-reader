@@ -121,6 +121,7 @@ struct CssPropertyFlags {
   uint16_t floatLeft : 1;
   uint16_t initialLetter : 1;
   uint16_t whiteSpace : 1;
+  uint16_t fontFamily : 1;
 
   CssPropertyFlags()
       : textAlign(0),
@@ -153,18 +154,19 @@ struct CssPropertyFlags {
         shaded(0),
         floatLeft(0),
         initialLetter(0),
-        whiteSpace(0) {}
+        whiteSpace(0),
+        fontFamily(0) {}
 
   [[nodiscard]] bool anySet() const {
     return textAlign || fontStyle || fontWeight || textDecoration || textIndent || marginTop || marginBottom ||
            marginLeft || marginRight || paddingTop || paddingBottom || paddingLeft || paddingRight || imageHeight ||
            imageWidth || display || direction || verticalAlign || listStyleType || fontSize || smallCaps ||
            pageBreakBefore || pageBreakAfter || borderTop || borderRight || borderBottom || borderLeft || shaded ||
-           floatLeft || initialLetter || whiteSpace;
+           floatLeft || initialLetter || whiteSpace || fontFamily;
   }
 };
 
-// Cache serializes defined flags as uint32_t with bit indices 0..30.
+// The current cache serializes flags 0..30; fontFamily is not published yet.
 static_assert(sizeof(CssPropertyFlags) <= sizeof(uint32_t),
               "CssPropertyFlags exceeds 32 bits; update cache read/write in CssParser.cpp");
 static_assert(sizeof(CssPropertyFlags) * 8 >= 31,
@@ -179,6 +181,7 @@ struct CssStyle {
   CssFontWeight fontWeight = CssFontWeight::Normal;
   CssTextDecoration textDecoration = CssTextDecoration::None;
   CssTextDirection direction = CssTextDirection::Ltr;
+  uint8_t fontFamily = 0;  // Exact family-table index, scoped to a CSS generation.
 
   CssLength textIndent;     // First-line indent (deferred resolution)
   CssLength marginTop;      // Vertical spacing before block
@@ -342,10 +345,15 @@ struct CssStyle {
       initialLetter = base.initialLetter;
       defined.initialLetter = 1;
     }
+    if (base.defined.fontFamily) {
+      fontFamily = base.fontFamily;
+      defined.fontFamily = 1;
+    }
   }
 
   [[nodiscard]] bool hasTextAlign() const { return defined.textAlign; }
   [[nodiscard]] bool hasFontStyle() const { return defined.fontStyle; }
+  [[nodiscard]] bool hasFontFamily() const { return defined.fontFamily; }
   [[nodiscard]] bool hasFontWeight() const { return defined.fontWeight; }
   [[nodiscard]] bool hasTextDecoration() const { return defined.textDecoration; }
   [[nodiscard]] bool hasTextIndent() const { return defined.textIndent; }

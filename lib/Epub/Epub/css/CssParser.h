@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "CssStyle.h"
+#include "PublisherFontTable.h"
 
 /**
  * Lightweight CSS parser for EPUB stylesheets
@@ -90,11 +91,18 @@ class CssParser {
    * @param source Open file handle to read from
    * @return Complete unless bounded storage stopped rule growth or the source was invalid
    */
-  ParseResult loadFromStream(HalFile& source);
+  ParseResult loadFromStream(HalFile& source, std::string_view baseDir = {});
   using ChunkConsumer = bool (*)(void* context, const uint8_t* bytes, size_t size);
   using ChunkProducer = bool (*)(void* context, ChunkConsumer consume, void* consumerContext);
   // Producer failure is an error even if some complete rules were parsed.
-  ParseResult loadFromChunks(ChunkProducer producer, void* producerContext);
+  ParseResult loadFromChunks(ChunkProducer producer, void* producerContext, std::string_view baseDir = {});
+
+  // Collection remains opt-in until the checked v23 payload is wired up.
+  void enablePublisherFontCollection() {
+    collectPublisherFonts_ = true;
+    validatedGenerationValid_ = false;
+  }
+  const PublisherFontTable* publisherFonts() const { return publisherFonts_.get(); }
 
   /**
    * Look up the style for an HTML element, merging every matching rule in specificity order.
@@ -145,6 +153,7 @@ class CssParser {
     styleCount_ = styleCapacity_ = 0;
     ruleGrowthStopped_ = false;
     hasIdRules_ = hasCompoundRules_ = hasContextualRules_ = hasFirstLetterRules_ = false;
+    publisherFonts_.reset();
   }
 
   /**
@@ -226,6 +235,10 @@ class CssParser {
   bool hasFirstLetterRules_ = false;
 
   std::string cachePath;
+  bool collectPublisherFonts_ = false;
+  std::unique_ptr<PublisherFontTable> publisherFonts_;
+  void parsePublisherDeclaration(std::string_view decl, CssStyle& style);
+  void parsePublisherFace(std::string_view declarations, std::string_view baseDir);
   mutable CacheGeneration validatedGeneration_{};
   mutable bool validatedGenerationValid_ = false;
 
