@@ -4,6 +4,7 @@
 #include <HalStorage.h>  // HalFile (kept open for streamed TTFs)
 #include <SdCardFontManager.h>
 #include <SdCardFontRegistry.h>
+#include <ShapedFontManifest.h>
 #include <VectorFontSupport.h>
 
 #if CROSSPOINT_VECTOR_FONTS
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,7 @@ class SdCardFontSystem {
   /// Resolve an SD card font ID from family name + reader point size.
   /// Returns 0 if not found. Used by CrossPointSettings::getReaderFontId().
   int resolveFontId(const char* familyName, uint8_t pointSize) const;
+  shapedFontManifest::ResolveResult prepareShapedFace(int fontId, uint8_t style, shapedFontIdentity::Digest& digest);
 
   /// Access the registry (e.g. for settings UI to enumerate available fonts).
   const SdCardFontRegistry& registry() const { return registry_; }
@@ -139,6 +142,8 @@ class SdCardFontSystem {
 
   // Active TTF font (at most one reader-size vector family loaded at a time).
   std::unique_ptr<TtfEpdFont> ttf_;
+  std::recursive_mutex ttfGenerationMutex_;
+  bool preparingTtfGeneration_ = false;  // protected by ttfGenerationMutex_
   // Up to 4 style sources: 0=regular (required), 1=bold, 2=italic, 3=bold-italic.
   TtfSource ttfSources_[4];
   std::string ttfFamily_;     // loaded vector family name ("" = none)

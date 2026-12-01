@@ -329,6 +329,13 @@ bool GfxRenderer::shapedFaceIdentity(const int fontId, const EpdFontFamily::Styl
   return sd != sdCardFonts_.end() && sd->second && sd->second->shapedFaceIdentity(out);
 }
 
+shapedFontManifest::ResolveResult GfxRenderer::prepareShapedFace(int fontId, uint8_t style,
+                                                                 shapedFontIdentity::Digest& out) const {
+  if (style > 3 || !ensureFontLoaded(fontId) || !fontVariantProvider_.prepareShaped)
+    return shapedFontManifest::ResolveResult::Unavailable;
+  return fontVariantProvider_.prepareShaped(fontVariantProvider_.ctx, fontId, style, out);
+}
+
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   auto result = fontMap.insert({fontId, font});
   if (!result.second) {

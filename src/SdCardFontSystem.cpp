@@ -81,7 +81,9 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
     fcm->setReleaseCallback(
         [](void* ctx) {
           auto* self = static_cast<SdCardFontSystem*>(ctx);
-          if (self->renderer_) self->clearTtfVariants(*self->renderer_);
+          std::unique_lock<std::recursive_mutex> lock(self->ttfGenerationMutex_, std::try_to_lock);
+          if (lock.owns_lock() && self->renderer_ && !self->preparingTtfGeneration_)
+            self->clearTtfVariants(*self->renderer_);
         },
         this);
   }
@@ -92,6 +94,9 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
     return static_cast<SdCardFontSystem*>(ctx)->resolveVariant(fontId, scale);
   };
   provider.load = [](void* ctx, const int fontId) { return static_cast<SdCardFontSystem*>(ctx)->loadVariant(fontId); };
+  provider.prepareShaped = [](void* ctx, int fontId, uint8_t style, shapedFontIdentity::Digest& digest) {
+    return static_cast<SdCardFontSystem*>(ctx)->prepareShapedFace(fontId, style, digest);
+  };
   renderer.setFontVariantProvider(provider);
 
   // Register this system as the SD font ID resolver in settings.
@@ -213,6 +218,38 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer) {
     LOG_DBG("SDFS", "SD font family not found: %s (clearing)", wantedFamily);
     SETTINGS.clearSdFontFamily();
   }
+}
+
+shapedFontManifest::ResolveResult SdCardFontSystem::prepareShapedFace(int fontId, uint8_t style,
+                                                                      shapedFontIdentity::Digest& digest) {
+  using shapedFontManifest::ResolveResult;
+  HalStorage::ExclusiveStorage lock;
+  if (!renderer_ || style > 3 || registryDirty_.load(std::memory_order_acquire)) return ResolveResult::Unavailable;
+#if CROSSPOINT_VECTOR_FONTS
+  const auto found = renderer_->getTtfFonts().find(fontId);
+  if (found != renderer_->getTtfFonts().end()) {
+    bool owned = ttf_ && fontId == ttfFontId_ && found->second == ttf_.get();
+    for (size_t i = 0; i < ttfUi_.size() && i < ttfUiIds_.size(); ++i)
+      owned = owned || (fontId == ttfUiIds_[i] && found->second == ttfUi_[i].get());
+    for (const auto& variant : ttfVariants_)
+      owned = owned || (fontId == variant.fontId && found->second == variant.font.get());
+    // Publisher faces do not yet have a cold resolver or source ownership.
+    if (!owned) return ResolveResult::Unavailable;
+    shapedFontIdentity::Digest regular{}, selected{};
+    if (!refreshTtfForShaping(style, regular, selected)) return ResolveResult::Unavailable;
+    digest = selected;
+    return ResolveResult::Available;
+  }
+#endif
+  switch (manager_.refreshForShaping(fontId, *renderer_, digest)) {
+    case SdCardFontManager::ShapeRefresh::Ready:
+      return ResolveResult::Available;
+    case SdCardFontManager::ShapeRefresh::Changed:
+      return ResolveResult::Changed;
+    case SdCardFontManager::ShapeRefresh::Unavailable:
+      return ResolveResult::Unavailable;
+  }
+  return ResolveResult::Unavailable;
 }
 
 void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
@@ -401,7 +438,15 @@ int SdCardFontSystem::resolveFontId(const char* familyName, uint8_t /*pointSize*
 
 bool SdCardFontSystem::refreshTtfForShaping(uint8_t style, shapedFontIdentity::Digest& regularDigest,
                                             shapedFontIdentity::Digest& styleDigest) {
-  if (!renderer_ || !ttf_ || ttfUi_.size() != ttfUiIds_.size()) return false;
+  std::unique_lock<std::recursive_mutex> generationLock(ttfGenerationMutex_, std::try_to_lock);
+  if (!generationLock.owns_lock() || !renderer_ || !ttf_ || ttfUi_.size() != ttfUiIds_.size() ||
+      preparingTtfGeneration_)
+    return false;
+  struct Preparing {
+    bool& flag;
+    explicit Preparing(bool& value) : flag(value) { flag = true; }
+    ~Preparing() { flag = false; }
+  } preparing(preparingTtfGeneration_);
   const size_t count = ttfUi_.size() + ttfVariants_.size();
   if (count > TtfEpdFont::MAX_SHAPED_VARIANTS) return false;
   HalStorage::ExclusiveStorage lock;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ShapedFontManifest.h>
+
 #include <cmath>
 
 // Sized variants of the reader font (built-in, installed .cpfont, or vector).
@@ -9,6 +11,9 @@ struct FontVariantProvider {
   void* ctx = nullptr;
   int (*resolve)(void* ctx, int fontId, float scale) = nullptr;
   bool (*load)(void* ctx, int fontId) = nullptr;
+  // Called at a quiescent reader boundary before shaping or cache selection.
+  shapedFontManifest::ResolveResult (*prepareShaped)(void* ctx, int fontId, uint8_t style,
+                                                     shapedFontIdentity::Digest& digest) = nullptr;
 
   int resolveFont(const int fontId, const float scale) const {
     // Keep small CSS size adjustments from selecting a different font size.
