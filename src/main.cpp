@@ -418,7 +418,8 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
   if (powerManager.getBatteryPercentage() < 20) return;
   // Sleep can be the first WiFi use since boot or deep-sleep wake.
   WIFI_STORE.loadFromFile();
-  const auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+  auto cred = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
+  if (!cred && WIFI_STORE.getCredentialCount() == 1) cred = WIFI_STORE.getCredentialAt(0);
   if (!cred) return;
 
   GUI.drawPopup(renderer, tr(STR_CONNECTING_SAVED_WIFI));
