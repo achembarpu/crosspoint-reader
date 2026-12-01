@@ -136,6 +136,11 @@ class ZipFile {
   bool isOpen() const { return !!file; }
   bool open();
   bool close();
+  // Preserve fresh-open lookup order when an archive contains duplicate names.
+  void restartMemberSearch() {
+    lastCentralDirPosValid = false;
+    lastLookupValid = false;
+  }
   bool getInflatedFileSize(const char* filename, size_t* size);
   // The index and scratchDirectory must outlive this ZipFile's use of them.
   void enableSizeIndex(SizeIndex& index, const std::string& scratchDirectory) {
