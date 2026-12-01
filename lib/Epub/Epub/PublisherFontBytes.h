@@ -13,9 +13,9 @@
 // This helper reads a single source without replacing an earlier result on
 // failure. The owner accounts for every retained capacity across all faces.
 namespace publisherFontBytes {
-constexpr size_t MAX_FACE_BYTES = 4 * 1024 * 1024;
-constexpr size_t MAX_RESIDENT_BYTES = 4 * 1024 * 1024;
-constexpr size_t PSRAM_HEADROOM = 512 * 1024;
+constexpr size_t MAX_FACE_BYTES = 2 * 1024 * 1024;
+constexpr size_t MAX_RESIDENT_BYTES = 2 * 1024 * 1024;
+constexpr size_t PSRAM_HEADROOM = 2 * 1024 * 1024;
 constexpr size_t INITIAL_UNKNOWN_BYTES = 4096;
 
 struct Buffer {

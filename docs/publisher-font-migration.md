@@ -48,12 +48,12 @@ actual selected source. Old v78/v79 and previous v80 layouts are retained for sa
 recovery. Future Indic shaping must not accept cached publisher glyphs until its
 cold resolver verifies and pins the exact generation-bound source face.
 
-The source-buffer helper limits any face to 4 MiB and the sum of retained
-publisher source allocation capacities to 4 MiB. Up to 32 declared faces can
-share that budget. It reserves 512 KiB of reported free PSRAM and requires a
-large enough contiguous block before each allocation. Protected sources with
-unknown plaintext size start at 4 KiB and double up to the cap, releasing one
-attempt before the next; all limits and read failures remain retryable and
+The source-buffer helper limits any face to 2 MiB and the sum of retained
+publisher source allocation capacities to 2 MiB. Up to 32 declared faces can
+share that budget. It requires 2 MiB of reported free PSRAM to remain after
+each allocation, as well as a large enough contiguous block. Protected sources with
+unknown plaintext size start at the larger of the hint or 4 KiB and double up
+to the cap, releasing one attempt before the next; all limits and read failures remain retryable and
 leave a previous buffer intact. These are source-buffer limits, not a limit on
 other resident fonts, glyph caches, the layout engine, or the largest free
 block after later allocations. The future owner must count every live capacity,
@@ -61,9 +61,12 @@ including sources pinned by cached pages, and bound its font variants too.
 For the existing 4 KiB ZIP streaming chunks, ordinary deflate also uses two
 4 KiB I/O buffers, an approximately 8 KiB inflater state, and a 32 KiB window;
 the latter two may use already-claimed build scratch. Protected ZIP/decrypt
-allocations and actual coexistence on Picco still need measurement. A 512 KiB
-headroom is a guard, not a guarantee of successful later rendering. An oversized
-or unavailable source stops layout; it does not silently select a fallback.
+allocations and actual coexistence on Picco still need measurement. The 2 MiB
+headroom is a conservative guard, not a guarantee of successful later
+rendering. An oversized or unavailable source stops layout; it does not silently select a fallback.
+The reader must retain the saved position and allow embedded styles to be
+disabled, so a failed load cannot strand the user. C3 must compile this path
+out along with the vector renderer.
 
 Host tests cover exact-name hash collisions, bounded storage and allocation
 failure, source-relative paths, a checked v23 round trip, malformed references,

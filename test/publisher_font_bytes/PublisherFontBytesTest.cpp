@@ -111,7 +111,7 @@ TEST_F(PublisherFontBytesTest, OversizeAndFailedProtectedStreamsRemainUnavailabl
 TEST_F(PublisherFontBytesTest, FourResidentFacesShareOneBudgetAndFifthCannotDisplaceThem) {
   using namespace publisherFontBytes;
   std::array<Buffer, 4> faces;
-  std::vector<uint8_t> plain(1024 * 1024, 0x31);
+  std::vector<uint8_t> plain(512 * 1024, 0x31);
   auto source = [&](Print& sink) { return sink.write(plain.data(), plain.size()) == plain.size(); };
   size_t resident = 0;
   for (auto& face : faces) {
