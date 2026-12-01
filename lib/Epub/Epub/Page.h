@@ -126,7 +126,6 @@ class PageBorderBox final : public PageElement {
 // cached display glyphs or renderable page object.
 struct PageRecoveryPosition {
   uint32_t visibleTextOffset = 0;
-  bool fromSectionBuild = false;  // In-memory provenance; never serialized.
   bool startsWithImage = false;
   std::optional<ImageSourcePosition> image;
 };
@@ -147,6 +146,7 @@ class Page {
   // build LUT or the on-disk LUT while the page file is already open, so the reader can persist
   // progress without a second section-file open per page turn.
   uint32_t visibleTextOffset = 0;
+  bool fromSectionBuild = false;  // In-memory provenance; never serialized.
 
   [[nodiscard]] bool addFootnote(const char* number, const char* href) {
     if (footnotes.size() >= MAX_FOOTNOTES_PER_PAGE) return true;  // Existing per-page cap
