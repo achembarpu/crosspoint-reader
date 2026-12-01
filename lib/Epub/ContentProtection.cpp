@@ -104,8 +104,15 @@ std::unique_ptr<ContentDecryptor> openProtectedBook(const std::string& epubPath,
   LOG_INF("CPRO", "open: free=%u max_block=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
   // The reader's ZIP lookup scans without retaining a directory index.
-  size_t manifestSize = 0;
-  if (!ZipFile(epubPath).getInflatedFileSize("META-INF/encryption.xml", &manifestSize)) return nullptr;
+  switch (ZipFile(epubPath).findUniqueEntry("META-INF/encryption.xml")) {
+    case ZipFile::EntryPresence::Missing:
+      return nullptr;
+    case ZipFile::EntryPresence::Unavailable:
+      err = "cannot inspect encryption manifest";
+      return nullptr;
+    case ZipFile::EntryPresence::Present:
+      break;
+  }
   {
     EncryptionManifestProbe manifest;
     if (!manifest.setup() || !ZipFile(epubPath).readFileToStream("META-INF/encryption.xml", manifest, 512) ||

@@ -1155,3 +1155,144 @@ TEST_F(ZipFileTest, SharedArchiveRestartMatchesFreshDuplicateSelectionAndPropaga
   HalFile::failNextClose = true;
   EXPECT_FALSE(zip.close());
 }
+
+TEST_F(ZipFileTest, UniqueEntryDistinguishesAbsencePresenceAndDuplicates) {
+  constexpr auto name = "META-INF/encryption.xml";
+  ZipBuilder builder;
+  builder.addStored("other", "data").addStored(name, "manifest").withDigitalSignature("signature");
+  install(builder);
+  ZipFile zip(path);
+  EXPECT_EQ(zip.findUniqueEntry(name), ZipFile::EntryPresence::Present);
+  EXPECT_EQ(zip.findUniqueEntry("missing"), ZipFile::EntryPresence::Missing);
+  ZipBuilder duplicate;
+  duplicate.addStored(name, "first").addStored(name, "second");
+  install(duplicate);
+  ZipFile duplicateZip(path);
+  EXPECT_EQ(duplicateZip.findUniqueEntry(name), ZipFile::EntryPresence::Unavailable);
+}
+
+TEST_F(ZipFileTest, UniqueEntryRejectsCorruptDirectoryEvenAfterFindingEntry) {
+  constexpr auto name = "META-INF/encryption.xml";
+  ZipBuilder builder;
+  builder.addStored(name, "manifest").addStored("other", "data");
+  auto bytes = builder.build();
+  bytes[builder.centralDirOffset + 46 + strlen(name)] = 0;
+  Storage.setFile(path, bytes);
+  ZipFile corrupt(path);
+  EXPECT_EQ(corrupt.findUniqueEntry(name), ZipFile::EntryPresence::Unavailable);
+  bytes = builder.build();
+  bytes[bytes.size() - 12] = 1;  // EOCD entry count disagrees with the directory.
+  bytes[bytes.size() - 11] = 0;
+  Storage.setFile(path, bytes);
+  ZipFile wrongCount(path);
+  EXPECT_EQ(wrongCount.findUniqueEntry(name), ZipFile::EntryPresence::Unavailable);
+  bytes = builder.build();
+  bytes[bytes.size() - 10] -= 1;  // Truncate the declared central directory.
+  Storage.setFile(path, bytes);
+  ZipFile truncated(path);
+  EXPECT_EQ(truncated.findUniqueEntry(name), ZipFile::EntryPresence::Unavailable);
+}
+
+TEST_F(ZipFileTest, UniqueEntryPropagatesEveryReadSeekAndCloseFailure) {
+  ZipBuilder builder;
+  for (int i = 0; i < 50; ++i) builder.addStored("chapter" + std::to_string(i), "text");
+  auto bytes = builder.build();
+  Storage.setFile(path, bytes);
+  ZipFile baseline(path);
+  ASSERT_EQ(baseline.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Missing);
+  const size_t reads = HalFile::readCalls, seeks = HalFile::seekCalls;
+  for (size_t n = 1; n <= reads; ++n) {
+    Storage.setFile(path, bytes);
+    HalFile::failReadCall = n;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable) << n;
+    Storage.setFile(path, bytes);
+    HalFile::shortReadCall = n;
+    ZipFile shortRead(path);
+    EXPECT_EQ(shortRead.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable) << n;
+  }
+  for (size_t n = 1; n <= seeks; ++n) {
+    Storage.setFile(path, bytes);
+    HalFile::failSeekCall = n;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable) << n;
+  }
+  Storage.setFile(path, bytes);
+  HalFile::failNextClose = true;
+  ZipFile failedClose(path);
+  EXPECT_EQ(failedClose.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable);
+}
+
+TEST_F(ZipFileTest, UniqueEntryBatchesCompactAndSkipsWideNonmatchingRecords) {
+  for (size_t extra : {0u, 1024u}) {
+    ZipBuilder builder;
+    for (int i = 0; i < 500; ++i) builder.addStored("chapter" + std::to_string(i), "", std::string(extra, 'x'));
+    install(builder);
+    ZipFile zip(path);
+    EXPECT_EQ(zip.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Missing);
+    if (extra == 0) {
+      EXPECT_LT(HalFile::readCalls, 200u);
+      EXPECT_LE(HalFile::seekCalls, 4u);
+    } else {
+      EXPECT_LE(HalFile::readCalls, 502u);
+      EXPECT_LE(HalFile::readBytes, 500u * 46u + 512u);
+    }
+  }
+}
+
+TEST_F(ZipFileTest, UniqueEntryChecksZip64EndRecordsAndFullEntryCount) {
+  ZipBuilder builder;
+  for (int i = 0; i < 65535; ++i) builder.addStored("x" + std::to_string(i), "");
+  builder.addStored("META-INF/encryption.xml", "manifest");
+  auto bytes = builder.build();
+  const size_t oldEnd = bytes.size() - 22;
+  const uint32_t directorySize = static_cast<uint32_t>(oldEnd - builder.centralDirOffset);
+  std::vector<uint8_t> records;
+  const auto put64 = [&](uint64_t value) {
+    putLe32(records, static_cast<uint32_t>(value));
+    putLe32(records, static_cast<uint32_t>(value >> 32));
+  };
+  putLe32(records, 0x06064b50);
+  put64(44);
+  putLe16(records, 45);
+  putLe16(records, 45);
+  putLe32(records, 0);
+  putLe32(records, 0);
+  put64(65536);
+  put64(65536);
+  put64(directorySize);
+  put64(builder.centralDirOffset);
+  putLe32(records, 0x07064b50);
+  putLe32(records, 0);
+  put64(oldEnd);
+  putLe32(records, 1);
+  bytes.insert(bytes.begin() + oldEnd, records.begin(), records.end());
+  const size_t end = bytes.size() - 22;
+  bytes[end + 8] = bytes[end + 9] = bytes[end + 10] = bytes[end + 11] = 0xff;
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  EXPECT_EQ(zip.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Present);
+  EXPECT_EQ(zip.findUniqueEntry("not-present"), ZipFile::EntryPresence::Missing);
+  for (size_t readOffset : {oldEnd, oldEnd + 56}) {
+    Storage.setFile(path, bytes);
+    HalFile::failReadOffset = readOffset;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable);
+  }
+  bytes[oldEnd + 32] = 1;  // A false ZIP64 entry count must fail closed.
+  Storage.setFile(path, bytes);
+  ZipFile wrongCount(path);
+  EXPECT_EQ(wrongCount.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Unavailable);
+}
+
+TEST_F(ZipFileTest, UniqueEntryRechecksReplacedArchiveOnReopen) {
+  ZipBuilder absent;
+  absent.addStored("other", "data");
+  install(absent);
+  ZipFile zip(path);
+  ASSERT_EQ(zip.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Missing);
+  ZipBuilder present;
+  present.addStored("different", "more data").addStored("META-INF/encryption.xml", "manifest");
+  install(present);
+  EXPECT_EQ(zip.findUniqueEntry("META-INF/encryption.xml"), ZipFile::EntryPresence::Present);
+}

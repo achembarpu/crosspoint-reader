@@ -90,6 +90,8 @@ class ZipFile {
     uint32_t centralDirSize;
     uint16_t totalEntries;
     bool isSet;
+    bool checkedEndRecord;
+    uint64_t endRecordOffset;
   };
 
   static uint64_t fnvHash64(const char* s, size_t len) {
@@ -104,7 +106,7 @@ class ZipFile {
  private:
   const std::string& filePath;
   HalFile file;
-  ZipDetails zipDetails = {0, 0, 0, false};
+  ZipDetails zipDetails = {};
 
   // Cursor for sequential central-dir scanning optimization
   uint32_t lastCentralDirPos = 0;
@@ -142,6 +144,9 @@ class ZipFile {
     lastLookupValid = false;
   }
   bool getInflatedFileSize(const char* filename, size_t* size);
+  enum class EntryPresence { Missing, Present, Unavailable };
+  // Checks the whole directory and rejects duplicate names and I/O errors.
+  EntryPresence findUniqueEntry(const char* filename);
   // The index and scratchDirectory must outlive this ZipFile's use of them.
   void enableSizeIndex(SizeIndex& index, const std::string& scratchDirectory) {
     index.scratchDirectory = &scratchDirectory;

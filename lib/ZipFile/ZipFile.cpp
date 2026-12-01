@@ -39,6 +39,12 @@ uint32_t readLe32(const uint8_t* bytes) {
   return value;
 }
 
+uint64_t readLe64(const uint8_t* bytes) {
+  uint64_t value;
+  memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
 // Read directory records sequentially, retaining the bytes between headers.
 // Large names and extra fields can still be skipped without reading them.
 template <size_t BufferSize>
@@ -648,6 +654,92 @@ bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& 
   return found;
 }
 
+ZipFile::EntryPresence ZipFile::findUniqueEntry(const char* filename) {
+  const bool owned = !isOpen();
+  if (owned && !open()) return EntryPresence::Unavailable;
+  if (owned) zipDetails.isSet = false;  // A closed archive may have been replaced.
+
+  const auto scan = [&]() -> EntryPresence {
+    if (!filename || !loadZipDetails()) return EntryPresence::Unavailable;
+    const uint64_t end = static_cast<uint64_t>(zipDetails.centralDirOffset) + zipDetails.centralDirSize;
+    if (!zipDetails.checkedEndRecord || end > zipDetails.endRecordOffset || end > file.size() || end > UINT32_MAX)
+      return EntryPresence::Unavailable;
+    uint64_t expectedEntries = zipDetails.totalEntries;
+    if (end != zipDetails.endRecordOffset) {
+      // A ZIP64 end record and locator may separate the directory and EOCD.
+      constexpr size_t locatorSize = 20, zip64Size = 56;
+      if (zipDetails.totalEntries != UINT16_MAX || zipDetails.endRecordOffset - end < locatorSize + zip64Size)
+        return EntryPresence::Unavailable;
+      uint8_t locator[locatorSize], zip64[zip64Size];
+      const uint64_t locatorPos = zipDetails.endRecordOffset - locatorSize;
+      if (!file.seek(static_cast<size_t>(locatorPos)) || file.read(locator, locatorSize) != locatorSize ||
+          readLe32(locator) != 0x07064b50 || readLe32(locator + 4) != 0 || readLe32(locator + 16) != 1)
+        return EntryPresence::Unavailable;
+      const uint64_t zip64Pos = readLe64(locator + 8);
+      if (zip64Pos != end || zip64Pos > locatorPos || locatorPos - zip64Pos < zip64Size ||
+          !file.seek(static_cast<size_t>(zip64Pos)) || file.read(zip64, zip64Size) != zip64Size ||
+          readLe32(zip64) != 0x06064b50 || readLe64(zip64 + 4) < zip64Size - 12 ||
+          readLe64(zip64 + 4) != locatorPos - zip64Pos - 12 || readLe32(zip64 + 16) != 0 || readLe32(zip64 + 20) != 0 ||
+          readLe64(zip64 + 24) != readLe64(zip64 + 32) || readLe64(zip64 + 32) < UINT16_MAX ||
+          readLe64(zip64 + 40) != zipDetails.centralDirSize || readLe64(zip64 + 48) != zipDetails.centralDirOffset)
+        return EntryPresence::Unavailable;
+      expectedEntries = readLe64(zip64 + 32);
+    }
+    uint64_t offset = zipDetails.centralDirOffset;
+    CentralDirectoryReader<255> reader(file, static_cast<size_t>(offset), static_cast<size_t>(end));
+    const size_t wantedLen = strlen(filename);
+    bool found = false;
+    bool previousCompact = false;
+    bool readAhead = false;
+    uint32_t entries = 0;
+    while (offset < end) {
+      if (end - offset < CENTRAL_HEADER_BYTES) {
+        uint8_t signature[6];
+        if (end - offset < sizeof(signature) || !file.seek(static_cast<size_t>(offset)) ||
+            file.read(signature, sizeof(signature)) != static_cast<int>(sizeof(signature)) ||
+            readLe32(signature) != CENTRAL_DIGITAL_SIGNATURE ||
+            offset + sizeof(signature) + readLe16(signature + 4) != end)
+          return EntryPresence::Unavailable;
+        offset = end;
+        break;
+      }
+      const uint8_t* header = reader.header(false, !readAhead);
+      if (!header) return EntryPresence::Unavailable;
+      const uint32_t signature = readLe32(header);
+      if (signature == CENTRAL_DIGITAL_SIGNATURE) {
+        if (offset + 6 + readLe16(header + 4) != end) return EntryPresence::Unavailable;
+        offset = end;
+        break;
+      }
+      if (signature != CENTRAL_HEADER_SIGNATURE) return EntryPresence::Unavailable;
+      const size_t nameLen = readLe16(header + 28);
+      const size_t padding = readLe16(header + 30) + readLe16(header + 32);
+      const size_t recordSize = CENTRAL_HEADER_BYTES + nameLen + padding;
+      if (recordSize > end - offset) return EntryPresence::Unavailable;
+      const bool compact = recordSize < decltype(reader)::BUFFER_SIZE;
+      readAhead = previousCompact && compact;
+      previousCompact = compact;
+      if (nameLen == wantedLen) {
+        bool matches = false;
+        if (!reader.compareName(filename, nameLen, matches) || (matches && found)) return EntryPresence::Unavailable;
+        found |= matches;
+      } else if (compact && readAhead) {
+        if (!reader.name(nameLen, false)) return EntryPresence::Unavailable;
+      } else {
+        reader.advance(nameLen);
+      }
+      reader.advance(padding);
+      offset += recordSize;
+      ++entries;
+    }
+    if (entries != expectedEntries) return EntryPresence::Unavailable;
+    return found ? EntryPresence::Present : EntryPresence::Missing;
+  };
+  const EntryPresence result = scan();
+  if (owned && !close()) return EntryPresence::Unavailable;
+  return result;
+}
+
 bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
   const ScopedOpenClose zip{*this};
   if (!zip || !loadZipDetails()) return false;
@@ -746,6 +838,9 @@ bool ZipFile::loadZipDetails() {
     zipDetails.totalEntries = readLe16(footer + 10);
     zipDetails.centralDirSize = readLe32(footer + 12);
     zipDetails.centralDirOffset = readLe32(footer + 16);
+    zipDetails.endRecordOffset = fileSize - sizeof(footer);
+    zipDetails.checkedEndRecord = readLe16(footer + 4) == 0 && readLe16(footer + 6) == 0 &&
+                                  readLe16(footer + 8) == readLe16(footer + 10) && readLe16(footer + 20) == 0;
     zipDetails.isSet = true;
     return true;
   }
@@ -787,6 +882,10 @@ bool ZipFile::loadZipDetails() {
   zipDetails.totalEntries = readLe16(&buffer[foundOffset + 10]);
   zipDetails.centralDirSize = readLe32(&buffer[foundOffset + 12]);
   zipDetails.centralDirOffset = readLe32(&buffer[foundOffset + 16]);
+  zipDetails.endRecordOffset = fileSize - scanRange + foundOffset;
+  zipDetails.checkedEndRecord = readLe16(&buffer[foundOffset + 4]) == 0 && readLe16(&buffer[foundOffset + 6]) == 0 &&
+                                readLe16(&buffer[foundOffset + 8]) == readLe16(&buffer[foundOffset + 10]) &&
+                                zipDetails.endRecordOffset + 22 + readLe16(&buffer[foundOffset + 20]) == fileSize;
   zipDetails.isSet = true;
 
   free(buffer);
