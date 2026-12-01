@@ -35,6 +35,7 @@
 #include "network/BundleStaging.h"
 #include "network/HttpDownloader.h"
 #include "network/PluginBundleInstall.h"
+#include "network/PluginWebMetadata.h"
 #include "network/ProtectedPaths.h"
 #include "network/SafeDownloadFile.h"
 #include "util/BookCacheUtils.h"
@@ -56,6 +57,36 @@ using pluginhttp::urlEncodeQuery;
 using pluginhttp::variantToString;
 
 namespace {
+std::string httpStatusDetail(const int status) {
+  char code[16];
+  snprintf(code, sizeof(code), "HTTP %d", status);
+  return code;
+}
+
+std::string httpFailureDetail(const int status, const String& body) {
+  std::string detail = httpStatusDetail(status);
+  JsonDocument filter;
+  filter["error"] = true;
+  filter["message"] = true;
+  PluginWebMetadata::BudgetAllocator allocator(8192);
+  JsonDocument doc(&allocator);
+  if (deserializeJson(doc, body, DeserializationOption::Filter(filter)) != DeserializationError::Ok || doc.overflowed())
+    return detail;
+  const char* reason = doc["error"] | "";
+  if (*reason == '\0') reason = doc["message"] | "";
+  constexpr size_t MAX_REASON = 120;
+  size_t len = strnlen(reason, MAX_REASON + 1);
+  if (len > MAX_REASON) {
+    len = MAX_REASON;
+    while (len > 0 && (static_cast<unsigned char>(reason[len]) & 0xC0) == 0x80) --len;
+  }
+  if (len) {
+    detail += ": ";
+    detail.append(reason, len);
+  }
+  return detail;
+}
+
 constexpr size_t MAX_MANIFEST_SIZE = 8 * 1024;
 // In-DRAM responses (auth, download-url hops) are small; the cap bounds a
 // misbehaving server, not normal use.
@@ -1271,6 +1302,7 @@ void PluginCatalogActivity::downloadItem(const int itemIndex) {
     std::vector<Item>().swap(items);
   }
   requestUpdateAndWait();
+  downloadFailure.clear();
   const auto result = manifest.isBundle() && !item.files.empty() ? downloadBundle(item) : downloadBook(item);
   session.reset();
   const std::string selectedId = std::move(item.id);
@@ -1293,7 +1325,13 @@ void PluginCatalogActivity::downloadItem(const int itemIndex) {
   }
   session = makeUniqueNoThrow<freeink::SecureHttpClient>();
   if (!session) LOG_ERR("PCAT", "OOM: browse client; using per-request connections");
-  finishDownload(result);
+  finishDownload(result, downloadFailure);
+}
+
+void PluginCatalogActivity::noteFileFailure() {
+  if (lastDownloadStatus > 0 && (lastDownloadStatus < 200 || lastDownloadStatus >= 300)) {
+    downloadFailure = httpStatusDetail(lastDownloadStatus);
+  }
 }
 
 void PluginCatalogActivity::downloadFinished(const bool cancelled) {
@@ -1343,7 +1381,10 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBundle(const Item& 
       return HttpDownloader::FILE_ERROR;
     }
     const auto result = downloadFile(pluginhttp::escapeUrl(base + rel), staging.next());
-    if (result != HttpDownloader::OK) return result;
+    if (result != HttpDownloader::OK) {
+      noteFileFailure();
+      return result;
+    }
     staged.push_back(dest);
   }
   PluginBundleInstall install;
@@ -1382,6 +1423,7 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
       status = apiRequest(substitutedRequest(manifest.downloadReq, &item), response);
     }
     if (status < 200 || status >= 300) {
+      if (status > 0) downloadFailure = httpFailureDetail(status, response);
       return HttpDownloader::HTTP_ERROR;
     }
     JsonDocument doc;
@@ -1440,7 +1482,10 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
       refreshCredentialToken()) {
     result = fetchFile();
   }
-  if (result != HttpDownloader::OK) return result;
+  if (result != HttpDownloader::OK) {
+    noteFileFailure();
+    return result;
+  }
   if (library::isLibraryBookFile(dest)) library::markLibraryIndexDirty();
 
   // Optional per-book sidecar (e.g. a service book id keyed by the file's

@@ -19,9 +19,9 @@ void CatalogActivity::onEnter() {
   app.on(ACTION_CANCEL, &CatalogActivity::onCancelEvent, this);
 }
 
-void CatalogActivity::fail(const StrId message) {
+void CatalogActivity::fail(const StrId message, const std::string& detail) {
+  errorMessage = detail.empty() ? std::string(I18N.get(message)) : std::string(I18N.get(message)) + " (" + detail + ")";
   state = State::ERROR;
-  errorMessage = I18N.get(message);
   requestUpdate();
 }
 
@@ -123,6 +123,7 @@ void CatalogActivity::beginDownload(const std::string& title) {
   state = State::DOWNLOADING;
   statusMessage = title;
   downloadProgress = downloadTotal = 0;
+  lastDownloadStatus = 0;
   cancelDownload = goHomeAfterCancel = false;
   requestUpdate(true);
 }
@@ -152,6 +153,7 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
                                                             const std::string* postBody, const char* postContentType,
                                                             bool requireEpub, bool requireAbsent) {
   downloadProgress = downloadTotal = 0;
+  lastDownloadStatus = 0;
   lastRenderedPercent = -1;
   lastProgressUpdateMs = 0;
   // Rebuildable SD-font caches can hold tens of KB the TLS session needs for
@@ -171,13 +173,17 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
         [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
         requireEpub, requireAbsent || book, book ? bookStateDefinitelyAbsent : nullptr);
   }
-  return HttpDownloader::downloadToFile(
+  const auto result = HttpDownloader::downloadToFile(
       url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
       user, password, headers, false, requireEpub, nullptr, nullptr, requireAbsent || book,
       book ? bookStateDefinitelyAbsent : nullptr);
+  if (result == HttpDownloader::HTTP_ERROR || result == HttpDownloader::UNAUTHORIZED) {
+    lastDownloadStatus = HttpDownloader::lastStatus();
+  }
+  return result;
 }
 
-void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result) {
+void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result, const std::string& detail) {
   if (result == HttpDownloader::ABORTED && goHomeAfterCancel) {
     onGoHome();
   } else if (result == HttpDownloader::OK || result == HttpDownloader::ABORTED) {
@@ -186,7 +192,7 @@ void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result)
     fail(StrId::STR_DOWNLOAD_BOOK_EXISTS);
   } else {
     LOG_ERR("CAT", "Download failed: %d", static_cast<int>(result));
-    fail(StrId::STR_DOWNLOAD_FAILED);
+    fail(StrId::STR_DOWNLOAD_FAILED, detail);
   }
 }
 

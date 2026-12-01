@@ -477,6 +477,10 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
   With `resolve_urls`, server-relative URLs resolve against the browse URL's
   origin. A `config.file` lets values like a server URL and credentials be
   user-entered (via a browser `plugin.js`) rather than baked into the manifest.
+- **Failed download**: a server error shows its HTTP status. For a failed
+  `url_path` request, a short JSON `error` or `message` can also be shown;
+  malformed or oversized responses fall back to the status alone. File GET
+  error bodies are not displayed.
 - **After download**: the book's layout cache is invalidated and the optional
   sidecar is written. Use the `{dest}.meta.json` convention so the fields ride
   KOSync progress uploads and event handlers (see `plugin-events.md`).
