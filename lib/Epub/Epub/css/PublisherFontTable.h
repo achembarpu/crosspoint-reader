@@ -22,6 +22,7 @@ class PublisherFontTable {
   struct Face {
     uint16_t offset = 0;
     uint8_t length = 0;
+    uint8_t baseLength = 0;
     uint8_t family = 0;
     uint8_t style = 0;
   };
@@ -39,6 +40,16 @@ class PublisherFontTable {
   std::string_view path(const Face& face) const {
     if (!bytes_ || face.offset > used_ || face.length > used_ - face.offset) return {};
     return {bytes_.get() + face.offset, face.length};
+  }
+  std::string_view base(const Face& face) const {
+    const auto joined = path(face);
+    if (face.baseLength > joined.size()) return {};
+    return joined.substr(0, face.baseLength);
+  }
+  std::string_view source(const Face& face) const {
+    const auto joined = path(face);
+    if (face.baseLength > joined.size()) return {};
+    return joined.substr(face.baseLength);
   }
   uint8_t findFamily(std::string_view name) const {
     for (uint8_t i = 0; i < familyCount_; ++i) {
@@ -80,7 +91,8 @@ class PublisherFontTable {
     if (faceResult != Result::Ok) return faceResult;
     const auto result = reserve(size);
     if (result != Result::Ok) return result;
-    faces_[faceCount_] = {static_cast<uint16_t>(used_), static_cast<uint8_t>(size), familyId, style};
+    faces_[faceCount_] = {static_cast<uint16_t>(used_), static_cast<uint8_t>(size), static_cast<uint8_t>(base.size()),
+                          familyId, style};
     if (!base.empty()) memcpy(bytes_.get() + used_, base.data(), base.size());
     memcpy(bytes_.get() + used_ + base.size(), source.data(), source.size());
     used_ += size;

@@ -50,6 +50,8 @@ TEST(PublisherFontTable, ExactNamesSeparateFormerHashCollision) {
   ASSERT_NE(table.face(0), nullptr);
   ASSERT_NE(table.face(1), nullptr);
   EXPECT_EQ(table.path(*table.face(0)), "OPS/a/font.ttf");
+  EXPECT_EQ(table.base(*table.face(0)), "OPS/a/");
+  EXPECT_EQ(table.source(*table.face(0)), "font.ttf");
   EXPECT_EQ(table.path(*table.face(1)), "OPS/b/font.ttf");
   EXPECT_EQ(table.face(1)->style, 3);
 }
@@ -154,6 +156,8 @@ TEST(PublisherFontCache, RoundTripPreservesExactNamesPathsAndStyles) {
   EXPECT_EQ(decoded.findFamily("vjpflhpsq"), second);
   ASSERT_EQ(decoded.faceCount(), 2);
   EXPECT_EQ(decoded.path(*decoded.face(0)), "OPS/a/font.ttf");
+  EXPECT_EQ(decoded.base(*decoded.face(0)), "OPS/a/");
+  EXPECT_EQ(decoded.source(*decoded.face(0)), "font.ttf");
   EXPECT_EQ(decoded.path(*decoded.face(1)), "OPS/b/font.ttf");
   EXPECT_EQ(decoded.face(1)->style, 3);
 }
@@ -241,4 +245,24 @@ TEST(PublisherFontTable, FaceRecordAllocationFailurePreservesNamesAndCanRetry) {
   EXPECT_EQ(table.usedBytes(), used);
   EXPECT_EQ(table.findFamily("family"), id);
   EXPECT_EQ(table.addFace(id, 0, {}, "font.ttf"), PublisherFontTable::Result::Ok);
+}
+
+TEST(PublisherFontCache, RoundTripKeepsLiteralBaseSeparateFromRawUrl) {
+  PublisherFontTable table;
+  uint8_t id = 0;
+  ASSERT_EQ(table.internFamily("Family", id), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(id, 0, "OPS/css%20raw/", "font%20one.ttf"), PublisherFontTable::Result::Ok);
+  Buffer bytes;
+  ASSERT_TRUE(publisherFontCache::write(table, Buffer::write, &bytes));
+  bytes.operations = 0;
+  PublisherFontTable decoded;
+  ASSERT_EQ(publisherFontCache::read(Buffer::read, &bytes, decoded), publisherFontCache::Result::Ok);
+  ASSERT_EQ(decoded.faceCount(), 1);
+  EXPECT_EQ(decoded.base(*decoded.face(0)), "OPS/css%20raw/");
+  EXPECT_EQ(decoded.source(*decoded.face(0)), "font%20one.ttf");
+  bytes.position = bytes.operations = 0;
+  const size_t faceHeader = 2 + 1 + std::string_view("Family").size();
+  bytes.bytes[faceHeader + 2] = bytes.bytes[faceHeader + 3];
+  EXPECT_EQ(publisherFontCache::read(Buffer::read, &bytes, decoded), publisherFontCache::Result::Invalid);
+  EXPECT_EQ(decoded.base(*decoded.face(0)), "OPS/css%20raw/");
 }
