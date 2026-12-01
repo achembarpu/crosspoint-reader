@@ -187,6 +187,35 @@ struct SectionReplacementStorage {
   }
 };
 
+bool readManifestBytes(void* context, uint64_t position, uint8_t* bytes, size_t count) {
+  auto& file = *static_cast<HalFile*>(context);
+  return position <= SIZE_MAX && file.seek(static_cast<size_t>(position)) &&
+         file.read(bytes, count) == static_cast<int>(count);
+}
+
+sectionCache::LoadResult inspectManifestForRecovery(HalFile& file, uint32_t offset, uint32_t length, void*) {
+  return shapedFontManifest::inspectForRecovery(readManifestBytes, &file, offset, length) ==
+                 shapedFontManifest::Result::Valid
+             ? sectionCache::LoadResult::Loaded
+             : sectionCache::LoadResult::Unavailable;
+}
+
+sectionCache::LoadResult validateManifestForSelection(HalFile& file, uint32_t offset, uint32_t length, void* context) {
+  const auto resolve = [](void* ctx, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& digest) {
+    return static_cast<GfxRenderer*>(ctx)->prepareShapedFace(fontId, style, digest);
+  };
+  switch (shapedFontManifest::validate(readManifestBytes, &file, offset, length, resolve, context)) {
+    case shapedFontManifest::Result::Valid:
+      return sectionCache::LoadResult::Loaded;
+    case shapedFontManifest::Result::Changed:
+      return sectionCache::LoadResult::Rebuild;
+    case shapedFontManifest::Result::Unavailable:
+    case shapedFontManifest::Result::Invalid:
+      return sectionCache::LoadResult::Unavailable;
+  }
+  return sectionCache::LoadResult::Unavailable;
+}
+
 struct SlotInspection {
   sectionCache::LoadResult result = sectionCache::LoadResult::Unavailable;
   sectionCache::Header header;
@@ -196,7 +225,8 @@ struct SlotInspection {
 
 SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec, bool ignoreLayout,
                            bool checkAbsence = true, bool allowPrevious = false, bool legacyOnly = false,
-                           sectionCache::ValidateManifest<HalFile> validateManifest = nullptr) {
+                           sectionCache::ValidateManifest<HalFile> validateManifest = nullptr,
+                           void* manifestContext = nullptr) {
   using sectionCache::LoadResult;
   SlotInspection slot;
   auto cached = Storage.open(path.c_str(), O_RDONLY);
@@ -209,10 +239,10 @@ SlotInspection inspectSlot(const std::string& path, const ReaderRenderSpec& spec
   if (cached.isDirectory()) return slot;
   slot.hasData = cached.size() != 0;
   slot.result = !slot.hasData ? LoadResult::Rebuild
-                : legacyOnly
-                    ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
-                    : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION,
-                                               slot.header, ignoreLayout, allowPrevious, validateManifest);
+                : legacyOnly  ? sectionCache::readHeader(cached, spec, 79, 203, slot.header, true)
+                              : sectionCache::readHeader(cached, spec, SECTION_FILE_VERSION,
+                                                         SECTION_FILE_PARTIAL_VERSION, slot.header, ignoreLayout,
+                                                         allowPrevious, validateManifest, manifestContext);
   // Versions 78 and 79 use the same page encoding. Read them only for
   // recovery; a generated section must match all CSS generation bytes.
   if (allowPrevious && ignoreLayout && slot.hasData && slot.result == LoadResult::Rebuild) {
@@ -327,19 +357,26 @@ sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& sp
   using sectionCache::LoadResult;
   HalStorage::ExclusiveStorage lock;
   hasPublishedCache_ = false;
-  auto selected = inspectSlot(filePath, spec, ignoreLayout, false);
+  hasShapedManifest_ = false;
+  auto selected =
+      inspectSlot(filePath, spec, ignoreLayout, false, false, false, validateManifestForSelection, &renderer);
   if (selected.result != LoadResult::Loaded || selected.header.partial) {
     auto otherPath = otherSlotPath();
-    auto other = inspectSlot(otherPath, spec, ignoreLayout, false);
+    auto other =
+        inspectSlot(otherPath, spec, ignoreLayout, false, false, false, validateManifestForSelection, &renderer);
+    SectionReplacementStorage storage;
+    if (!selected.present && storage.definitelyAbsent(filePath.c_str())) selected.result = LoadResult::Rebuild;
+    if (!other.present && storage.definitelyAbsent(otherPath.c_str())) other.result = LoadResult::Rebuild;
+    // An unreadable peer could own the user's saved page. Do not select or
+    // replace another layout until absence or the peer's identity is known.
+    if (selected.result == LoadResult::Unavailable || other.result == LoadResult::Unavailable)
+      return LoadResult::Unavailable;
     if (other.result == LoadResult::Loaded &&
         (selected.result != LoadResult::Loaded || sectionCache::preferSectionPeer(selected.header, other.header))) {
       filePath.swap(otherPath);
       alternateSelected_ = !alternateSelected_;
       selected = other;
     } else if (selected.result != LoadResult::Loaded) {
-      SectionReplacementStorage storage;
-      if (!selected.present && storage.definitelyAbsent(filePath.c_str())) selected.result = LoadResult::Rebuild;
-      if (!other.present && storage.definitelyAbsent(otherPath.c_str())) other.result = LoadResult::Rebuild;
       const auto& primary = alternateSelected_ ? other : selected;
       if (!ignoreLayout && !primary.present && primary.result == LoadResult::Rebuild) {
         // An unowned backup may be the only copy of user recovery context.
@@ -350,13 +387,12 @@ sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& sp
                                      : sectionCache::RecoveryResult::Unavailable;
         if (recovery == sectionCache::RecoveryResult::Unavailable) return LoadResult::Unavailable;
       }
-      if (selected.result != LoadResult::Loaded && other.result == LoadResult::Unavailable)
-        return LoadResult::Unavailable;
     }
   }
   hasPublishedCache_ = selected.result == LoadResult::Loaded;
   if (!hasPublishedCache_) return selected.result;
   const auto& header = selected.header;
+  hasShapedManifest_ = header.manifestLength != 0;
   pageCount = header.pageCount;
   partial_ = header.partial;
   partialPageCount_ = header.partial ? pageCount : 0;
@@ -372,10 +408,22 @@ sectionCache::LoadResult Section::loadSectionFile(const ReaderRenderSpec& spec) 
   return selectPublishedSlot(bound, false);
 }
 
-bool Section::loadSectionFileForLookup() {
+sectionCache::LoadResult Section::loadSectionFileForLookup() {
   ReaderRenderSpec bound;
-  if (!epub->getCssGeneration(bound.cssGeneration)) return false;
-  return selectPublishedSlot(bound, true) == sectionCache::LoadResult::Loaded;
+  if (!epub->getCssGeneration(bound.cssGeneration)) {
+    const auto* css = epub->getCssParser();
+    if (!css) return sectionCache::LoadResult::Unavailable;
+    switch (css->inspectCache()) {
+      case CssParser::CacheStatus::Missing:
+      case CssParser::CacheStatus::LegacyComplete:
+      case CssParser::CacheStatus::Partial:
+      case CssParser::CacheStatus::Invalid:
+        return sectionCache::LoadResult::Rebuild;
+      default:
+        return sectionCache::LoadResult::Unavailable;
+    }
+  }
+  return selectPublishedSlot(bound, true);
 }
 
 bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
@@ -395,13 +443,13 @@ bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
   if (!hasPublishedCache_) {
     // Keep an older layout readable until the new layout closes, even when
     // rendering settings changed or this caller has not loaded the section.
-    const auto current = inspectSlot(filePath, spec, true, true, true);
+    const auto current = inspectSlot(filePath, spec, true, true, true, false, inspectManifestForRecovery);
     if (current.result == LoadResult::Unavailable) return false;
     if (current.result == LoadResult::Loaded) {
       hasPublishedCache_ = true;
     } else {
       auto other = otherSlotPath();
-      const auto peer = inspectSlot(other, spec, true, true, true);
+      const auto peer = inspectSlot(other, spec, true, true, true, false, inspectManifestForRecovery);
       if (peer.result == LoadResult::Unavailable) return false;
       if (peer.result == LoadResult::Loaded) {
         filePath.swap(other);
@@ -422,7 +470,7 @@ bool Section::openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec) {
     slotUnavailable_ = false;
     return true;
   }
-  const auto output = inspectSlot(ctx.outputPath, spec, true, true, true);
+  const auto output = inspectSlot(ctx.outputPath, spec, true, true, true, false, inspectManifestForRecovery);
   if (!output.present || output.result != LoadResult::Loaded ||
       (output.header.version != SECTION_FILE_VERSION && output.header.version != SECTION_FILE_PARTIAL_VERSION)) {
     LOG_ERR("SCT", "No safely reusable section slot");
@@ -1178,16 +1226,6 @@ std::optional<PageRecoveryPosition> Section::loadOldShapedPosition(const ReaderR
   if (hasUnresolvedBuildFile()) return std::nullopt;
   // Source-font identity is irrelevant for position extraction. Still check
   // the complete manifest structure and every file read before using a page.
-  const auto inspectManifest = [](HalFile& f, uint32_t offset, uint32_t length, void*) {
-    const auto read = [](void* context, uint64_t position, uint8_t* bytes, size_t count) {
-      auto& file = *static_cast<HalFile*>(context);
-      return position <= SIZE_MAX && file.seek(static_cast<size_t>(position)) &&
-             file.read(bytes, count) == static_cast<int>(count);
-    };
-    return shapedFontManifest::inspectForRecovery(read, &f, offset, length) == shapedFontManifest::Result::Valid
-               ? sectionCache::LoadResult::Loaded
-               : sectionCache::LoadResult::Unavailable;
-  };
   const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
   const std::string paths[] = {
       primarySlotPath(),
@@ -1196,7 +1234,7 @@ std::optional<PageRecoveryPosition> Section::loadOldShapedPosition(const ReaderR
   SlotInspection checked[4];
   sectionCache::RecoverySlot choices[4];
   for (size_t i = 0; i < 4; ++i) {
-    checked[i] = inspectSlot(paths[i], spec, true, true, true, i >= 2, +inspectManifest);
+    checked[i] = inspectSlot(paths[i], spec, true, true, true, i >= 2, inspectManifestForRecovery);
     choices[i] = {checked[i].result, checked[i].present, checked[i].hasData};
   }
   const int selected = sectionCache::unambiguousRecoverySlot(choices, 4);
@@ -1243,7 +1281,10 @@ bool Section::isSectionDefinitelyAbsent() const {
   };
   const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
   const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
-  return noPublishedLayout(legacyPath) && noPublishedLayout(legacyPeer);
+  const std::string primary = primarySlotPath();
+  const std::string modernPeer = primary.substr(0, primary.size() - (sizeof(".bin") - 1)) + ALTERNATE_SUFFIX;
+  return noPublishedLayout(primary) && noPublishedLayout(modernPeer) && noPublishedLayout(legacyPath) &&
+         noPublishedLayout(legacyPeer);
 }
 
 std::string Section::getTextFromSectionFile() {
@@ -1272,9 +1313,17 @@ std::optional<uint16_t> Section::getCachedPageCount() const {
   return pageCount;
 }
 
+bool Section::validateShapedLookup(HalFile& f) const {
+  if (!hasShapedManifest_) return true;
+  sectionCache::VisibleTextHeader header;
+  return sectionCache::readVisibleTextHeader(f, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header,
+                                             validateManifestForSelection, &renderer) &&
+         f.seek(0);
+}
+
 bool Section::openAnchorMap(HalFile& f, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const {
   if (!hasPublishedCache_ || (build_ && !partial_)) return false;
-  if (!Storage.openFileForRead("SCT", filePath, f)) return false;
+  if (!Storage.openFileForRead("SCT", filePath, f) || !validateShapedLookup(f)) return false;
   const size_t fileSize = f.size();
   uint8_t header[HEADER_SIZE];
   if (fileSize < HEADER_SIZE || f.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
@@ -1298,44 +1347,35 @@ sectionCache::AnchorResult Section::getPageForAnchor(const std::string& anchor) 
   return sectionCache::findAnchorInMap(f, mapEnd, count, mapPages, anchor);
 }
 
-std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex) const {
+std::optional<uint16_t> Section::getPageForParagraphIndex(const uint16_t pIndex, bool* readFailure) const {
+  if (readFailure) *readFailure = false;
   if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
+  const auto fail = [&]() -> std::optional<uint16_t> {
+    if (readFailure) *readFailure = true;
+    return std::nullopt;
+  };
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
-    return std::nullopt;
-  }
-
+  if (!Storage.openFileForRead("SCT", filePath, f) || !validateShapedLookup(f)) return fail();
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
-    return std::nullopt;
-  }
-
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
-    return std::nullopt;
-  }
-
-  const uint32_t lutEnd = paragraphLutOffset + sizeof(uint16_t) + count * sizeof(uint16_t);
-  if (lutEnd > fileSize) {
-    return std::nullopt;
-  }
-
-  uint16_t resultPage = count - 1;
-  for (uint16_t i = 0; i < count; i++) {
-    uint16_t pagePIdx;
-    serialization::readPod(f, pagePIdx);
-    if (pagePIdx >= pIndex) {
-      resultPage = i;
+  uint32_t offset = 0;
+  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) || !serialization::tryReadPod(f, offset) || offset == 0 ||
+      offset >= fileSize || !f.seek(offset))
+    return fail();
+  uint16_t count = 0;
+  if (!serialization::tryReadPod(f, count)) return fail();
+  if (!count) return std::nullopt;
+  if (static_cast<uint64_t>(offset) + sizeof(count) + static_cast<uint64_t>(count) * sizeof(uint16_t) > fileSize)
+    return fail();
+  uint16_t result = count - 1;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint16_t index = 0;
+    if (!serialization::tryReadPod(f, index)) return fail();
+    if (index >= pIndex) {
+      result = i;
       break;
     }
   }
-
-  return resultPage;
+  return result;
 }
 
 std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) const {
@@ -1371,53 +1411,36 @@ std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) c
   return pIdx;
 }
 
-std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex) const {
+std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex, bool* readFailure) const {
+  if (readFailure) *readFailure = false;
   if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
+  const auto fail = [&]() -> std::optional<uint16_t> {
+    if (readFailure) *readFailure = true;
+    return std::nullopt;
+  };
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) {
-    return std::nullopt;
-  }
-
+  if (!Storage.openFileForRead("SCT", filePath, f) || !validateShapedLookup(f)) return fail();
   const uint32_t fileSize = f.size();
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 2);
-  uint32_t liLutOffset;
-  serialization::readPod(f, liLutOffset);
-  if (liLutOffset == 0 || liLutOffset >= fileSize) {
-    return std::nullopt;
-  }
-
-  // The li LUT shares count with the paragraph LUT; read count from paragraphLutOffset
-  f.seek(HEADER_SIZE - sizeof(uint32_t) * 3);
-  uint32_t paragraphLutOffset;
-  serialization::readPod(f, paragraphLutOffset);
-  if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
-    return std::nullopt;
-  }
-
-  f.seek(paragraphLutOffset);
-  uint16_t count;
-  serialization::readPod(f, count);
-  if (count == 0) {
-    return std::nullopt;
-  }
-
-  const uint32_t lutEnd = liLutOffset + count * sizeof(uint16_t);
-  if (lutEnd > fileSize) {
-    return std::nullopt;
-  }
-
-  f.seek(liLutOffset);
-  uint16_t resultPage = count - 1;
-  for (uint16_t i = 0; i < count; i++) {
-    uint16_t pageLiIdx;
-    serialization::readPod(f, pageLiIdx);
-    if (pageLiIdx >= liIndex) {
-      resultPage = i;
+  uint32_t liOffset = 0, paragraphOffset = 0;
+  if (!f.seek(HEADER_SIZE - sizeof(uint32_t) * 2) || !serialization::tryReadPod(f, liOffset) ||
+      !f.seek(HEADER_SIZE - sizeof(uint32_t) * 3) || !serialization::tryReadPod(f, paragraphOffset) || !liOffset ||
+      liOffset >= fileSize || !paragraphOffset || paragraphOffset >= fileSize || !f.seek(paragraphOffset))
+    return fail();
+  uint16_t count = 0;
+  if (!serialization::tryReadPod(f, count)) return fail();
+  if (!count) return std::nullopt;
+  if (static_cast<uint64_t>(liOffset) + static_cast<uint64_t>(count) * sizeof(uint16_t) > fileSize || !f.seek(liOffset))
+    return fail();
+  uint16_t result = count - 1;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint16_t index = 0;
+    if (!serialization::tryReadPod(f, index)) return fail();
+    if (index >= liIndex) {
+      result = i;
       break;
     }
   }
-
-  return resultPage;
+  return result;
 }
 
 std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page) const {
@@ -1429,15 +1452,21 @@ std::optional<uint32_t> Section::getVisibleTextOffsetForPage(const uint16_t page
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
   uint32_t result;
-  if (!sectionCache::readVisibleTextOffset(f, page, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, result)) {
+  if (!sectionCache::readVisibleTextOffset(f, page, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, result,
+                                           validateManifestForSelection, &renderer)) {
     LOG_ERR("SCT", "Failed to read visible-text offset for page %u", page);
     return std::nullopt;
   }
   return result;
 }
 
-std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offset,
-                                                             const bool preferFirstAtOffset) const {
+std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offset, const bool preferFirstAtOffset,
+                                                             bool* readFailure) const {
+  if (readFailure) *readFailure = false;
+  const auto fail = [&]() -> std::optional<uint16_t> {
+    if (readFailure) *readFailure = true;
+    return std::nullopt;
+  };
   const auto findInEntries = [offset, preferFirstAtOffset](const auto& entries) -> std::optional<uint16_t> {
     if (entries.empty()) return std::nullopt;
     uint16_t result = 0;
@@ -1462,11 +1491,12 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
 
   if (!hasPublishedCache_ || (build_ && !partial_)) return std::nullopt;
   HalFile f;
-  if (!Storage.openFileForRead("SCT", filePath, f)) return std::nullopt;
+  if (!Storage.openFileForRead("SCT", filePath, f)) return fail();
   sectionCache::VisibleTextHeader header;
-  if (!sectionCache::readVisibleTextHeader(f, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header)) {
+  if (!sectionCache::readVisibleTextHeader(f, SECTION_FILE_VERSION, SECTION_FILE_PARTIAL_VERSION, header,
+                                           validateManifestForSelection, &renderer)) {
     LOG_ERR("SCT", "Failed to read visible-text lookup header");
-    return std::nullopt;
+    return fail();
   }
   if (header.pageCount == 0) return std::nullopt;
   const bool partial = header.partial;
@@ -1475,7 +1505,7 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
 
   if (!f.seek(visibleLutOffset)) {
     LOG_ERR("SCT", "Failed to seek visible-text LUT");
-    return std::nullopt;
+    return fail();
   }
   uint16_t result = 0;
   uint32_t lastPageStart = 0;
@@ -1486,7 +1516,7 @@ std::optional<uint16_t> Section::getPageForVisibleTextOffset(const uint32_t offs
     const size_t bytes = batch * sizeof(uint32_t);
     if (f.read(starts, bytes) != static_cast<int>(bytes)) {
       LOG_ERR("SCT", "Failed to read visible-text LUT batch");
-      return std::nullopt;
+      return fail();
     }
     for (uint32_t i = 0; i < batch; ++i) {
       lastPageStart = starts[i];

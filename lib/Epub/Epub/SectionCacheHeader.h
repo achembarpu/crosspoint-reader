@@ -48,6 +48,10 @@ __attribute__((always_inline)) inline bool seekToPage(File& file, uint32_t page,
   return file.seek(pagePos);
 }
 
+enum class LoadResult { Loaded, Rebuild, Unavailable };
+template <typename File>
+using ValidateManifest = LoadResult (*)(File&, uint32_t offset, uint32_t length, void* context);
+
 // The newly opened file is positioned at the start of its section header.
 struct VisibleTextHeader {
   uint16_t pageCount;
@@ -57,32 +61,50 @@ struct VisibleTextHeader {
 
 template <typename File>
 __attribute__((always_inline)) inline bool readVisibleTextHeader(File& file, uint8_t version, uint8_t partialVersion,
-                                                                 VisibleTextHeader& out) {
+                                                                 VisibleTextHeader& out,
+                                                                 ValidateManifest<File> validateManifest = nullptr,
+                                                                 void* manifestContext = nullptr) {
   const size_t fileSize = file.size();
   const size_t headerBytes = headerSize(version);
   uint8_t header[HEADER_SIZE];
   if (fileSize < headerBytes || file.read(header, headerBytes) != static_cast<int>(headerBytes) ||
       (header[0] != version && header[0] != partialVersion))
     return false;
+  uint8_t flags = 0;
+  uint32_t manifestOffset = 0, manifestLength = 0;
   if (headerBytes == HEADER_SIZE) {
     constexpr size_t flagsOffset = LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t) + GENERATION_BYTES +
                                    sizeof(READER_LAYOUT_REVISION);
-    for (size_t i = 0; i < SHAPED_IDENTITY_BYTES; ++i)
-      if (header[flagsOffset + i] != 0) return false;
+    flags = header[flagsOffset];
+    std::memcpy(&manifestOffset, header + flagsOffset + 1, sizeof(manifestOffset));
+    std::memcpy(&manifestLength, header + flagsOffset + 1 + sizeof(manifestOffset), sizeof(manifestLength));
+    if ((flags & ~HAS_SHAPED_MANIFEST) || (!flags && (manifestOffset || manifestLength))) return false;
   }
   std::memcpy(&out.pageCount, header + headerBytes - sizeof(uint32_t) * 5 - sizeof(uint16_t), sizeof(out.pageCount));
   std::memcpy(&out.tableOffset, header + headerBytes - sizeof(uint32_t), sizeof(out.tableOffset));
   out.partial = header[0] == partialVersion;
   const uint64_t tableEnd =
       static_cast<uint64_t>(out.tableOffset) + static_cast<uint64_t>(out.pageCount) * sizeof(uint32_t);
-  return out.tableOffset >= headerBytes && tableEnd <= fileSize;
+  if (out.tableOffset < headerBytes || tableEnd > fileSize) return false;
+  if (flags & HAS_SHAPED_MANIFEST) {
+    const uint64_t expected = tableEnd + (out.partial ? 2 * sizeof(uint32_t) : 0);
+    if (manifestOffset != expected || manifestLength < 3 || expected + manifestLength != fileSize ||
+        !validateManifest ||
+        validateManifest(file, manifestOffset, manifestLength, manifestContext) != LoadResult::Loaded)
+      return false;
+  }
+  return true;
 }
 
 template <typename File>
 __attribute__((always_inline)) inline bool readVisibleTextOffset(File& file, uint16_t page, uint8_t version,
-                                                                 uint8_t partialVersion, uint32_t& result) {
+                                                                 uint8_t partialVersion, uint32_t& result,
+                                                                 ValidateManifest<File> validateManifest = nullptr,
+                                                                 void* manifestContext = nullptr) {
   VisibleTextHeader header;
-  if (!readVisibleTextHeader(file, version, partialVersion, header) || page >= header.pageCount) return false;
+  if (!readVisibleTextHeader(file, version, partialVersion, header, validateManifest, manifestContext) ||
+      page >= header.pageCount)
+    return false;
   const uint64_t entry = static_cast<uint64_t>(header.tableOffset) + static_cast<uint64_t>(page) * sizeof(uint32_t);
   uint32_t value;
   if (!file.seek(entry) || file.read(&value, sizeof(value)) != static_cast<int>(sizeof(value))) return false;
@@ -90,9 +112,6 @@ __attribute__((always_inline)) inline bool readVisibleTextOffset(File& file, uin
   return true;
 }
 
-enum class LoadResult { Loaded, Rebuild, Unavailable };
-template <typename File>
-using ValidateManifest = LoadResult (*)(File&, uint32_t offset, uint32_t length, void* context);
 struct Header {
   uint16_t pageCount = 0;
   bool partial = false;

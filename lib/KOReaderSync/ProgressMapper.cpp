@@ -814,13 +814,18 @@ std::optional<CrossPointPosition> ProgressMapper::fromRichPosition(const std::sh
   if (!xpathAlreadyTried && !rich.xpath.empty()) {
     SavedProgressPosition saved{rich.xpath, static_cast<float>(rich.pctQ) / 1000000.0f};
     auto contentMapped = toCrossPoint(epub, saved, renderer);
-    if (contentMapped.hasVisibleTextOffset || contentMapped.isImageAnchor) {
+    if (contentMapped.mappingUnavailable || contentMapped.hasVisibleTextOffset || contentMapped.isImageAnchor) {
       return contentMapped;
     }
   }
 
   Section tempSection(epub, result.spineIndex, renderer);
-  const auto cachedCount = tempSection.loadSectionFileForLookup() ? tempSection.getCachedPageCount() : std::nullopt;
+  const auto lookup = tempSection.loadSectionFileForLookup();
+  if (lookup == sectionCache::LoadResult::Unavailable) {
+    result.mappingUnavailable = true;
+    return result;
+  }
+  const auto cachedCount = lookup == sectionCache::LoadResult::Loaded ? tempSection.getCachedPageCount() : std::nullopt;
   if (!cachedCount || *cachedCount <= 0) {
     // No local layout for the target spine yet; the percentage/xpath mapping
     // handles density estimation better than a blind copy of remote pages.
@@ -840,7 +845,12 @@ std::optional<CrossPointPosition> ProgressMapper::fromRichPosition(const std::sh
 
   // Layout differs; the paragraph LUT is the most accurate anchor we have.
   if (rich.paragraphIndex.has_value()) {
-    const auto lutPage = tempSection.getPageForParagraphIndex(*rich.paragraphIndex);
+    bool readFailure = false;
+    const auto lutPage = tempSection.getPageForParagraphIndex(*rich.paragraphIndex, &readFailure);
+    if (readFailure) {
+      result.mappingUnavailable = true;
+      return result;
+    }
     if (lutPage.has_value()) {
       result.paragraphIndex = *rich.paragraphIndex;
       result.hasParagraphIndex = true;
@@ -893,6 +903,15 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
     result.spineIndex = found;
   }
 
+  // Check the section even when density estimates are available: an unreadable
+  // shaped face must never turn into an approximate sync position.
+  Section tempSection(epub, result.spineIndex, renderer);
+  const auto lookup = tempSection.loadSectionFileForLookup();
+  if (lookup == sectionCache::LoadResult::Unavailable) {
+    result.mappingUnavailable = true;
+    return result;
+  }
+  const bool cacheLoaded = lookup == sectionCache::LoadResult::Loaded;
   const size_t prevCum = (result.spineIndex > 0) ? epub->getCumulativeSpineItemSize(result.spineIndex - 1) : 0;
   const size_t spineSize = epub->getCumulativeSpineItemSize(result.spineIndex) - prevCum;
 
@@ -907,8 +926,7 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   }
 
   if (result.totalPages <= 0) {
-    Section tempSection(epub, result.spineIndex, renderer);
-    const auto cachedCount = tempSection.loadSectionFileForLookup() ? tempSection.getCachedPageCount() : std::nullopt;
+    const auto cachedCount = cacheLoaded ? tempSection.getCachedPageCount() : std::nullopt;
     if (cachedCount) {
       result.totalPages = *cachedCount;
     } else if (fallbackTotalPages > 0) {
@@ -984,10 +1002,14 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
     LOG_DBG("PM", "Chapter-start XPath %s -> spine=%d page start", koPos.xpath.c_str(), result.spineIndex);
   }
   if (result.hasVisibleTextOffset) {
-    Section tempSection(epub, result.spineIndex, renderer);
-    const auto offsetPage = tempSection.loadSectionFileForLookup() ? tempSection.getPageForVisibleTextOffset(
-                                                                         result.visibleTextOffset, result.isImageAnchor)
-                                                                   : std::nullopt;
+    bool readFailure = false;
+    const auto offsetPage = cacheLoaded ? tempSection.getPageForVisibleTextOffset(result.visibleTextOffset,
+                                                                                  result.isImageAnchor, &readFailure)
+                                        : std::nullopt;
+    if (readFailure) {
+      result.mappingUnavailable = true;
+      return result;
+    }
     if (offsetPage) {
       result.pageNumber = *offsetPage;
       result.totalPages = std::max(result.totalPages, result.pageNumber + 1);
@@ -1013,11 +1035,15 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
 
   // Refine page using section cache LUTs: li index, anchor, or paragraph index.
   if (result.hasLiIndex || result.xpathAnchorId[0] != '\0' || result.hasParagraphIndex) {
-    Section tempSection(epub, result.spineIndex, renderer);
-    if (!tempSection.loadSectionFileForLookup()) return result;
+    if (!cacheLoaded) return result;
     bool refined = false;
     if (result.hasLiIndex) {
-      const auto liPage = tempSection.getPageForListItemIndex(result.liIndex);
+      bool readFailure = false;
+      const auto liPage = tempSection.getPageForListItemIndex(result.liIndex, &readFailure);
+      if (readFailure) {
+        result.mappingUnavailable = true;
+        return result;
+      }
       if (liPage.has_value()) {
         LOG_DBG("PM", "Li index %u -> page %d (was %d)", result.liIndex, *liPage, result.pageNumber);
         result.pageNumber = *liPage;
@@ -1040,13 +1066,23 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
           LOG_DBG("PM", "Anchor '%s' not found in section cache", result.xpathAnchorId);
           break;
         case sectionCache::AnchorStatus::Unavailable:
-          LOG_ERR("PM", "Cannot read anchor map; using other progress estimates");
-          break;
+          LOG_ERR("PM", "Cannot read anchor map; progress mapping deferred");
+          result.mappingUnavailable = true;
+          return result;
       }
     }
     if (!refined && result.hasParagraphIndex) {
-      const auto paragraphPage = tempSection.getPageForParagraphIndex(result.paragraphIndex);
-      const auto nextParagraphPage = tempSection.getPageForParagraphIndex(result.paragraphIndex + 1);
+      bool readFailure = false;
+      const auto paragraphPage = tempSection.getPageForParagraphIndex(result.paragraphIndex, &readFailure);
+      if (readFailure) {
+        result.mappingUnavailable = true;
+        return result;
+      }
+      const auto nextParagraphPage = tempSection.getPageForParagraphIndex(result.paragraphIndex + 1, &readFailure);
+      if (readFailure) {
+        result.mappingUnavailable = true;
+        return result;
+      }
       if (paragraphPage.has_value()) {
         int refinedPage = std::max(result.pageNumber, static_cast<int>(*paragraphPage));
         if (nextParagraphPage.has_value()) {

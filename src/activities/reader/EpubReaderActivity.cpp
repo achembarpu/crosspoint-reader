@@ -1533,6 +1533,15 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
     const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
     CrossPointPosition fallback =
         ProgressMapper::toCrossPoint(epub, {sync.xpath, sync.percentage}, renderer, currentSpineIndex, totalPages);
+    if (fallback.mappingUnavailable) {
+      const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+      {
+        RenderLock lock;
+        loadFailurePopup.showMessage("", I18N.get(StrId::STR_READING_PROGRESS_UNAVAILABLE), options, 1, 0, [](int) {});
+      }
+      requestUpdate();
+      return;
+    }
     targetSpineIndex = fallback.spineIndex;
     targetPage = fallback.pageNumber;
   }
@@ -2258,8 +2267,21 @@ void EpubReaderActivity::renderBook() {
     }
     if (!cacheLoaded && legacyProgressSize && currentSpineIndex == cachedSpineIndex) {
       auto oldPage = section->loadOldLayoutPage(renderSpec, nextPageNumber);
-      const bool freshChapterStart = !oldPage && nextPageNumber == 0 && section->isSectionDefinitelyAbsent();
-      if ((!oldPage && !freshChapterStart) ||
+      std::optional<PageRecoveryPosition> oldPosition;
+      if (oldPage) {
+        oldPosition = oldPage->recoveryPosition(oldPage->visibleTextOffset);
+        if (!oldPosition) {
+          const auto source = resolveLegacyImage(*oldPage);
+          if (source) oldPosition = PageRecoveryPosition{oldPage->visibleTextOffset, true, source};
+        }
+      } else {
+        // A shaped v80 page may contain stale glyph IDs. Only its checked
+        // logical position is returned; the page itself is never rendered.
+        oldPosition = section->loadOldShapedPosition(renderSpec, nextPageNumber);
+      }
+      const bool freshChapterStart =
+          !oldPage && !oldPosition && nextPageNumber == 0 && section->isSectionDefinitelyAbsent();
+      if ((!oldPosition && !freshChapterStart) ||
           !ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) {
         pageReadFailed = true;
         section.reset();
@@ -2267,17 +2289,10 @@ void EpubReaderActivity::renderBook() {
         return;
       }
       legacyRebuildPending = true;
-      if (oldPage) {
-        bool startsWithImage = false;
-        for (const auto& element : oldPage->elements) {
-          if (element->getTag() == TAG_PageBorderBox || element->getTag() == TAG_PageHorizontalRule) continue;
-          startsWithImage = element->getTag() == TAG_PageImage;
-          break;
-        }
-        if (startsWithImage) {
-          auto source = oldPage->leadingImageSourcePosition();
-          if (!source) source = resolveLegacyImage(*oldPage);
-          if (!cachedVisibleTextOffset || *cachedVisibleTextOffset != oldPage->visibleTextOffset || !source ||
+      if (oldPosition) {
+        if (oldPosition->startsWithImage) {
+          const auto source = oldPosition->image;
+          if (!cachedVisibleTextOffset || *cachedVisibleTextOffset != oldPosition->visibleTextOffset || !source ||
               !ensureCachedHtmlIdentity()) {
             pageReadFailed = true;
             section.reset();
@@ -2299,7 +2314,7 @@ void EpubReaderActivity::renderBook() {
         } else {
           // Persist the source position before a successful rebuild can
           // retire the old layout that gave meaning to the page number.
-          if (!cachedVisibleTextOffset) cachedVisibleTextOffset = oldPage->visibleTextOffset;
+          if (!cachedVisibleTextOffset) cachedVisibleTextOffset = oldPosition->visibleTextOffset;
           const int previousCount = legacyProgressSize >= 6 ? legacyProgress[4] | (legacyProgress[5] << 8) : 0;
           if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, nextPageNumber, previousCount,
                                              cachedVisibleTextOffset)) {

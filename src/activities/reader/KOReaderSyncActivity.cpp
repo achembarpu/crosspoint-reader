@@ -16,6 +16,7 @@
 #include "MappedInputManager.h"
 #include "ProgressComparison.h"
 #include "ReaderUtils.h"
+#include "SyncPositionGuard.h"
 #include "activities/ActivityManager.h"
 #include "clippings/ClippingSync.h"
 #include "components/UITheme.h"
@@ -81,6 +82,22 @@ void KOReaderSyncActivity::saveProgressAndReturn(int spineIndex, int page) {
   // epub is guaranteed non-null here: ensureEpubLoaded() was called in performSync() before
   // SHOWING_RESULT state is entered, and this method is only called from that state.
   assert(epub);
+  sectionCache::LoadResult lookup = sectionCache::LoadResult::Unavailable;
+  if (spineIndex >= 0 && spineIndex < epub->getSpineItemsCount()) {
+    RenderLock lock;
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    Section target(epub, spineIndex, renderer);
+    lookup = target.loadSectionFileForLookup();
+  }
+  if (!canUseSyncPosition(remotePosition, lookup)) {
+    {
+      RenderLock lock(*this);
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_READING_PROGRESS_UNAVAILABLE);
+    }
+    requestUpdate(true);
+    return;
+  }
   if (remotePosition.isImageAnchor) {
     {
       RenderLock lock(*this);
@@ -283,6 +300,7 @@ void KOReaderSyncActivity::performSync() {
     return;
   }
 
+  bool mappingUnavailable = false;
   {
     RenderLock lock;
     GfxRenderer::FrameBufferLoan loan(renderer);
@@ -293,7 +311,7 @@ void KOReaderSyncActivity::performSync() {
       const SavedProgressPosition koPos = {progress.progress, progress.percentage};
       CrossPointPosition mapped =
           ProgressMapper::toCrossPoint(epub, koPos, renderer, localPosition.spineIndex, localPosition.totalPages);
-      if (!mapped.hasVisibleTextOffset && progress.position.has_value()) {
+      if (!mapped.mappingUnavailable && !mapped.hasVisibleTextOffset && progress.position.has_value()) {
         // toCrossPoint above already tried koPos.xpath; if the rich position carries the same XPath,
         // tell fromRichPosition to skip re-resolving it and use its page hints directly.
         const bool sameXPath = progress.position->xpath == progress.progress;
@@ -307,10 +325,12 @@ void KOReaderSyncActivity::performSync() {
     };
 
     remotePosition = mapRemoteProgress(remoteProgress);
-    if (hasAlternateProgress) {
+    mappingUnavailable = remotePosition.mappingUnavailable;
+    if (hasAlternateProgress && !mappingUnavailable) {
       const CrossPointPosition alternatePosition = mapRemoteProgress(alternateProgress);
-      if (selectRemoteRecord(remotePosition, remoteProgress.percentage, alternatePosition,
-                             alternateProgress.percentage) == RemoteRecordChoice::Alternate) {
+      mappingUnavailable = alternatePosition.mappingUnavailable;
+      if (!mappingUnavailable && selectRemoteRecord(remotePosition, remoteProgress.percentage, alternatePosition,
+                                                    alternateProgress.percentage) == RemoteRecordChoice::Alternate) {
         remoteProgress = std::move(alternateProgress);
         remotePosition = alternatePosition;
         LOG_DBG("KOSync", "Selected alternate remote record after mapped-position comparison");
@@ -320,6 +340,15 @@ void KOReaderSyncActivity::performSync() {
     }
   }
 
+  if (mappingUnavailable) {
+    {
+      RenderLock lock(*this);
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_READING_PROGRESS_UNAVAILABLE);
+    }
+    requestUpdate(true);
+    return;
+  }
   const ProgressComparison comparison =
       compareProgress(localPosition, localProgress.percentage, remotePosition, remoteProgress.percentage);
   if (smartSyncEnabled()) {
@@ -353,6 +382,23 @@ void KOReaderSyncActivity::performSync() {
 }
 
 void KOReaderSyncActivity::performUpload() {
+  ensureEpubLoaded();
+  sectionCache::LoadResult lookup = sectionCache::LoadResult::Unavailable;
+  if (epub && localPosition.spineIndex >= 0 && localPosition.spineIndex < epub->getSpineItemsCount()) {
+    RenderLock lock;
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    Section current(epub, localPosition.spineIndex, renderer);
+    lookup = current.loadSectionFileForLookup();
+  }
+  if (!canUseSyncPosition(localPosition, lookup)) {
+    {
+      RenderLock lock(*this);
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_READING_PROGRESS_UNAVAILABLE);
+    }
+    requestUpdate(true);
+    return;
+  }
   if (documentHash.empty()) {
     {
       RenderLock lock(*this);

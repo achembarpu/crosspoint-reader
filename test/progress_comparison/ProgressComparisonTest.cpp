@@ -2,8 +2,8 @@
 
 #include <limits>
 
-#include "ProgressComparison.h"
 #include "ImageXPath.h"
+#include "ProgressComparison.h"
 
 namespace {
 CrossPointPosition mappedPage(const int spine, const int page) {
@@ -96,4 +96,11 @@ TEST(ProgressComparison, AlternateRecordMustBeStrictlyAhead) {
   EXPECT_EQ(selectRemoteRecord(estimated, std::numeric_limits<float>::quiet_NaN(), estimated,
                                std::numeric_limits<float>::infinity()),
             RemoteRecordChoice::Primary);
+}
+
+TEST(ProgressComparison, UnavailableMappingNeverProducesASmartSyncDecision) {
+  auto unavailable = resolvedOffset(2, 8, 900);
+  unavailable.mappingUnavailable = true;
+  EXPECT_EQ(compareProgress(resolvedOffset(2, 7, 800), 0.1f, unavailable, 0.9f), ProgressComparison::Unknown);
+  EXPECT_EQ(compareProgress(unavailable, 0.9f, resolvedOffset(2, 7, 800), 0.1f), ProgressComparison::Unknown);
 }

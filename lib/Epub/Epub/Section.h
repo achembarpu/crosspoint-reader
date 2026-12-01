@@ -57,6 +57,7 @@ class Section {
   bool buildComplete_ = false;
   bool alternateSelected_ = false;
   bool hasPublishedCache_ = false;
+  bool hasShapedManifest_ = false;
   bool slotUnavailable_ = false;
   // Pages laid out by the active build (== build_->lut.size()). Distinct from pageCount,
   // which is the pages *available to read* and also counts a loaded partial file's pages.
@@ -84,6 +85,7 @@ class Section {
   // the partially written slot without disturbing the build's write cursor.
   std::unique_ptr<Page> loadPageDuringBuild(int page);
   bool openAnchorMap(HalFile& anchorFile, uint16_t& count, uint32_t& mapEnd, uint16_t& mapPages) const;
+  bool validateShapedLookup(HalFile& file) const;
 
  public:
   uint16_t pageCount = 0;
@@ -94,7 +96,7 @@ class Section {
   explicit Section(const std::shared_ptr<Epub>& epub, int spineIndex, GfxRenderer& renderer);
   ~Section();
   sectionCache::LoadResult loadSectionFile(const ReaderRenderSpec& spec);
-  bool loadSectionFileForLookup();
+  sectionCache::LoadResult loadSectionFileForLookup();
   bool createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
 
   // Incremental build: lay out the section a few pages at a time so a large chapter
@@ -170,10 +172,10 @@ class Section {
   std::optional<uint16_t> getCachedPageCount() const;
 
   // Look up the page number for a synthetic paragraph index from XPath p[N].
-  std::optional<uint16_t> getPageForParagraphIndex(uint16_t pIndex) const;
+  std::optional<uint16_t> getPageForParagraphIndex(uint16_t pIndex, bool* readFailure = nullptr) const;
 
   // Look up the page number for a running list-item index from the li LUT.
-  std::optional<uint16_t> getPageForListItemIndex(uint16_t liIndex) const;
+  std::optional<uint16_t> getPageForListItemIndex(uint16_t liIndex, bool* readFailure = nullptr) const;
 
   // Look up the synthetic paragraph index for the given rendered page.
   std::optional<uint16_t> getParagraphIndexForPage(uint16_t page) const;
@@ -185,7 +187,8 @@ class Section {
   // Derive the local page containing an exact visible-text offset. When
   // preferFirstAtOffset is true, ties caused by zero-width content such as an
   // image-only page select the first page at that offset.
-  std::optional<uint16_t> getPageForVisibleTextOffset(uint32_t offset, bool preferFirstAtOffset = false) const;
+  std::optional<uint16_t> getPageForVisibleTextOffset(uint32_t offset, bool preferFirstAtOffset = false,
+                                                      bool* readFailure = nullptr) const;
 
   // True once the active build has laid out a page starting at or past `offset`, i.e.
   // getPageForVisibleTextOffset() can resolve it from the build without laying out more.

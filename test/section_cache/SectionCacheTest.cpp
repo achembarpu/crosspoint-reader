@@ -591,7 +591,17 @@ TEST(SectionCacheHeader, ShapedManifestMustBeBoundedAndValidatedForLookup) {
               sectionCache::LoadResult::Loaded);
     EXPECT_EQ(calls, 1);
     EXPECT_EQ(header.manifestOffset, offset);
+    file.pos = 0;
+    sectionCache::VisibleTextHeader visible{};
+    EXPECT_TRUE(sectionCache::readVisibleTextHeader(file, 80, 202, visible, +validator, &calls));
+    EXPECT_EQ(visible.pageCount, 2);
+    file.pos = 0;
+    uint32_t firstOffset = 0;
+    EXPECT_TRUE(sectionCache::readVisibleTextOffset(file, 0, 80, 202, firstOffset, +validator, &calls));
+    EXPECT_EQ(firstOffset, 120u);
     file.data[offset] = 2;
+    file.pos = 0;
+    EXPECT_FALSE(sectionCache::readVisibleTextHeader(file, 80, 202, visible, +validator, &calls));
     file.pos = 0;
     EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validator, &calls),
               sectionCache::LoadResult::Rebuild);
@@ -599,7 +609,7 @@ TEST(SectionCacheHeader, ShapedManifestMustBeBoundedAndValidatedForLookup) {
     file.pos = 0;
     EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validator, &calls),
               sectionCache::LoadResult::Unavailable);
-    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(calls, 5);
   }
 }
 
