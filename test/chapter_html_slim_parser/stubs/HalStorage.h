@@ -13,6 +13,8 @@ inline int writesBeforeShort = -1;
 inline bool failNextClose = false;
 inline bool failNextRename = false;
 inline bool failNextSeek = false;
+inline int seeksBeforeFailure = -1;
+inline size_t seekCalls = 0;
 inline bool failNextRead = false;
 inline int readsBeforeFailure = -1;
 inline int readsBeforeError = -1;
@@ -93,10 +95,13 @@ class HalFile {
   size_t write(uint8_t byte) { return write(&byte, 1); }
   bool flush() { return file_ && std::fflush(file_) == 0; }
   bool seek(size_t pos) {
-    if (HalFileTest::failNextSeek) {
+    ++HalFileTest::seekCalls;
+    if (HalFileTest::failNextSeek || HalFileTest::seeksBeforeFailure == 0) {
       HalFileTest::failNextSeek = false;
+      HalFileTest::seeksBeforeFailure = -1;
       return false;
     }
+    if (HalFileTest::seeksBeforeFailure > 0) --HalFileTest::seeksBeforeFailure;
     return file_ && std::fseek(file_, static_cast<long>(pos), SEEK_SET) == 0;
   }
   bool seek64(uint64_t pos) {

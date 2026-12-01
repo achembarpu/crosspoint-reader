@@ -9,11 +9,10 @@ class Epub {
     static const std::string p = "/book";
     return p;
   }
-  bool load(bool build, bool skipCss) {
+  bool readCachedProgress(int spine, float fraction, int& percent) {
     ++fake::epubLoads;
-    return !build && skipCss && fake::metadataAvailable;
+    if (!fake::metadataAvailable || spine > fake::spineCount || fake::spineCount <= 0) return false;
+    percent = spine == fake::spineCount ? 100 : static_cast<int>((spine + fraction) / fake::spineCount * 100 + 0.5f);
+    return true;
   }
-  int getSpineItemsCount() const { return fake::spineCount; }
-  int getBookSize() const { return 100; }
-  float calculateProgress(int spine, float fraction) const { return (spine + fraction) / fake::spineCount; }
 };

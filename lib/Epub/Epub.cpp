@@ -1394,6 +1394,23 @@ int Epub::getSpineIndexForTextReference() const {
   return 0;
 }
 
+bool Epub::readCachedProgress(const int spineIndex, const float chapterProgress, int& percent) {
+  if (!openProtection()) return false;
+  BookMetadataCache::ProgressSnapshot snapshot;
+  if (!BookMetadataCache::readProgressSnapshot(cachePath, spineIndex, snapshot)) return false;
+  if (Txt::isTxtOrMd(filepath) && Txt::validateCache(filepath, cachePath, snapshot.total) != Txt::CacheStatus::Valid)
+    return false;
+  if (spineIndex == snapshot.spineCount) {
+    percent = 100;
+    return true;
+  }
+  const float within = std::clamp(chapterProgress, 0.0f, 1.0f);
+  const float current =
+      static_cast<float>(snapshot.previous) + within * static_cast<float>(snapshot.current - snapshot.previous);
+  percent = std::clamp(static_cast<int>(current / static_cast<float>(snapshot.total) * 100 + 0.5f), 0, 100);
+  return true;
+}
+
 // Calculate progress in book (returns 0.0-1.0)
 float Epub::calculateProgress(const int currentSpineIndex, const float currentSpineRead) const {
   const size_t bookSize = getBookSize();
