@@ -135,12 +135,28 @@ window.CrossPoint = window.CrossPoint || {
     const maxBytes = 2 * 1024 * 1024;
     let offset = 0;
     for (;;) {
-      const result = await this._post('/api/fetch', {
-        plugin, url, dest, headers: headers || {}, offset, maxBytes
-      });
+      let result;
+      try {
+        result = await this._post('/api/fetch', { plugin, url, dest, headers: headers || {}, offset, maxBytes });
+      } catch (error) {
+        if (!error.result || error.result.error !== 'range unsupported') throw error;
+        result = error.result;
+      }
+      if (result.error === 'range unsupported' && Number.isSafeInteger(result.bytes) &&
+          result.bytes > 0 && result.bytes >= offset) {
+        if (!options || options.allowUnboundedRestart !== true) {
+          const err = new Error('/api/fetch: server does not support Range; retry with allowUnboundedRestart enabled');
+          err.result = result;
+          throw err;
+        }
+        // The failed request may have staged more verified bytes before the
+        // server ignored a later Range. Resume from that reported offset.
+        offset = result.bytes;
+        // The caller explicitly permits one full-body request; it may be long.
+        result = await this._post('/api/fetch', { plugin, url, dest, headers: headers || {}, offset, maxBytes: 0 });
+      }
       if (result.complete !== false) return result;
       if (result.error) {
-        // The device dropped the partial file; resuming would only hide this error.
         const err = new Error('/api/fetch: ' + result.error + (result.status ? ' (HTTP ' + result.status + ')' : ''));
         err.result = result;
         throw err;
