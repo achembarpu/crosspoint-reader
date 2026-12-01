@@ -214,6 +214,24 @@ TEST(SelectionGeometry, FirstButtonFollowsStartHandleUntilScreenEdge) {
   EXPECT_EQ(atLeft.x, safe.x);
 }
 
+TEST(SelectionGeometry, ToolbarNearTopAvoidsSelectionHandles) {
+  for (const Rect safe : {Rect{12, 20, 456, 744}, Rect{20, 12, 744, 456}}) {
+    const int firstY = safe.y + 2;
+    const int wordHeight = 20;
+    const int handle = 24;
+    const int gap = 8;
+    for (const int bottom : {firstY + wordHeight, firstY + 240}) {
+      const Rect row = selectionGeometry::actions(safe, firstY, 48, gap, 260, safe.x, bottom, wordHeight,
+                                                   handle, firstY);
+      EXPECT_GE(row.y, safe.y);
+      EXPECT_LE(row.y + row.height, safe.y + safe.height);
+      EXPECT_GE(row.y, firstY + wordHeight + handle);
+      if (bottom > firstY + wordHeight)
+        EXPECT_LE(row.y + row.height, bottom);
+    }
+  }
+}
+
 TEST(SelectionGeometry, VerticalDragFindsTheNextLineAcrossWhitespace) {
   const Rect first{20, 100, 80, 20};
   const Rect nextLeft{20, 140, 20, 20};
