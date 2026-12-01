@@ -178,6 +178,8 @@ class Page {
     return LinkResult::Added;
   }
 
+  // Check every stored glyph-ID face before exposing this page to rendering.
+  bool visitShapedFaces(int sectionFontId, TextBlock::ShapedFaceVisitor visitor, void* context) const;
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;

@@ -168,3 +168,26 @@ TEST(TextBlockDisplay, RenderUsesTheStoredFormButKeepsLogicalText) {
   ASSERT_EQ(renderer.textDraws.size(), 1u);
   EXPECT_EQ(renderer.textDraws[0].text, "shaped");
 }
+
+TEST(TextBlockDisplay, VisitsExactGlyphFacesAndIgnoresEscapedLiterals) {
+  // U+FFFFE escapes the following literal U+F0039; it is not glyph ID 57.
+  const auto display = forms({SHAPED, "\xF3\xBF\xBF\xBE\xF3\xB0\x80\xB9", "কি", SHAPED});
+  TextBlock block({"first", "literal", "reordered", "fallback"}, {0, 10, 20, 30},
+                  {EpdFontFamily::BOLD, EpdFontFamily::REGULAR, EpdFontFamily::ITALIC, EpdFontFamily::BOLD_ITALIC},
+                  {}, {}, BlockStyle(), {}, {}, {}, UINT16_MAX, {display.data(), display.size()});
+  ASSERT_TRUE(block.valid());
+  const uint8_t slots[] = {0, 0, 0, 1};
+  const int32_t fonts[TextBlock::MAX_WORD_FONTS] = {77, 0, 0};
+  ASSERT_TRUE(block.setWordFonts(slots, fonts));
+  std::vector<std::pair<int, uint8_t>> seen;
+  const auto visit = [](void* context, int id, uint8_t style) {
+    static_cast<std::vector<std::pair<int, uint8_t>>*>(context)->emplace_back(id, style);
+    return true;
+  };
+  EXPECT_TRUE(block.visitShapedFaces(42, visit, &seen));
+  ASSERT_EQ(seen.size(), 2);
+  EXPECT_EQ(seen[0], std::make_pair(42, uint8_t{1}));
+  EXPECT_EQ(seen[1], std::make_pair(77, uint8_t{3}));
+  const auto rejectFallback = [](void*, int id, uint8_t) { return id != 77; };
+  EXPECT_FALSE(block.visitShapedFaces(42, rejectFallback, nullptr));
+}

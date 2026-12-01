@@ -6,6 +6,8 @@
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <Serialization.h>
+#include <ShapingTokens.h>
+#include <Utf8.h>
 #include <TextBuffer.h>
 
 #include <algorithm>
@@ -226,6 +228,28 @@ bool TextBlock::setWordFonts(const uint8_t* slots, const int32_t (&fonts)[MAX_WO
 
 int TextBlock::renderFontId(const GfxRenderer& renderer, const int fontId, const int sectionFontId) {
   return fontId == sectionFontId || renderer.ensureFontLoaded(fontId) ? fontId : sectionFontId;
+}
+
+bool TextBlock::visitShapedFaces(const int sectionFontId, const ShapedFaceVisitor visitor, void* context) const {
+  if (!isValid || !visitor) return false;
+  if (!displayPresent) return true;
+  for (uint16_t i = 0; i < numWords; ++i) {
+    const char* display = displayForm(i);
+    if (!display) continue;
+    auto* cursor = reinterpret_cast<const uint8_t*>(display);
+    shaping::PendingGlyph pending;
+    while (*cursor) {
+      const uint32_t cp = utf8NextCodepoint(&cursor);
+      if (!cp) break;
+      if (pending.consume(cp)) continue;
+      if (pending.isGlyph(cp)) {
+        if (!visitor(context, wordFontId(i, sectionFontId), static_cast<uint8_t>(wordStyle(i)) & 3)) return false;
+        break;
+      }
+      pending.reset();
+    }
+  }
+  return true;
 }
 
 int TextBlock::wordFontId(const uint16_t i, const int sectionFontId) const {
