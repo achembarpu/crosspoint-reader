@@ -287,7 +287,8 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
                                    sizeof(spec.embeddedStyle) + sizeof(spec.imageRendering) +
                                    sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
                                    sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(spec.cssGeneration) +
-                                   sizeof(READER_LAYOUT_REVISION) + sizeof(uint32_t) + sizeof(uint32_t) +
+                                   sizeof(READER_LAYOUT_REVISION) + sectionCache::SHAPED_IDENTITY_BYTES +
+                                   sizeof(uint32_t) + sizeof(uint32_t) +
                                    sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
                 "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
@@ -307,7 +308,8 @@ bool Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
          serialization::tryWritePod(file, spec.wordSpacingPercent) &&
          serialization::tryWritePod(file, spec.publisherFonts) &&
          serialization::tryWritePod(file, spec.cssGeneration) && serialization::tryWritePod(file, READER_LAYOUT_REVISION) &&
-         serialization::tryWritePod(file, pageCount) &&
+         serialization::tryWritePod(file, uint8_t(0)) && serialization::tryWritePod(file, uint32_t(0)) &&
+         serialization::tryWritePod(file, uint32_t(0)) && serialization::tryWritePod(file, pageCount) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
          serialization::tryWritePod(file, static_cast<uint32_t>(0)) &&
@@ -333,6 +335,18 @@ sectionCache::LoadResult Section::selectPublishedSlot(const ReaderRenderSpec& sp
   if (selected.result != LoadResult::Loaded || selected.header.partial) {
     auto otherPath = otherSlotPath();
     auto other = inspectSlot(otherPath, spec, ignoreLayout, false);
+    // A readable partial must not displace a peer whose contents cannot be
+    // established: that peer may hold the complete layout owning saved pages.
+    if ((selected.result == LoadResult::Loaded && selected.header.partial && other.result == LoadResult::Unavailable) ||
+        (other.result == LoadResult::Loaded && other.header.partial && selected.result == LoadResult::Unavailable)) {
+      SectionReplacementStorage storage;
+      if (selected.result == LoadResult::Unavailable && !selected.present && storage.definitelyAbsent(filePath.c_str()))
+        selected.result = LoadResult::Rebuild;
+      if (other.result == LoadResult::Unavailable && !other.present && storage.definitelyAbsent(otherPath.c_str()))
+        other.result = LoadResult::Rebuild;
+      if (selected.result == LoadResult::Unavailable || other.result == LoadResult::Unavailable)
+        return LoadResult::Unavailable;
+    }
     if (other.result == LoadResult::Loaded &&
         (selected.result != LoadResult::Loaded || sectionCache::preferSectionPeer(selected.header, other.header))) {
       filePath.swap(otherPath);

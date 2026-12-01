@@ -251,6 +251,27 @@ bool HalStorage::visitDirectoryChecked(const char* path, DirectoryVisitor visito
   return directory.close() && ok;
 }
 
+bool HalStorage::findAsciiLongNamesChecked(const char* path, const char* const* names, size_t count, uint8_t& found, size_t maxEntries) {
+  StorageLock lock;
+  FsFile directory = SDCard.open(path);
+  if (!directory || !directory.isDirectory()) return false;
+  const bool ok = checked_directory::findAsciiLongNames(directory, SDCard.filesystemType(), names, count, found,
+                                                        {ScanWatchdog::service, nullptr}, maxEntries);
+  return directory.close() && ok;
+}
+
+bool HalStorage::visitDirectoryIdentitiesChecked(const char* path, DirectoryIdentityVisitor visitor, void* context, size_t maxEntries) {
+  StorageLock lock;
+  if (!visitor) return false;
+  FsFile directory = SDCard.open(path);
+  if (!directory || !directory.isDirectory()) return false;
+  const bool ok = checked_directory::visitIdentities(
+      directory, SDCard.filesystemType(),
+      [&](bool isDir, uint32_t cluster, uint64_t size) { return visitor(isDir, cluster, size, context); },
+      {ScanWatchdog::service, nullptr}, maxEntries);
+  return directory.close() && ok;
+}
+
 bool HalStorage::isPathDefinitelyAbsent(const std::string& path) {
   if (!checked_destination::validAbsolutePath(path)) return false;
   const size_t slash = path.rfind('/');

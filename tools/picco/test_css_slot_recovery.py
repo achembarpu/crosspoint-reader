@@ -2,6 +2,7 @@
 """Unknown section slots are preserved when no safe output slot is available."""
 
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 
@@ -41,13 +42,17 @@ def main() -> None:
     css.write_bytes(damaged)
     last_progress = None
     for restart in range(2):
-        smoke.run_scenario(root, "repair", enter + ["0:WAIT:SCREEN:.*Reading cache unavailable", "1000:QUIT"], [], [])
+        smoke.run_scenario(root, "repair", enter + [
+            "0:WAIT:SCREEN:.*(?:Reading cache unavailable|Cannot open file)", "1000:QUIT"], [], [])
         log = (root / "repair/simulator.log").read_text()
-        if "No safely reusable section slot" not in log:
-            raise RuntimeError(f"restart {restart}: no-safe-slot failure was not reported")
         progress = read_saved_progress(cache / "progress.bin")
-        if progress[6:10] != saved[6:10] or (last_progress is not None and progress != last_progress):
-            raise RuntimeError(f"restart {restart}: saved source position changed")
+        if "No safely reusable section slot" in log:
+            if progress[6:10] != saved[6:10]:
+                raise RuntimeError(f"restart {restart}: recovered source position changed")
+        elif "Failed to load EPUB" not in log or progress != saved[:6]:
+            raise RuntimeError(f"restart {restart}: CSS failure did not preserve old progress")
+        if last_progress is not None and progress != last_progress:
+            raise RuntimeError(f"restart {restart}: saved progress changed on retry")
         last_progress = progress
         if old.read_bytes() != legacy or first.read_bytes() != b"unknown primary recovery data" or \
                 second.read_bytes() != b"unknown alternate recovery data":
@@ -63,9 +68,36 @@ def main() -> None:
         damaged = bytearray(css.read_bytes())
         damaged[0] = 0xff
         css.write_bytes(damaged)
-        smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*Reading cache unavailable", "1000:QUIT"], [], [])
+        # A foreign section artifact can prevent CSS transaction cleanup
+        # before the reader reaches section setup, yielding the file-open dialog.
+        smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*(?:Reading cache unavailable|Cannot open file)",
+                                                "1000:QUIT"], [], [])
         if artifact.read_bytes() != b"foreign section recovery artifact":
             raise RuntimeError(f"foreign {suffix} was removed or adopted")
+    # A partial in either slot cannot be selected when its peer is present
+    # but too short to identify; the peer may own a complete saved layout.
+    for partial_primary in (True, False):
+        name = f"partial-peer-{int(partial_primary)}"
+        sd = root / name / "sd"
+        shutil.copytree(source_sd, sd)
+        cache, = (sd / ".crosspoint").glob("epub_*")
+        original = published_section(cache, 0).read_bytes()
+        for generated in (cache / "sections").glob("0.g*.bin"):
+            generated.unlink()
+        partial = bytearray(original)
+        partial[0] = 202
+        partial.extend(struct.pack("<II", 1, 1))
+        first = cache / "sections/0.g.bin"
+        second = cache / "sections/0.g.alt.bin"
+        partial_path, unreadable_path = (first, second) if partial_primary else (second, first)
+        partial_path.write_bytes(partial)
+        unreadable_path.write_bytes(bytes([80]))
+        prior = read_saved_progress(cache / "progress.bin")
+        smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*(?:Reading cache unavailable|Page load error)", "1000:QUIT"], [], [])
+        if partial_path.read_bytes() != partial or unreadable_path.read_bytes() != bytes([80]):
+            raise RuntimeError(f"{name}: ambiguous peer was changed")
+        if read_saved_progress(cache / "progress.bin") != prior:
+            raise RuntimeError(f"{name}: saved progress changed")
     print(f"No-safe-slot recovery passed; artifacts: {root}")
 
 

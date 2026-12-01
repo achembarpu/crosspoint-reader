@@ -1,4 +1,5 @@
 #include "CssParser.h"
+#include "CssCacheTransaction.h"
 
 #include <AsciiText.h>
 #include <BufferedFile.h>
@@ -1706,8 +1707,6 @@ CssStyle CssParser::parseInlineStyle(std::string_view styleValue) { return parse
 
 // Cache file name (version is CssParser::CSS_CACHE_VERSION)
 constexpr char rulesCache[] = "/css_rules.cache";
-constexpr char rulesCacheTmp[] = "/css_rules.cache.tmp";
-constexpr char rulesCacheBackup[] = "/css_rules.cache.bak";
 constexpr char fontFacesCache[] = "/css_fonts.cache";
 constexpr uint8_t PREVIOUS_CSS_CACHE_VERSION = 19;
 constexpr uint8_t COMPACT_LEGACY_CSS_CACHE_VERSION = 20;
@@ -1752,8 +1751,7 @@ CssCheckResult validateCurrentCssCache(HalFile& file) {
 bool CssParser::readCacheGeneration(CacheGeneration& generation) const {
   HalStorage::ExclusiveStorage storageLock;
   HalFile file;
-  if (cachePath.empty() || !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
-      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup) ||
+  if (cachePath.empty() || !cssCacheTransaction::recover(cachePath) ||
       !Storage.openFileForRead("CSS", cachePath + rulesCache, file) ||
       validateCurrentCssCache(file) != CssCheckResult::Valid || !file.seek(4) ||
       file.read(generation.data(), generation.size()) != static_cast<int>(generation.size())) return false;
@@ -1767,10 +1765,9 @@ CssParser::CacheStatus CssParser::inspectCache() const {
   validatedGenerationValid_ = false;
   if (cachePath.empty()) return CacheStatus::Missing;
   const std::string finalPath = cachePath + rulesCache;
-  if (!Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
-      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup)) return CacheStatus::Unavailable;
+  if (!cssCacheTransaction::recover(cachePath)) return CacheStatus::Unavailable;
   if (!hasCache()) {
-    return Storage.isPathDefinitelyAbsent(finalPath) ? CacheStatus::Missing : CacheStatus::Unavailable;
+    return cssCacheTransaction::definitelyAbsent(finalPath) ? CacheStatus::Missing : CacheStatus::Unavailable;
   }
   HalFile file;
   if (!Storage.openFileForRead("CSS", finalPath, file)) return CacheStatus::Unavailable;
@@ -1888,19 +1885,13 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
   }
 
   HalStorage::ExclusiveStorage storageLock;
-  const std::string finalPath = cachePath + rulesCache;
-  const std::string tmpPath = cachePath + rulesCacheTmp;
-  const std::string backupPath = cachePath + rulesCacheBackup;
-
-  // A pre-existing temporary or backup has no ownership receipt. Preserve it
-  // and refuse publication even if the final cache is absent.
-  if (!Storage.isPathDefinitelyAbsent(tmpPath) || !Storage.isPathDefinitelyAbsent(backupPath)) return false;
-  if (!Storage.exists(finalPath.c_str()) && !Storage.isPathDefinitelyAbsent(finalPath)) return false;
-
-  HalFile file;
-  if (!Storage.openFileForWrite("CSS", tmpPath, file)) {
-    return false;
-  }
+  if (!cssCacheTransaction::recover(cachePath)) return false;
+  cssCacheTransaction::Generation generation{};
+  esp_fill_random(generation.data(), generation.size());
+  if (!cssCacheTransaction::begin(cachePath, generation)) return false;
+  const auto stage = cssCacheTransaction::stagePath(cachePath);
+  HalFile file = Storage.open(stage.c_str(), O_RDWR | O_CREAT | O_EXCL);
+  if (!file) return false;  // A durable receipt permits retry after restart.
 
   bool writeOk = true;
   uint32_t checksum = 0;
@@ -1912,23 +1903,15 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
     }
     checksum = esp_rom_crc32_le(checksum, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size));
   };
-  const auto writeByte = [&writeBytes](const uint8_t value) { writeBytes(&value, sizeof(value)); };
-
-  writeByte(CssParser::CSS_CACHE_VERSION);
-
-  // A partial cache can style the current low-memory session, but the next
-  // EPUB load must retry the source stylesheets instead of trusting it.
-  writeByte((complete ? 0 : CSS_CACHE_FLAG_PARTIAL) | (pending ? CSS_CACHE_FLAG_PENDING : 0));
-
-  // Write rule count
+  // Write the complete owner-bearing prefix in one operation. An incomplete
+  // prefix remains ambiguous; a full matching generation is recoverable.
+  uint8_t prefix[CSS_PREFIX_BYTES]{};
+  prefix[0] = CssParser::CSS_CACHE_VERSION;
+  prefix[1] = (complete ? 0 : CSS_CACHE_FLAG_PARTIAL) | (pending ? CSS_CACHE_FLAG_PENDING : 0);
   const uint16_t ruleCount = entryCount_;
-  writeBytes(&ruleCount, sizeof(ruleCount));
-  uint8_t generation[CSS_GENERATION_BYTES];
-  esp_fill_random(generation, sizeof(generation));
-  bool nonzero = false;
-  for (const uint8_t byte : generation) nonzero |= byte != 0;
-  if (!nonzero) writeOk = false;
-  writeBytes(generation, sizeof(generation));
+  memcpy(prefix + 2, &ruleCount, sizeof(ruleCount));
+  memcpy(prefix + 4, generation.data(), generation.size());
+  writeBytes(prefix, sizeof(prefix));
   const uint32_t checksumPlaceholder = 0;
   if (writeOk && file.write(&checksumPlaceholder, sizeof(checksumPlaceholder)) != sizeof(checksumPlaceholder))
     writeOk = false;
@@ -1952,37 +1935,17 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
     if (!writeOk) break;
   }
 
-  // Publish only after the temporary cache is on storage. A failed sync
-  // leaves the previous CSS cache and its associated layouts untouched.
+  // A synced stage is promoted only through the durable checked receipt.
   if (!writeOk || !file.seek(CSS_PREFIX_BYTES) || file.write(&checksum, sizeof(checksum)) != sizeof(checksum) ||
       !file.sync() || !file.close()) {
-    LOG_ERR("CSS", "Failed to write temporary CSS cache");
     file.close();
-    Storage.remove(tmpPath.c_str());
     return false;
   }
-
-  const bool hadExistingCache = Storage.exists(finalPath.c_str());
-  if (hadExistingCache) {
-    if (!Storage.rename(finalPath.c_str(), backupPath.c_str())) {
-      LOG_ERR("CSS", "Failed to back up existing CSS cache");
-      Storage.remove(tmpPath.c_str());
-      return false;
-    }
-  }
-
-  if (!Storage.rename(tmpPath.c_str(), finalPath.c_str())) {
-    LOG_ERR("CSS", "Failed to promote temporary CSS cache");
-    Storage.remove(tmpPath.c_str());
-    if (Storage.exists(backupPath.c_str()) && !Storage.rename(backupPath.c_str(), finalPath.c_str())) {
-      LOG_ERR("CSS", "Failed to restore previous CSS cache");
-    }
-    return false;
-  }
-
-  Storage.remove(backupPath.c_str());
-
-  std::copy(std::begin(generation), std::end(generation), validatedGeneration_.begin());
+#if defined(SIMULATOR)
+  cssCacheTransaction::simulatePowerCut("after-stage-sync");
+#endif
+  if (!cssCacheTransaction::markReady(cachePath, generation) || !cssCacheTransaction::finishReadyUnderLock(cachePath)) return false;
+  validatedGeneration_ = generation;
   validatedGenerationValid_ = true;
   LOG_DBG("CSS", "Saved %u rules to %s cache", ruleCount, complete ? "complete" : "partial");
   return true;
@@ -2060,8 +2023,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
     return CacheLoadResult::Invalid;
   }
 
-  if (!Storage.isPathDefinitelyAbsent(cachePath + rulesCacheTmp) ||
-      !Storage.isPathDefinitelyAbsent(cachePath + rulesCacheBackup)) return CacheLoadResult::Unavailable;
+  if (!cssCacheTransaction::recover(cachePath)) return CacheLoadResult::Unavailable;
   HalFile file;
   if (!Storage.openFileForRead("CSS", cachePath + rulesCache, file)) return CacheLoadResult::Unavailable;
 

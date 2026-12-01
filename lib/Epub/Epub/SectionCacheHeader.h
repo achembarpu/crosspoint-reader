@@ -13,8 +13,11 @@ constexpr size_t LEGACY_HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(flo
                                       sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) * 5 + sizeof(int8_t) +
                                       sizeof(uint8_t) + sizeof(uint8_t);
 constexpr size_t GENERATION_BYTES = 16;
+// Reserve the shaped-font identity flag, offset and length, even
+// when the renderer cannot yet produce or validate shaped-cache manifests.
+constexpr size_t SHAPED_IDENTITY_BYTES = sizeof(uint8_t) + 2 * sizeof(uint32_t);
 constexpr size_t HEADER_SIZE = LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) +
-                               sizeof(PublisherFonts);
+                               SHAPED_IDENTITY_BYTES + sizeof(PublisherFonts);
 
 // Current version and its partial sentinel use the generation-bound header.
 constexpr size_t headerSize(uint8_t version) {
@@ -147,6 +150,14 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
     uint8_t layoutRevision = 0;
     read(layoutRevision);
     if (!ignoreGeneration && layoutRevision != READER_LAYOUT_REVISION) return LoadResult::Rebuild;
+    uint8_t shapedFlags = 0;
+    uint32_t shapedOffset = 0, shapedLength = 0;
+    read(shapedFlags);
+    read(shapedOffset);
+    read(shapedLength);
+    // Do not decode or overwrite shaped pages until their font manifest is
+    // available and verified by the corresponding renderer implementation.
+    if (shapedFlags || shapedOffset || shapedLength) return LoadResult::Unavailable;
   }
   read(out.pageCount);
   read(lut);
