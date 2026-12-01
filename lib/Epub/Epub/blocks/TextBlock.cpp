@@ -6,6 +6,7 @@
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <Serialization.h>
+#include <TextBuffer.h>
 
 #include <algorithm>
 #include <array>
@@ -44,19 +45,21 @@ static_assert(CACHED_STYLE_BYTES <= 64, "cached line style should fit on the sta
 constexpr size_t HEADER_FLAGS_OFFSET = sizeof(uint16_t);
 constexpr uint8_t LINE_HAS_FOCUS = 1;
 constexpr uint8_t LINE_HAS_RUBY = 2;
+constexpr uint8_t LINE_HAS_DISPLAY = 4;
 constexpr size_t HEADER_TEXT_OFFSET = HEADER_FLAGS_OFFSET + sizeof(uint8_t);
 constexpr size_t HEADER_PARAGRAPH_OFFSET = HEADER_TEXT_OFFSET + sizeof(uint16_t);
 constexpr size_t CACHED_HEADER_BYTES = HEADER_PARAGRAPH_OFFSET + sizeof(uint16_t);
 }  // namespace
 
-size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes) {
+size_t TextBlock::arenaSize(const uint16_t wordCount, const bool hasFocus, const uint16_t textBytes,
+                            const bool hasDisplay, const uint16_t displayBytes) {
   // Layout documented in TextBlock.h: 16-bit arrays first, then 8-bit arrays, then text.
   size_t size =
       static_cast<size_t>(wordCount) * (sizeof(SourceRange) + sizeof(uint16_t) + sizeof(int16_t) + sizeof(uint8_t));
   if (hasFocus) {
     size += static_cast<size_t>(wordCount) * (sizeof(uint16_t) + sizeof(uint8_t));
   }
-  return size + textBytes;
+  return size + textBytes + (hasDisplay ? wordCount * sizeof(uint16_t) + displayBytes : 0);
 }
 
 void TextBlock::bindArenaPointers() {
@@ -69,6 +72,9 @@ void TextBlock::bindArenaPointers() {
   size_t off = wc * 4;
   if (focusPresent) {
     focusSplitXArr = reinterpret_cast<const uint16_t*>(base + off);
+    off += wc * 2;
+  }
+  if (displayPresent) {
     off += wc * 2;
   }
   stylesArr = base + off;
@@ -84,7 +90,8 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
                      const std::vector<EpdFontFamily::Style>& wordStyles, const std::vector<uint8_t>& focusBoundary,
                      const std::vector<uint16_t>& focusSplitX, const BlockStyle& blockStyle,
                      std::vector<std::string> rubyTexts, std::vector<LinkSpan> linkSpans,
-                     const std::vector<SourceRange>& ranges, const uint16_t paragraphStartWord)
+                     const std::vector<SourceRange>& ranges, const uint16_t paragraphStartWord,
+                     const DisplayForms displayWords)
     : blockStyle(blockStyle),
       paragraphStartWord(paragraphStartWord),
       rubyTexts(std::move(rubyTexts)),
@@ -100,10 +107,12 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
   // Focus annotations are optional: empty vectors mean no word in this block has a split.
   // When present, they must be sized in lockstep with words[].
   const bool hasFocus = !focusBoundary.empty();
+  const bool hasDisplay = displayWords.data != nullptr;
   if ((!ranges.empty() && ranges.size() != words.size()) || words.size() != wordXpos.size() ||
       words.size() != wordStyles.size() || words.size() > 10000 ||
       (paragraphStartWord != UINT16_MAX && paragraphStartWord >= words.size()) ||
-      (hasFocus && (words.size() != focusBoundary.size() || words.size() != focusSplitX.size()))) {
+      (hasFocus && (words.size() != focusBoundary.size() || words.size() != focusSplitX.size())) ||
+      (hasDisplay && displayWords.size != words.size()) || (!hasDisplay && displayWords.size != 0)) {
     LOG_ERR("TXB", "Construction failed: size mismatch (words=%u, xpos=%u, styles=%u, boundary=%u, splitX=%u)",
             static_cast<uint32_t>(words.size()), static_cast<uint32_t>(wordXpos.size()),
             static_cast<uint32_t>(wordStyles.size()), static_cast<uint32_t>(focusBoundary.size()),
@@ -131,7 +140,22 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
   }
   textBytes = static_cast<uint16_t>(totalText);
 
-  const size_t size = arenaSize(numWords, focusPresent, textBytes);
+  size_t totalDisplay = 0;
+  if (hasDisplay) {
+    for (size_t i = 0; i < words.size(); ++i) {
+      const size_t bytes = displayWords.data[i].size();
+      if (!bytes) continue;
+      if (bytes >= UINT16_MAX || totalDisplay > UINT16_MAX - 1 - bytes) {
+        LOG_ERR("TXB", "Display text exceeds arena limit");
+        isValid = false;
+        return;
+      }
+      totalDisplay += bytes + 1;
+    }
+  }
+  displayPresent = totalDisplay != 0;
+  displayBytes = static_cast<uint16_t>(totalDisplay);
+  const size_t size = arenaSize(numWords, focusPresent, textBytes, displayPresent, displayBytes);
   arena = makeUniqueNoThrow<uint8_t[]>(size);
   if (!arena) {
     // Evict rebuildable caches (SD-font mini data, render glyph cache) and
@@ -170,6 +194,22 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
     for (uint16_t i = 0; i < numWords; i++) {
       splitX[i] = focusSplitX[i];
       boundary[i] = focusBoundary[i];
+    }
+  }
+  if (displayPresent) {
+    auto* offsets = const_cast<uint16_t*>(displayOffsets());
+    auto* display = const_cast<char*>(displayText());
+    uint16_t displayOffset = 0;
+    for (uint16_t i = 0; i < numWords; ++i) {
+      const TextBuffer& form = displayWords.data[i];
+      if (form.empty()) {
+        offsets[i] = UINT16_MAX;
+        continue;
+      }
+      offsets[i] = displayOffset;
+      memcpy(display + displayOffset, form.data(), form.size());
+      displayOffset += static_cast<uint16_t>(form.size());
+      display[displayOffset++] = '\0';
     }
   }
 }
@@ -502,8 +542,8 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   flushDecorations();
 }
 
-bool TextBlock::serialize(HalFile& file) const {
-  if (!isValid) {
+bool TextBlock::serialize(HalFile& file, bool allowDisplay) const {
+  if (!isValid || (displayPresent && !allowDisplay)) {
     LOG_ERR("TXB", "Serialization failed: invalid block");
     return false;
   }
@@ -514,15 +554,17 @@ bool TextBlock::serialize(HalFile& file) const {
   std::array<uint8_t, CACHED_HEADER_BYTES> header{};
   memcpy(header.data(), &numWords, sizeof(numWords));
   const bool hasAnnotations = hasRuby();
-  header[HEADER_FLAGS_OFFSET] = (focusPresent ? LINE_HAS_FOCUS : 0) | (hasAnnotations ? LINE_HAS_RUBY : 0);
+  header[HEADER_FLAGS_OFFSET] = (focusPresent ? LINE_HAS_FOCUS : 0) | (hasAnnotations ? LINE_HAS_RUBY : 0) |
+                                (displayPresent ? LINE_HAS_DISPLAY : 0);
   memcpy(header.data() + HEADER_TEXT_OFFSET, &textBytes, sizeof(textBytes));
   memcpy(header.data() + HEADER_PARAGRAPH_OFFSET, &paragraphStartWord, sizeof(paragraphStartWord));
   if (file.write(header.data(), header.size()) != header.size()) {
     LOG_ERR("TXB", "Serialization failed: line header");
     return false;
   }
+  if (displayPresent && !serialization::tryWritePod(file, displayBytes)) return false;
   if (numWords > 0) {
-    const size_t size = arenaSize(numWords, focusPresent, textBytes);
+    const size_t size = arenaSize(numWords, focusPresent, textBytes, displayPresent, displayBytes);
     if (file.write(arena.get(), size) != size) {
       LOG_ERR("TXB", "Serialization failed: arena write (%u bytes)", static_cast<uint32_t>(size));
       return false;
@@ -574,7 +616,8 @@ bool TextBlock::serialize(HalFile& file) const {
   return true;
 }
 
-TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& output, size_t& consumed, bool allowRuby) {
+TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& output, size_t& consumed, bool allowRuby,
+                                                   bool allowDisplay) {
   consumed = 0;
   std::array<uint8_t, CACHED_HEADER_BYTES> header{};
   const int headerBytesRead = file.read(header.data(), header.size());
@@ -585,12 +628,13 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
   consumed += header.size();
   uint16_t wc = 0;
   const uint8_t flags = header[HEADER_FLAGS_OFFSET];
-  if (flags & ~(LINE_HAS_FOCUS | LINE_HAS_RUBY)) {
+  if (flags & ~(LINE_HAS_FOCUS | LINE_HAS_RUBY | (allowDisplay ? LINE_HAS_DISPLAY : 0))) {
     LOG_ERR("TXB", "Deserialization failed: unknown line flags");
     return DecodeResult::Invalid;
   }
   const bool hasFocus = (flags & LINE_HAS_FOCUS) != 0;
   const bool hasAnnotations = (flags & LINE_HAS_RUBY) != 0;
+  const bool hasDisplay = (flags & LINE_HAS_DISPLAY) != 0;
   uint16_t textBytes = 0;
   uint16_t paragraphStartWord = 0;
   memcpy(&wc, header.data(), sizeof(wc));
@@ -613,12 +657,17 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
   block->textBytes = textBytes;
   block->paragraphStartWord = paragraphStartWord;
   block->focusPresent = hasFocus;
+  block->displayPresent = hasDisplay;
 
-  if (hasAnnotations && wc == 0) return DecodeResult::Invalid;
+  if ((hasAnnotations || hasDisplay) && wc == 0) return DecodeResult::Invalid;
   if (hasAnnotations && !allowRuby) return DecodeResult::NeedsSeparate;
 
+  if (hasDisplay) {
+    if (!serialization::tryReadPod(file, block->displayBytes) || block->displayBytes == 0) return DecodeResult::Invalid;
+    consumed += sizeof(block->displayBytes);
+  }
   if (wc > 0) {
-    const size_t size = arenaSize(wc, block->focusPresent, textBytes);
+    const size_t size = arenaSize(wc, block->focusPresent, textBytes, hasDisplay, block->displayBytes);
     block->arena = makeUniqueNoThrow<uint8_t[]>(size);
     if (!block->arena) {
       LOG_ERR("TXB", "OOM: arena %u bytes", static_cast<uint32_t>(size));
@@ -643,6 +692,17 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
     for (uint16_t i = 1; i < wc; i++) {
       if (textOff[i] <= textOff[i - 1] || textOff[i] >= textBytes || text[textOff[i] - 1] != '\0') {
         LOG_ERR("TXB", "Deserialization failed: corrupt word offset %u", i);
+        return DecodeResult::Invalid;
+      }
+    }
+  }
+
+  if (hasDisplay) {
+    if (block->displayText()[block->displayBytes - 1] != '\0') return DecodeResult::Invalid;
+    for (uint16_t i = 0; i < wc; ++i) {
+      const uint16_t off = block->displayOffsets()[i];
+      if (off == UINT16_MAX) continue;
+      if (off >= block->displayBytes || (off > 0 && block->displayText()[off - 1] != '\0')) {
         return DecodeResult::Invalid;
       }
     }
@@ -720,13 +780,13 @@ TextBlock::DecodeResult TextBlock::deserializeInto(HalFile& file, TextBlock& out
   return DecodeResult::Success;
 }
 
-std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
+std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file, bool allowDisplay) {
   std::unique_ptr<TextBlock> block(new (std::nothrow) TextBlock());
   if (!block) {
     LOG_ERR("TXB", "OOM: TextBlock");
     return nullptr;
   }
   size_t consumed = 0;
-  if (deserializeInto(file, *block, consumed, true) != DecodeResult::Success) return nullptr;
+  if (deserializeInto(file, *block, consumed, true, allowDisplay) != DecodeResult::Success) return nullptr;
   return block;
 }

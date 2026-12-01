@@ -11,6 +11,7 @@
 #include "BlockStyle.h"
 #include "Epub/FootnoteEntry.h"
 
+class TextBuffer;
 class PageLine;
 class InlineCachedPageLine;
 
@@ -28,9 +29,11 @@ class InlineCachedPageLine;
 //   uint16_t textOff[wordCount]        byte offset of word i's text in text[]
 //   int16_t  xpos[wordCount]
 //   uint16_t focusSplitX[wordCount]   present only when focusPresent
+//   uint16_t displayOff[wordCount]  present only when displayPresent
 //   uint8_t  styles[wordCount]
 //   uint8_t  focusBoundary[wordCount]  present only when focusPresent
 //   char     text[textBytes]           all words back to back, NUL-terminated
+//   char     display[displayBytes]     optional NUL-terminated display forms
 //
 // Each word is stored NUL-terminated so render() can hand `text + textOff[i]`
 // straight to C APIs (drawText) with no std::string materialization.
@@ -47,6 +50,11 @@ class TextBlock final : public Block {
   static constexpr uint8_t DISCRETIONARY_HYPHEN_FLAG = 0x80;
   // Word font slot bit for CSS small caps; the style byte's high bit is the hyphen flag.
   static constexpr uint8_t SMALL_CAPS_SLOT_FLAG = 0x80;
+  struct DisplayForms {
+    constexpr DisplayForms(const TextBuffer* data = nullptr, size_t size = 0) : data(data), size(size) {}
+    const TextBuffer* data;
+    size_t size;
+  };
   struct SourceRange {
     uint32_t start = UINT32_MAX;
     uint32_t end = UINT32_MAX;
@@ -64,7 +72,9 @@ class TextBlock final : public Block {
   uint16_t numWords = 0;
   uint16_t paragraphStartWord = UINT16_MAX;  // Visual index of the paragraph's first logical word.
   uint16_t textBytes = 0;                    // total size of the text region, including NULs
+  uint16_t displayBytes = 0;
   bool focusPresent = false;
+  bool displayPresent = false;
   bool isValid = true;
   // The ONLY allocation: makeUniqueNoThrow, so OOM yields an invalid block
   // instead of abort() (bare new is not nothrow with -fno-exceptions).
@@ -92,9 +102,15 @@ class TextBlock final : public Block {
   friend class InlineCachedPageLine;
   enum class DecodeResult { Success, Invalid, NoMemory, NeedsSeparate };
   // With allowRuby=false, NoMemory or NeedsSeparate reports bytes to rewind.
-  static DecodeResult deserializeInto(HalFile& file, TextBlock& block, size_t& consumed, bool allowRuby);
-  static size_t arenaSize(uint16_t wordCount, bool hasFocus, uint16_t textBytes);
+  static DecodeResult deserializeInto(HalFile& file, TextBlock& block, size_t& consumed, bool allowRuby,
+                                      bool allowDisplay = false);
+  static size_t arenaSize(uint16_t wordCount, bool hasFocus, uint16_t textBytes, bool hasDisplay,
+                          uint16_t displayBytes);
   void bindArenaPointers();
+  const uint16_t* displayOffsets() const {
+    return focusPresent ? focusSplitXArr + numWords : reinterpret_cast<const uint16_t*>(xposArr + numWords);
+  }
+  const char* displayText() const { return textArr + textBytes; }
 
  public:
   // Flatten-on-construct: copies the layout-time vectors into the arena; the
@@ -104,7 +120,8 @@ class TextBlock final : public Block {
                      const std::vector<EpdFontFamily::Style>& wordStyles, const std::vector<uint8_t>& focusBoundary,
                      const std::vector<uint16_t>& focusSplitX, const BlockStyle& blockStyle = BlockStyle(),
                      std::vector<std::string> rubyTexts = {}, std::vector<LinkSpan> linkSpans = {},
-                     const std::vector<SourceRange>& ranges = {}, uint16_t paragraphStartWord = UINT16_MAX);
+                     const std::vector<SourceRange>& ranges = {}, uint16_t paragraphStartWord = UINT16_MAX,
+                     DisplayForms displayWords = {});
   ~TextBlock() override = default;
   TextBlock(const TextBlock&) = delete;
   TextBlock& operator=(const TextBlock&) = delete;
@@ -139,6 +156,9 @@ class TextBlock final : public Block {
     const uint16_t end = (i + 1 < numWords) ? textOffArr[i + 1] : textBytes;
     return end - textOffArr[i] - 1;  // exclude the NUL
   }
+  const char* displayForm(const uint16_t i) const {
+    return displayPresent && displayOffsets()[i] != UINT16_MAX ? displayText() + displayOffsets()[i] : nullptr;
+  }
   SourceRange wordSourceRange(const uint16_t i) const { return sourceRanges[i]; }
   bool wordStartsParagraph(const uint16_t i) const { return i == paragraphStartWord; }
   int16_t wordXpos(const uint16_t i) const { return xposArr[i]; }
@@ -156,6 +176,6 @@ class TextBlock final : public Block {
 
   void render(const GfxRenderer& renderer, int fontId, int x, int y) const;
   BlockType getType() override { return TEXT_BLOCK; }
-  bool serialize(HalFile& file) const;
-  static std::unique_ptr<TextBlock> deserialize(HalFile& file);
+  bool serialize(HalFile& file, bool allowDisplay = false) const;
+  static std::unique_ptr<TextBlock> deserialize(HalFile& file, bool allowDisplay = false);
 };
