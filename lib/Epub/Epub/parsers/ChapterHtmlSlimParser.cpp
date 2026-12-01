@@ -520,8 +520,21 @@ void ChapterHtmlSlimParser::armFirstLetterDropCap(const char* tagName, const std
                                                   const char* idAttr) {
   if (!cssParser || !cssParser->hasFirstLetterRules() || tableDepth > 0 || dropCap.length > 0) return;
   const auto elementDepth = static_cast<size_t>(depth);
-  const CssStyle firstLetter = cssParser->resolveStyle(tagName, classAttr, idAttr, cssAncestors.data(),
-                                                       elementDepth <= MAX_CSS_ANCESTORS ? elementDepth : 0, true);
+  CssStyle firstLetter;
+  if (exactAncestors_) {
+    // The opening callback has already pushed this element; first-letter
+    // selector ancestry excludes the element itself.
+    if (exactAncestors_->depth() != elementDepth + 1 || !exactAncestors_->pop() ||
+        !cssParser->resolvePublisherStyle(tagName, classAttr, idAttr, *exactAncestors_, elementDepth,
+                                          firstLetter, true) ||
+        exactAncestors_->push(tagName, idAttr, classAttr) != CssExactAncestors::Result::Ready) {
+      stopForLayoutOom();
+      return;
+    }
+  } else {
+    firstLetter = cssParser->resolveStyle(tagName, classAttr, idAttr, cssAncestors.data(),
+                                          elementDepth <= MAX_CSS_ANCESTORS ? elementDepth : 0, true);
+  }
   const uint8_t lines = dropCapLines(firstLetter);
   if (lines == 0) return;
   dropCap.firstLetterPending = true;
@@ -1451,10 +1464,22 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   CssStyle cssStyle;
   if (self->cssParser) {
     const auto elementDepth = static_cast<size_t>(self->depth);
-    cssStyle = self->cssParser->resolveStyle(name, classAttr, idAttr, self->cssAncestors.data(),
-                                             elementDepth <= MAX_CSS_ANCESTORS ? elementDepth : 0);
-    if (elementDepth < MAX_CSS_ANCESTORS) {
-      self->cssAncestors[elementDepth] = CssParser::makeAncestor(name, classAttr, idAttr);
+    if (self->publisherExactContext_ && self->cssParser->hasContextualRules()) {
+      if (!self->exactAncestors_) self->exactAncestors_.reset(new (std::nothrow) CssExactAncestors);
+      if (!self->exactAncestors_ ||
+          !self->cssParser->resolvePublisherStyle(name, classAttr, idAttr, *self->exactAncestors_, elementDepth,
+                                                  cssStyle) ||
+          self->exactAncestors_->push(name, idAttr, classAttr) != CssExactAncestors::Result::Ready) {
+        // Preserve the prior partial layout on an unavailable context, just as
+        // for an allocation failure; never publish the incomplete build.
+        self->stopForLayoutOom();
+        return;
+      }
+    } else {
+      cssStyle = self->cssParser->resolveStyle(name, classAttr, idAttr, self->cssAncestors.data(),
+                                               elementDepth <= MAX_CSS_ANCESTORS ? elementDepth : 0);
+      if (elementDepth < MAX_CSS_ANCESTORS)
+        self->cssAncestors[elementDepth] = CssParser::makeAncestor(name, classAttr, idAttr);
     }
     if (!styleAttr.empty()) {
       CssStyle inlineStyle = CssParser::parseInlineStyle(styleAttr);
@@ -2631,6 +2656,13 @@ void XMLCALL ChapterHtmlSlimParser::defaultHandlerExpand(void* userData, const X
 void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* name) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
   if (self->stopRequested) return;
+  // Skipped descendants are never pushed; their depth is greater than the
+  // exact stack. Pop every tracked element before any early close return.
+  if (self->exactAncestors_ && self->exactAncestors_->depth() == static_cast<size_t>(self->depth) &&
+      !self->exactAncestors_->pop()) {
+    self->stopForLayoutOom();
+    return;
+  }
   if (self->nonVisibleTextDepth > 0) {
     self->nonVisibleTextDepth--;
   }
@@ -2872,6 +2904,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
 ChapterHtmlSlimParser::~ChapterHtmlSlimParser() { abortParse(); }
 
 bool ChapterHtmlSlimParser::beginParse() {
+  exactAncestors_.reset();
   stopRequested = false;
   lastImageSourceIndex_ = -1;
   imageSourceOccurrence_ = 0;
@@ -2978,6 +3011,7 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
 }
 
 void ChapterHtmlSlimParser::abortParse() {
+  exactAncestors_.reset();
   if (xmlParser_) {
     destroyXmlParser(xmlParser_);
     xmlParser_ = nullptr;

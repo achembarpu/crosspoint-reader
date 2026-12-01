@@ -3120,3 +3120,74 @@ TEST(TextDecorationPosition, UnderlineStaysBelowBaseline) {
     EXPECT_EQ(renderer.lastLineY, 34);
   });
 }
+
+TEST_F(ChapterHtmlSlimParserTest, PublisherExactContextUsesCorrectCollidingAncestorAndFirstLetter) {
+  cssParser.enablePublisherFontCollection();
+  std::string css = "@font-face{font-family:A;src:url(a.ttf)}@font-face{font-family:B;src:url(b.ttf)}"
+                    ".qvfppvbfh p{font-family:A}.wccbhyexz p{font-family:B}"
+                    ".qvfppvbfh p:first-letter{initial-letter:3;font-weight:bold}"
+                    ".wccbhyexz p:first-letter{initial-letter:3;font-weight:normal}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(cssParser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  parser.enablePublisherExactContext();
+  parser.beginParse();
+  const XML_Char* attrs[] = {"class", "qvfppvbfh", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "div", attrs);
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ASSERT_FALSE(parser.stopRequested);
+  EXPECT_EQ(parser.currentCssStyle.fontFamily, cssParser.publisherFonts()->findFamily("A"));
+  EXPECT_TRUE(parser.dropCap.firstLetterPending);
+  EXPECT_TRUE(parser.dropCap.bold);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::endElement(&parser, "div");
+  EXPECT_EQ(parser.exactAncestors_->depth(), 0u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, PublisherExactContextMaintainsStackAcrossHiddenAndRubySiblings) {
+  cssParser.enablePublisherFontCollection();
+  std::string css = "div p{font-weight:bold}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(cssParser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  parser.enablePublisherExactContext();
+  parser.beginParse();
+  const XML_Char* hidden[] = {"hidden", "hidden", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "div", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "div", hidden);
+  ChapterHtmlSlimParser::startElement(&parser, "span", nullptr);
+  ChapterHtmlSlimParser::endElement(&parser, "span");
+  ChapterHtmlSlimParser::endElement(&parser, "div");
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  EXPECT_FALSE(parser.stopRequested);
+  EXPECT_EQ(parser.currentCssStyle.fontWeight, CssFontWeight::Bold);
+  ChapterHtmlSlimParser::startElement(&parser, "ruby", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "rt", nullptr);
+  ChapterHtmlSlimParser::endElement(&parser, "rt");
+  ChapterHtmlSlimParser::endElement(&parser, "ruby");
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::endElement(&parser, "div");
+  EXPECT_FALSE(parser.stopRequested);
+  EXPECT_EQ(parser.exactAncestors_->depth(), 0u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, PublisherExactContextOverflowFailsBeforePublication) {
+  cssParser.enablePublisherFontCollection();
+  std::string css = "div p{font-weight:bold}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(cssParser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  parser.enablePublisherExactContext();
+  parser.beginParse();
+  const XML_Char* tooMany[] = {"class", "a b c d e", nullptr};
+  ChapterHtmlSlimParser::startElement(&parser, "div", tooMany);
+  EXPECT_TRUE(parser.stopRequested);
+  EXPECT_TRUE(parser.hadLayoutOom());  // The caller preserves the previous partial layout.
+  EXPECT_FALSE(parser.finishParse());
+}

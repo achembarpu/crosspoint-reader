@@ -16,6 +16,7 @@
 #include "Epub/blocks/ImageBlock.h"
 #include "Epub/blocks/TextBlock.h"
 #include "Epub/css/CssParser.h"
+#include "Epub/css/CssExactAncestors.h"
 #include "Epub/css/CssStyle.h"
 
 class Page;
@@ -100,6 +101,9 @@ class ChapterHtmlSlimParser {
   // resolve without ancestors, so contextual rules simply don't match there.
   static constexpr size_t MAX_CSS_ANCESTORS = 16;
   std::array<CssAncestor, MAX_CSS_ANCESTORS> cssAncestors{};
+  // Opt-in until publisher font identity and publication are wired.
+  bool publisherExactContext_ = false;
+  std::unique_ptr<CssExactAncestors> exactAncestors_;
   bool effectiveBold = false;
   bool effectiveItalic = false;
   CssTextDecoration effectiveTextDecoration = CssTextDecoration::None;
@@ -330,6 +334,8 @@ class ChapterHtmlSlimParser {
         tocAnchors(std::move(tocAnchors)) {}
 
   ~ChapterHtmlSlimParser();
+  // Enable before beginParse; the caller must handle parse failure as unavailable.
+  void enablePublisherExactContext() { publisherExactContext_ = true; }
   void setTextSpacing(const int8_t character, const uint8_t wordPercent) {
     characterSpacing = character;
     wordSpacingPercent = wordPercent;
