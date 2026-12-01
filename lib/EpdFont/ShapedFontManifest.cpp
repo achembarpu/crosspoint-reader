@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <limits>
+#include <new>
 
 namespace shapedFontManifest {
 namespace {
@@ -10,6 +11,54 @@ uint32_t read32(const uint8_t* p) {
          (static_cast<uint32_t>(p[3]) << 24);
 }
 }  // namespace
+
+bool Collector::record(int32_t fontId, uint8_t style, Resolve resolve, void* context) {
+  if (failed_) return false;
+  if (!fontId || style > 3 || !resolve) {
+    failed_ = true;
+    return false;
+  }
+  uint16_t pos = 0;
+  while (pos < count_ &&
+         (entries_[pos].fontId < fontId || (entries_[pos].fontId == fontId && entries_[pos].style < style)))
+    ++pos;
+  if (pos < count_ && entries_[pos].fontId == fontId && entries_[pos].style == style) return true;
+  if (count_ == MAX_FACES) {
+    failed_ = true;
+    return false;
+  }
+  if (count_ == capacity_) {
+    const uint16_t next = capacity_ == 0 ? 4 : static_cast<uint16_t>(capacity_ * 2);
+    std::unique_ptr<Entry[]> expanded(new (std::nothrow) Entry[next]);
+    if (!expanded) {
+      failed_ = true;
+      return false;
+    }
+    for (uint16_t i = 0; i < count_; ++i) expanded[i] = entries_[i];
+    entries_ = std::move(expanded);
+    capacity_ = next;
+  }
+  Entry entry{fontId, style, {}};
+  if (!resolve(context, fontId, style, entry.digest)) {
+    failed_ = true;
+    return false;
+  }
+  for (uint16_t i = count_; i > pos; --i) entries_[i] = entries_[i - 1];
+  entries_[pos] = entry;
+  ++count_;
+  return true;
+}
+
+Result Collector::verify(Resolve resolve, void* context) const {
+  if (failed_ || !resolve) return Result::Unavailable;
+  bool changed = false;
+  for (uint16_t i = 0; i < count_; ++i) {
+    shapedFontIdentity::Digest current{};
+    if (!resolve(context, entries_[i].fontId, entries_[i].style, current)) return Result::Unavailable;
+    if (current != entries_[i].digest) changed = true;
+  }
+  return changed ? Result::Changed : Result::Valid;
+}
 
 bool encode(const Entry& entry, uint8_t (&out)[ENTRY_BYTES]) {
   if (entry.fontId == 0 || entry.style > 3) return false;
@@ -39,7 +88,8 @@ Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, 
     int32_t fontId;
     std::memcpy(&fontId, &bits, sizeof(fontId));
     const uint8_t style = bytes[4];
-    if (fontId == 0 || style > 3 || (index && (fontId < previousId || (fontId == previousId && style <= previousStyle))))
+    if (fontId == 0 || style > 3 ||
+        (index && (fontId < previousId || (fontId == previousId && style <= previousStyle))))
       return Result::Invalid;
     shapedFontIdentity::Digest actual{};
     if (!resolve(resolveContext, fontId, style, actual)) return Result::Unavailable;

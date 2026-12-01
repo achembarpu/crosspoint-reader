@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #include "ShapedFontIdentity.h"
 
@@ -22,6 +23,23 @@ enum class Result { Valid, Changed, Unavailable, Invalid };
 using Read = shapedFontIdentity::Read;
 // Resolves the current source for the stored locator and computes its digest.
 using Resolve = bool (*)(void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& out);
+
+// A section build records each actual face before the first shape operation.
+// A failed allocation or identity read poisons the build until it is discarded.
+class Collector {
+ public:
+  bool record(int32_t fontId, uint8_t style, Resolve resolve, void* context);
+  Result verify(Resolve resolve, void* context) const;
+  bool failed() const { return failed_; }
+  uint16_t size() const { return count_; }
+  const Entry& operator[](uint16_t index) const { return entries_[index]; }
+
+ private:
+  std::unique_ptr<Entry[]> entries_;
+  uint16_t count_ = 0;
+  uint16_t capacity_ = 0;
+  bool failed_ = false;
+};
 
 // Entries are sorted by signed font ID, then style, and must be unique. This
 // validates a trailer using one record of scratch; callers must preserve old

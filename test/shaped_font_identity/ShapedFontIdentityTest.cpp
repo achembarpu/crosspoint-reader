@@ -1,16 +1,33 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "ShapedFontIdentity.h"
 #include "ShapedFontManifest.h"
+
+namespace {
+bool failManifestAllocation = false;
+}
+void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+  if (failManifestAllocation) {
+    failManifestAllocation = false;
+    return nullptr;
+  }
+  try {
+    return ::operator new[](size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept { ::operator delete[](ptr); }
 
 namespace {
 struct Source {
@@ -31,9 +48,9 @@ TEST(ShapedFontIdentity, MatchesSha256KnownVector) {
   Source source{{'a', 'b', 'c'}};
   shapedFontIdentity::Digest digest{};
   ASSERT_TRUE(shapedFontIdentity::calculate(readMemory, &source, source.bytes.size(), digest));
-  const shapedFontIdentity::Digest expected = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
-      0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
-      0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+  const shapedFontIdentity::Digest expected = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+                                               0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+                                               0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
   EXPECT_EQ(digest, expected);
 }
 
@@ -243,4 +260,54 @@ TEST(ShapedFontManifest, SameMetadataReplacementInvalidatesAndUnreadableSourceBl
   std::filesystem::remove(path);
   EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
   std::filesystem::remove_all(directory.data());
+}
+
+TEST(ShapedFontManifest, CollectorRecordsBeforeUseAndChecksBeforePublication) {
+  Manifest source;
+  shapedFontManifest::Entry a{7, 1, {}}, b{-4, 0, {}};
+  a.digest[0] = 2;
+  b.digest[0] = 3;
+  source.current = {a, b};
+  shapedFontManifest::Collector collector;
+  EXPECT_EQ(collector.size(), 0);
+  ASSERT_TRUE(collector.record(7, 1, resolveManifest, &source));
+  ASSERT_TRUE(collector.record(-4, 0, resolveManifest, &source));
+  ASSERT_TRUE(collector.record(7, 1, resolveManifest, &source));
+  EXPECT_EQ(source.resolutions, 2u);
+  ASSERT_EQ(collector.size(), 2);
+  EXPECT_EQ(collector[0].fontId, -4);
+  EXPECT_EQ(collector[1].fontId, 7);
+  EXPECT_EQ(collector.verify(resolveManifest, &source), shapedFontManifest::Result::Valid);
+  source.current[0].digest[0] ^= 1;
+  EXPECT_EQ(collector.verify(resolveManifest, &source), shapedFontManifest::Result::Changed);
+  source.failResolve = true;
+  EXPECT_EQ(collector.verify(resolveManifest, &source), shapedFontManifest::Result::Unavailable);
+}
+
+TEST(ShapedFontManifest, FailedCollectionCannotPublishOrResume) {
+  Manifest source;
+  source.current.push_back({1, 0, {}});
+  shapedFontManifest::Collector allocationFailure;
+  failManifestAllocation = true;
+  EXPECT_FALSE(allocationFailure.record(1, 0, resolveManifest, &source));
+  EXPECT_TRUE(allocationFailure.failed());
+  EXPECT_FALSE(allocationFailure.record(1, 0, resolveManifest, &source));
+  EXPECT_EQ(allocationFailure.verify(resolveManifest, &source), shapedFontManifest::Result::Unavailable);
+  shapedFontManifest::Collector unavailable;
+  source.failResolve = true;
+  EXPECT_FALSE(unavailable.record(1, 0, resolveManifest, &source));
+  EXPECT_TRUE(unavailable.failed());
+  EXPECT_EQ(unavailable.size(), 0);
+}
+
+TEST(ShapedFontManifest, CollectorHasBoundedFaceCount) {
+  const auto resolve = [](void*, int32_t, uint8_t, shapedFontIdentity::Digest& out) {
+    out.fill(1);
+    return true;
+  };
+  shapedFontManifest::Collector collector;
+  for (int id = 1; id <= shapedFontManifest::MAX_FACES; ++id) ASSERT_TRUE(collector.record(id, 0, resolve, nullptr));
+  EXPECT_FALSE(collector.record(shapedFontManifest::MAX_FACES + 1, 0, resolve, nullptr));
+  EXPECT_EQ(collector.size(), shapedFontManifest::MAX_FACES);
+  EXPECT_EQ(collector.verify(resolve, nullptr), shapedFontManifest::Result::Unavailable);
 }
