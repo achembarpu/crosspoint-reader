@@ -1302,6 +1302,7 @@ bool Section::isSectionDefinitelyAbsent() const {
   };
   const std::string legacyPath = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
   const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
+  // A stale v80 slot can be the only context for page-only progress.
   const std::string primary = primarySlotPath();
   const std::string modernPeer = primary.substr(0, primary.size() - (sizeof(".bin") - 1)) + ALTERNATE_SUFFIX;
   return noPublishedLayout(primary) && noPublishedLayout(modernPeer) && noPublishedLayout(legacyPath) &&
