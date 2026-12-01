@@ -503,6 +503,9 @@ bool buildPlan(const std::string& source, const std::string& destination, const 
       if (!addOptional(plan, oldOwned + suffix, newOwned + suffix, work)) return false;
     const auto oldClip = "/.crosspoint/clippings/epub_" + std::to_string(from) + ".bin";
     const auto newClip = "/.crosspoint/clippings/epub_" + std::to_string(to) + ".bin";
+    const std::string transactions = "/.crosspoint/clippings/.transactions/";
+    for (const auto hash : {from, to})
+      if (presence(transactions + "epub_" + std::to_string(hash) + ".bin") != Presence::Absent) return false;
     for (const char* suffix : CLIPPING_SUFFIXES)
       if (!addOptional(plan, oldClip + suffix, newClip + suffix, work)) return false;
   }

@@ -14,12 +14,12 @@
 #include <functional>
 
 #include "clippings/ClippingPreview.h"
+#include "clippings/ClippingTransaction.h"
 
 namespace {
 constexpr uint8_t LEGACY_VERSION = 1;
 constexpr uint8_t LAYOUT_VERSION = 3;
 constexpr uint8_t SYNC_VERSION = 4;
-constexpr uint8_t LONG_TEXT_VERSION = 5;
 constexpr char CLIPPINGS_DIR[] = "/.crosspoint/clippings";
 constexpr size_t TEXT_COPY_BUFFER_SIZE = 128;
 constexpr size_t HEADER_STRING_MAX = CLIPPING_TEXT_MAX;
@@ -68,6 +68,14 @@ bool moveStoreFiles(const std::string& from, const std::string& to, const MovePh
   const std::string source = storeFilePathForBook(from, "epub");
   const std::string target = storeFilePathForBook(to, "epub");
   if (source == target) return true;
+  if (phase == MovePhase::Check) {
+    if (!Storage.exists(CLIPPINGS_DIR)) return Storage.isPathDefinitelyAbsent(CLIPPINGS_DIR);
+    for (const auto* base : {&source, &target}) {
+      uint8_t found = 0;
+      bool present = false;
+      if (!clippingTransaction::findTransaction(*base, found, present) || found) return false;
+    }
+  }
   return std::all_of(std::begin(STORE_SUFFIXES), std::end(STORE_SUFFIXES), [&](const char* suffix) {
     const std::string oldPath = source + suffix;
     const std::string newPath = target + suffix;
@@ -155,6 +163,15 @@ bool ClippingStore::loadForBook(const std::string& filePath, const std::string& 
 
   storeFilePath = storeFilePathForBook(filePath, bookType);
   const std::string backup = storeFilePath + ".bak";
+  if (Storage.exists(CLIPPINGS_DIR)) {
+    [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
+    if (!clippingTransaction::recover(storeFilePath, bookFilePath)) {
+      LOG_ERR("CLIP", "Clipping transaction requires recovery");
+      return false;
+    }
+  } else if (!Storage.isPathDefinitelyAbsent(CLIPPINGS_DIR)) {
+    return false;
+  }
   if (!Storage.exists(storeFilePath.c_str()) && Storage.exists(backup.c_str())) {
     LOG_ERR("CLIP", "Unowned legacy clipping backup requires recovery: %s", backup.c_str());
     return false;
@@ -231,8 +248,9 @@ bool ClippingStore::removeClippingAt(const size_t index) {
   if (!loaded || index >= clippingSize) return false;
   [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
   // Refuse before appending a deletion journal if publication is already blocked.
-  if (!Storage.isPathDefinitelyAbsent(storeFilePath + ".tmp") ||
-      !Storage.isPathDefinitelyAbsent(storeFilePath + ".bak")) return false;
+  uint8_t found = 0;
+  if (!clippingTransaction::findPeers(storeFilePath, found) ||
+      (found & (clippingTransaction::TRANSACTION_BITS | (1u << 1) | (1u << 2)))) return false;
   if (clippingRef(index).id[0]) {
     HalFile journal = Storage.open((storeFilePath + ".deleted").c_str(), O_WRONLY | O_CREAT | O_APPEND);
     if (!journal || !truncateDeletionTail(journal)) {
@@ -459,8 +477,14 @@ bool ClippingStore::readFromFile() {
   std::string title;
   std::string author;
   std::string storedPath;
-  if (!serialization::tryReadPod(f, version) || (version < LEGACY_VERSION || version > LONG_TEXT_VERSION) ||
-      !serialization::tryReadPod(f, count) || !serialization::tryReadString(f, title, HEADER_STRING_MAX) ||
+  if (!serialization::tryReadPod(f, version) || (version < LEGACY_VERSION || version > clippingTransaction::VERSION)) {
+    return false;
+  }
+  if (version == clippingTransaction::VERSION) {
+    uint8_t token[16];
+    if (f.read(token, sizeof(token)) != sizeof(token)) return false;
+  }
+  if (!serialization::tryReadPod(f, count) || !serialization::tryReadString(f, title, HEADER_STRING_MAX) ||
       !serialization::tryReadString(f, author, HEADER_STRING_MAX) ||
       !serialization::tryReadString(f, storedPath, HEADER_STRING_MAX)) {
     LOG_ERR("CLIP", "Failed to read clipping header: %s", path.c_str());
@@ -504,7 +528,7 @@ bool ClippingStore::readFromFile() {
       return false;
     }
     clipping.chapterTitle[sizeof(clipping.chapterTitle) - 1] = '\0';
-    if (version == LEGACY_VERSION || version >= LONG_TEXT_VERSION) {
+    if (version == LEGACY_VERSION || version == clippingTransaction::VERSION) {
       if (!serialization::tryReadPod(f, clipping.textLength)) {
         LOG_ERR("CLIP", "Clipping file truncated at text length, record %u: %s", i, path.c_str());
         return false;
@@ -547,43 +571,30 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
   Storage.mkdir(CLIPPINGS_DIR);
 
   [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
-  const std::string tmpPath = storeFilePath + ".tmp";
-  const std::string backupPath = storeFilePath + ".bak";
-  // A pre-existing backup may be another interrupted transaction or user data.
-  // Its ownership cannot be proven here, so never overwrite or retire it.
-  if (!Storage.isPathDefinitelyAbsent(backupPath)) {
-    LOG_ERR("CLIP", "Clipping backup exists or cannot be checked: %s", backupPath.c_str());
-    return false;
-  }
-
+  if (!clippingTransaction::recover(storeFilePath, bookFilePath)) return false;
+  clippingTransaction::Token token{};
+  if (!clippingTransaction::begin(storeFilePath, bookFilePath, token)) return false;
+  const std::string tmpPath = clippingTransaction::peerPath(storeFilePath, 6);
   HalFile source;
-  const std::string& sourcePath = storeFilePath;
-  const bool hasTextSource = Storage.openFileForRead("CLIP", sourcePath, source);
-  if (!hasTextSource && !Storage.isPathDefinitelyAbsent(sourcePath)) {
-    LOG_ERR("CLIP", "Cannot establish clipping source state: %s", sourcePath.c_str());
-    return false;
-  }
-  const bool hasDestination = hasTextSource;
-  if (hasTextSource && source.isDirectory()) {
-    source.close();
-    return false;
-  }
-
-  // Do not truncate a pre-existing, potentially unowned scratch file.
+  const bool hasTextSource = Storage.openFileForRead("CLIP", storeFilePath, source);
+  if (!hasTextSource && !Storage.isPathDefinitelyAbsent(storeFilePath)) return false;
   HalFile f = Storage.open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL);
-  if (!f) {
-    if (source) source.close();
-    LOG_ERR("CLIP", "Failed to open clipping temp file for write: %s", tmpPath.c_str());
+  if (!f) { if (source) source.close(); clippingTransaction::recover(storeFilePath, bookFilePath); return false; }
+  if (!serialization::tryWritePod(f, clippingTransaction::VERSION) ||
+      f.write(token.data(), token.size()) != token.size() || !f.sync()) {
+    f.close(); if (source) source.close();
+    if (clippingTransaction::removeOwned(storeFilePath, tmpPath))
+      clippingTransaction::recover(storeFilePath, bookFilePath);
     return false;
   }
 
-  if (!serialization::tryWritePod(f, LONG_TEXT_VERSION) || !serialization::tryWritePod(f, count) ||
+  if (!serialization::tryWritePod(f, count) ||
       !serialization::tryWriteString(f, bookTitle) || !serialization::tryWriteString(f, bookAuthor) ||
       !serialization::tryWriteString(f, bookFilePath)) {
     LOG_ERR("CLIP", "Failed to write clipping header: %s", tmpPath.c_str());
     f.close();
     if (source) source.close();
-    Storage.remove(tmpPath.c_str());
+    clippingTransaction::recover(storeFilePath, bookFilePath);
     return false;
   }
 
@@ -604,7 +615,7 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
       LOG_ERR("CLIP", "Failed to write clipping record %u: %s", i, storeFilePath.c_str());
       f.close();
       if (source) source.close();
-      Storage.remove(tmpPath.c_str());
+      clippingTransaction::recover(storeFilePath, bookFilePath);
       return false;
     }
 
@@ -614,7 +625,7 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
       LOG_ERR("CLIP", "Failed to write clipping text length %u: %s", i, tmpPath.c_str());
       f.close();
       if (source) source.close();
-      Storage.remove(tmpPath.c_str());
+      clippingTransaction::recover(storeFilePath, bookFilePath);
       return false;
     }
 
@@ -629,7 +640,7 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
       LOG_ERR("CLIP", "Failed to write clipping text %u: %s", i, tmpPath.c_str());
       f.close();
       if (source) source.close();
-      Storage.remove(tmpPath.c_str());
+      clippingTransaction::recover(storeFilePath, bookFilePath);
       return false;
     }
     newTextOffsets[i] = newTextOffset;
@@ -640,23 +651,14 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
   const bool sourceClosed = !source || source.close();
   if (!synced || !closed || !sourceClosed) {
     LOG_ERR("CLIP", "Failed to sync or close clipping rewrite: %s", tmpPath.c_str());
-    Storage.remove(tmpPath.c_str());
+    clippingTransaction::recover(storeFilePath, bookFilePath);
     return false;
   }
 
-  if (hasDestination && !Storage.rename(storeFilePath.c_str(), backupPath.c_str())) {
-    LOG_ERR("CLIP", "Failed to back up clipping file: %s", storeFilePath.c_str());
-    Storage.remove(tmpPath.c_str());
-    return false;
-  }
-  if (!Storage.rename(tmpPath.c_str(), storeFilePath.c_str())) {
-    LOG_ERR("CLIP", "Failed to replace clipping file: %s", storeFilePath.c_str());
-    Storage.remove(tmpPath.c_str());
-    if (hasDestination) Storage.rename(backupPath.c_str(), storeFilePath.c_str());
-    return false;
-  }
-  if (hasDestination && Storage.exists(backupPath.c_str())) {
-    Storage.remove(backupPath.c_str());
+  if (!clippingTransaction::publish(storeFilePath, bookFilePath, token)) {
+    const bool recovered = clippingTransaction::recover(storeFilePath, bookFilePath);
+    if (!recovered) loaded = false;  // Reopen only after checked recovery.
+    if (!recovered || !clippingTransaction::tokenMatches(storeFilePath, token)) return false;
   }
   for (uint16_t i = 0; i < count; ++i) {
     clippingRef(i).textOffset = newTextOffsets[i];
@@ -666,6 +668,11 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
 
 bool ClippingStore::deleteForFilePath(const std::string& filePath, const std::string& bookType) {
   const std::string path = storeFilePathForBook(filePath, bookType);
+  [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
+  if (!Storage.exists(CLIPPINGS_DIR)) return Storage.isPathDefinitelyAbsent(CLIPPINGS_DIR);
+  uint8_t transaction = 0;
+  bool present = false;
+  if (!clippingTransaction::findTransaction(path, transaction, present) || transaction) return false;
   bool ok = true;
   for (const char* suffix : STORE_SUFFIXES) {
     const std::string sidecar = path + suffix;

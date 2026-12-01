@@ -221,6 +221,9 @@ bool bookStateAbsent(const std::string& path, bool allowExistingBook, bool allow
   const std::string clipping = clippingsDir + "/epub_" + hash + ".bin";
   for (const char* suffix : {"", ".bak", ".tmp", ".deleted", ".migrate.bak"})
     if (!isPathDefinitelyAbsent(clipping + suffix)) return false;
+  const std::string transactions = clippingsDir + "/.transactions";
+  if (!isPathDefinitelyAbsent(transactions) &&
+      !isPathDefinitelyAbsent(transactions + "/epub_" + hash + ".bin")) return false;
   return true;
 }
 }  // namespace

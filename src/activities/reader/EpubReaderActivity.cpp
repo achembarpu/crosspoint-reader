@@ -373,7 +373,8 @@ bool EpubReaderActivity::loadBook() {
   loadLinkStack();
   loadCachedBookmarks();
   bookmarkStorageNoticePending = bookmarkLoadUnavailable;
-  if (!CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub")) {
+  clippingStorageNoticePending = !CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub");
+  if (clippingStorageNoticePending) {
     LOG_ERR("CLIP", "Failed to load clippings for %s", epub->getPath().c_str());
   }
   oversizedClippingNoticePending = CLIPPINGS.hasOversizedText();
@@ -1002,6 +1003,17 @@ void EpubReaderActivity::loop() {
     {
       RenderLock lock;
       loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_RECOVERED), options, 1, 0, [](int) {});
+    }
+    requestUpdate();
+    return;
+  }
+  if (clippingStorageNoticePending) {
+    clippingStorageNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_CLIPPINGS_STORAGE_UNAVAILABLE), options, 1, 0,
+                                   [](int) {});
     }
     requestUpdate();
     return;

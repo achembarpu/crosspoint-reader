@@ -1,6 +1,7 @@
 #include <ClippingStore.h>
 #include <HalStorage.h>
 #include <gtest/gtest.h>
+#include "clippings/ClippingTransaction.h"
 
 #include <algorithm>
 
@@ -349,10 +350,10 @@ TEST(ClippingStore, OversizedLegacyTextSurvivesRewritesAndRestart) {
     fake::failRead = 1;  // Fail while streaming the original long record.
     EXPECT_EQ(add(store, "new"), Result::SaveFailed);
     EXPECT_EQ(fake::files.at(path)->bytes, original);
-    fake::failSyncPath = path + ".tmp";
+    fake::failSyncPath = clippingTransaction::peerPath(path, 6);
     EXPECT_EQ(add(store, "new"), Result::SaveFailed);
     EXPECT_EQ(fake::files.at(path)->bytes, original);
-    fake::failClosePath = path + ".tmp";
+    fake::failClosePath = clippingTransaction::peerPath(path, 6);
     EXPECT_EQ(add(store, "new"), Result::SaveFailed);
     EXPECT_EQ(fake::files.at(path)->bytes, original);
     fake::failClosePath = path;
@@ -370,7 +371,7 @@ TEST(ClippingStore, OversizedLegacyTextSurvivesRewritesAndRestart) {
     ASSERT_EQ(store.clippingCount(), 3u);
     EXPECT_EQ(store.clippingAt(0)->textLength, length);
     const auto& rewritten = fake::files.at(path)->bytes;
-    ASSERT_EQ(rewritten.at(0), 5);
+    ASSERT_EQ(rewritten.at(0), clippingTransaction::VERSION);
     const auto start = store.clippingAt(0)->textOffset;
     ASSERT_LE(start + length, rewritten.size());
     const auto expected = legacyText(length);
@@ -433,11 +434,9 @@ TEST(ClippingStore, OwnerlessLegacyBackupIsNotClaimed) {
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
   ASSERT_TRUE(store.hasOversizedText());
   EXPECT_EQ(fake::files.at(path)->bytes, original);
-  EXPECT_EQ(add(store, "new"), Result::SaveFailed);
+  ASSERT_EQ(add(store, "new"), Result::Added);
   EXPECT_EQ(std::string(fake::files.at(path + ".tmp")->bytes.begin(),
                         fake::files.at(path + ".tmp")->bytes.end()), "interrupted upgrade");
-  ASSERT_TRUE(Storage.remove((path + ".tmp").c_str()));
-  ASSERT_EQ(add(store, "new"), Result::Added);
   store.unload();
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
   ASSERT_EQ(store.clippingAt(0)->textLength, 70001u);
@@ -472,4 +471,211 @@ TEST(ClippingStore, ExistingScratchAndBackupAreNeverOverwrittenOrRemoved) {
   EXPECT_EQ(fake::files.at(path + ".bak")->bytes, original);
   ASSERT_TRUE(Storage.remove((path + ".bak").c_str()));
   EXPECT_EQ(add(store, "new"), Result::Added);
+}
+
+
+TEST(ClippingStore, OwnedTransactionRecoversAtPublicationBoundaries) {
+  for (int cut = 0; cut != 6; ++cut) {
+    fake::reset();
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store, "original"), Result::Added);
+    const auto path = storePath();
+    const auto original = fake::files.at(path)->bytes;
+    store.unload();
+    clippingTransaction::Token token{};
+    ASSERT_TRUE(clippingTransaction::begin(path, "/book.epub", token));
+    if (cut > 0) {
+      auto stage = Storage.open((clippingTransaction::peerPath(path, 6)).c_str(), O_WRONLY | O_CREAT | O_EXCL);
+      ASSERT_TRUE(stage);
+      auto bytes = original;
+      ASSERT_EQ(bytes[0], clippingTransaction::VERSION);
+      std::copy(token.begin(), token.end(), bytes.begin() + 1);
+      const size_t size = cut == 1 ? 17 : bytes.size();
+      ASSERT_EQ(stage.write(bytes.data(), size), size);
+      ASSERT_TRUE(stage.sync());
+      ASSERT_TRUE(stage.close());
+      if (cut == 2) fake::failRename = 0;       // ready persisted, before old rename
+      if (cut == 3) fake::failRename = 1;       // old renamed, before promotion
+      if (cut == 4) fake::failRemovePath = clippingTransaction::peerPath(path, 7); // promoted, cleanup pending
+      if (cut == 5) fake::failRemovePath = clippingTransaction::peerPath(path, 5); // prior removed, receipt remains
+      if (cut >= 2) ASSERT_FALSE(clippingTransaction::publish(path, "/book.epub", token));
+    }
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub")) << cut;
+    ASSERT_EQ(store.clippingCount(), 1u);
+    std::string text;
+    ASSERT_TRUE(store.readClippingText(0, text));
+    EXPECT_EQ(text, "original");
+    for (size_t i = 5; i < 8; ++i) EXPECT_FALSE(Storage.exists(clippingTransaction::peerPath(path, i).c_str()));
+    EXPECT_EQ(add(store, "next"), Result::Added);
+  }
+}
+
+TEST(ClippingStore, UnknownTransactionArtifactsArePreservedAndBlockDestructiveOperations) {
+  for (size_t index = 5; index < 8; ++index) {
+    fake::reset();
+    fake::add("/book.epub", "book");
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store), Result::Added);
+    const auto path = storePath();
+    store.unload();
+    const auto original = fake::files.at(path)->bytes;
+    const auto sidecar = clippingTransaction::peerPath(path, index);
+    fake::add(sidecar, "unrecognized transaction");
+    EXPECT_FALSE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    EXPECT_FALSE(ClippingStore::moveBook("/book.epub", "/new.epub"));
+    EXPECT_FALSE(ClippingStore::deleteForFilePath("/book.epub", "epub"));
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+    EXPECT_EQ(std::string(fake::files.at(sidecar)->bytes.begin(), fake::files.at(sidecar)->bytes.end()),
+              "unrecognized transaction");
+  }
+}
+
+TEST(ClippingStore, TornReceiptAndTornStageRemainUntouched) {
+  for (bool tearReceipt : {false, true}) {
+    fake::reset();
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store), Result::Added);
+    const auto path = storePath();
+    const auto original = fake::files.at(path)->bytes;
+    store.unload();
+    clippingTransaction::Token token{};
+    ASSERT_TRUE(clippingTransaction::begin(path, "/book.epub", token));
+    if (tearReceipt) fake::files.at(clippingTransaction::peerPath(path, 5))->bytes.pop_back();
+    else fake::add(clippingTransaction::peerPath(path, 6), "torn");
+    const auto receipt = fake::files.at(clippingTransaction::peerPath(path, 5))->bytes;
+    EXPECT_FALSE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+    EXPECT_EQ(fake::files.at(clippingTransaction::peerPath(path, 5))->bytes, receipt);
+    if (!tearReceipt) EXPECT_TRUE(Storage.exists((clippingTransaction::peerPath(path, 6)).c_str()));
+  }
+}
+
+TEST(ClippingStore, AliasedReceiptOrStageIsNeverStampedOrRetired) {
+  for (bool aliasReceipt : {false, true}) {
+    fake::reset();
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store), Result::Added);
+    const auto path = storePath();
+    const auto original = fake::files.at(path)->bytes;
+    store.unload();
+    clippingTransaction::Token token{};
+    ASSERT_TRUE(clippingTransaction::begin(path, "/book.epub", token));
+    auto stage = Storage.open((clippingTransaction::peerPath(path, 6)).c_str(), O_WRONLY | O_CREAT | O_EXCL);
+    auto bytes = original;
+    std::copy(token.begin(), token.end(), bytes.begin() + 1);
+    ASSERT_EQ(stage.write(bytes.data(), bytes.size()), bytes.size());
+    ASSERT_TRUE(stage.sync());
+    ASSERT_TRUE(stage.close());
+    const auto receipt = fake::files.at(clippingTransaction::peerPath(path, 5))->bytes;
+    const auto protectedPath = clippingTransaction::peerPath(path, aliasReceipt ? 5 : 6);
+    fake::files[path + ".tmp"] = fake::files.at(protectedPath);
+    EXPECT_FALSE(clippingTransaction::publish(path, "/book.epub", token));
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+    EXPECT_EQ(fake::files.at(clippingTransaction::peerPath(path, 5))->bytes, receipt);
+    EXPECT_TRUE(Storage.exists((path + ".tmp").c_str()));
+  }
+}
+
+TEST(ClippingStore, TornReadyStampAndWrongBookIdentityAreUnavailable) {
+  fake::reset();
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  const auto path = storePath();
+  const auto original = fake::files.at(path)->bytes;
+  store.unload();
+  clippingTransaction::Token token{};
+  ASSERT_TRUE(clippingTransaction::begin(path, "/book.epub", token));
+  EXPECT_FALSE(clippingTransaction::recover(path, "/different.epub"));
+  const auto receiptPath = clippingTransaction::peerPath(path, 5);
+  auto& receipt = fake::files.at(receiptPath)->bytes;
+  receipt.insert(receipt.end(), {'R', 'D'});  // Power cut during ready stamp.
+  const auto torn = receipt;
+  EXPECT_FALSE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  EXPECT_EQ(fake::files.at(path)->bytes, original);
+  EXPECT_EQ(fake::files.at(receiptPath)->bytes, torn);
+}
+
+
+TEST(ClippingStore, OwnedTransactionDirectoryIsRemovedButExistingEmptyDirectorySurvives) {
+  fake::reset();
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  const auto path = storePath();
+  const auto directory = clippingTransaction::transactionDir(path);
+  EXPECT_FALSE(Storage.exists(directory.c_str()));
+  ASSERT_TRUE(Storage.mkdir(directory.c_str(), false));
+  ASSERT_EQ(add(store, "second"), Result::Added);
+  EXPECT_TRUE(Storage.exists(directory.c_str()));
+  EXPECT_TRUE(fake::files.at(directory)->directory);
+}
+
+TEST(ClippingStore, UnannotatedOpenDoesNotScanSavedClippingsAfterTransactionRootExists) {
+  fake::reset();
+  fake::add("/.crosspoint/clippings/.transactions", "");
+  fake::files.at("/.crosspoint/clippings/.transactions")->directory = true;
+  fake::add("/.crosspoint/clippings/another-book.bin", "other saved data");
+  fake::checkedNameScans.clear();
+  fake::checkedVisits.clear();
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/unannotated.epub", "", "", "epub"));
+  EXPECT_EQ(fake::checkedNameScans["/.crosspoint/clippings"], 0u);
+  EXPECT_EQ(fake::checkedVisits["/.crosspoint/clippings"], 0u);
+#if defined(SIMULATOR)
+  EXPECT_EQ(fake::checkedVisits["/.crosspoint/clippings/.transactions"], 1u);
+#else
+  EXPECT_EQ(fake::checkedNameScans["/.crosspoint/clippings/.transactions"], 1u);
+#endif
+  EXPECT_EQ(store.clippingCount(), 0u);
+}
+
+TEST(ClippingStore, AbsentClippingsDirectoryIsCheckedWithoutCreatingIt) {
+  fake::reset();
+  fake::add("/.crosspoint", "");
+  fake::files.at("/.crosspoint")->directory = true;
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/unannotated.epub", "", "", "epub"));
+  EXPECT_EQ(fake::checkedAbsences["/.crosspoint/clippings"], 1u);
+  EXPECT_FALSE(Storage.exists("/.crosspoint/clippings"));
+}
+
+TEST(ClippingStore, FirstOpenWithLegacyClippingsChecksMissingTransactionRootOnce) {
+  fake::reset();
+  for (int i = 0; i < 200; ++i)
+    fake::add("/.crosspoint/clippings/other-" + std::to_string(i) + ".bin", "saved");
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/unannotated.epub", "", "", "epub"));
+  EXPECT_EQ(fake::checkedAbsences["/.crosspoint/clippings/.transactions"], 1u);
+  EXPECT_FALSE(Storage.exists("/.crosspoint/clippings/.transactions"));
+  EXPECT_EQ(store.clippingCount(), 0u);
+}
+
+
+TEST(ClippingStore, SyncFailureAtEveryPublicationBoundaryPreservesOriginal) {
+  for (int fail = 0; fail < 4; ++fail) {
+    fake::reset();
+    ClippingStore store;
+    ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+    ASSERT_EQ(add(store, "original"), Result::Added);
+    const auto path = storePath();
+    const auto original = fake::files.at(path)->bytes;
+    fake::failSync = fail;
+    EXPECT_EQ(add(store, "new"), Result::SaveFailed) << fail;
+    EXPECT_TRUE(fake::failureTriggered) << fail;
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+    // Simulate a restart without invoking unload(), which normally retries a
+    // failed dirty save and would legitimately issue a fresh token.
+    ClippingStore reopened;
+    ASSERT_TRUE(reopened.loadForBook("/book.epub", "Book", "Author", "epub")) << fail;
+    ASSERT_EQ(reopened.clippingCount(), 1u);
+    std::string text;
+    ASSERT_TRUE(reopened.readClippingText(0, text));
+    EXPECT_EQ(text, "original");
+    EXPECT_EQ(fake::files.at(path)->bytes, original);
+  }
 }

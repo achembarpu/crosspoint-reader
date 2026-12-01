@@ -6,9 +6,10 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <strings.h>
 #include <vector>
 
-inline constexpr int O_WRONLY = 1, O_CREAT = 2, O_TRUNC = 4, O_APPEND = 8, O_RDWR = 16, O_AT_END = 32, O_EXCL = 64;
+inline constexpr int O_RDONLY = 0, O_WRONLY = 1, O_CREAT = 2, O_TRUNC = 4, O_APPEND = 8, O_RDWR = 16, O_AT_END = 32, O_EXCL = 64;
 
 namespace fake {
 
@@ -20,6 +21,7 @@ struct Node {
 
 inline std::map<std::string, std::shared_ptr<Node>> files;
 inline int failRead = -1;
+inline int failSync = -1;
 inline int failWrite = -1;
 inline int shortWrite = -1;
 inline int failTruncate = -1;
@@ -29,12 +31,18 @@ inline bool failDirectorySeek = false;
 inline std::string failClosePath;
 inline std::string failSyncPath;
 inline std::string failWritePath;
+inline std::string failRemovePath;
 inline unsigned parses = 0;
 inline unsigned reads = 0;
+inline size_t bytesRead = 0;
+inline size_t bytesWritten = 0;
 inline unsigned seeks = 0;
 inline unsigned delays = 0;
 inline std::map<std::string, unsigned> writesByPath;
 inline std::map<std::string, unsigned> directoryEntriesByPath;
+inline std::map<std::string, unsigned> checkedAbsences;
+inline std::map<std::string, unsigned> checkedNameScans;
+inline std::map<std::string, unsigned> checkedVisits;
 inline bool failureTriggered = false;
 inline std::map<std::string, std::vector<std::string>> extraDirectoryEntries;
 
@@ -52,6 +60,7 @@ inline bool fail(int& count) {
 inline void reset() {
   files.clear();
   failRead = -1;
+  failSync = -1;
   failWrite = -1;
   shortWrite = -1;
   failTruncate = -1;
@@ -61,18 +70,24 @@ inline void reset() {
   failClosePath.clear();
   failSyncPath.clear();
   failWritePath.clear();
+  failRemovePath.clear();
   parses = 0;
   reads = 0;
+  bytesRead = bytesWritten = 0;
   seeks = 0;
   delays = 0;
   writesByPath.clear();
   directoryEntriesByPath.clear();
+  checkedAbsences.clear();
+  checkedNameScans.clear();
+  checkedVisits.clear();
   failureTriggered = false;
   extraDirectoryEntries.clear();
 }
 
 inline void resetIoCounters() {
   reads = 0;
+  bytesRead = bytesWritten = 0;
   seeks = 0;
   delays = 0;
 }
@@ -143,6 +158,10 @@ class HalFile {
     }
     return name.size();
   }
+  uint32_t firstCluster() const {
+    const auto value = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(node.get()) >> 4);
+    return value < 2 ? value + 2 : value;
+  }
   uint32_t modificationTime() const { return node ? node->time : 0; }
   uint64_t fileSize64() const { return node ? node->bytes.size() : 0; }
   size_t fileSize() const { return static_cast<size_t>(fileSize64()); }
@@ -161,6 +180,7 @@ class HalFile {
   size_t size() const { return fileSize(); }
   void flush() {}
   bool sync() {
+    if (fake::fail(fake::failSync)) return false;
     if (!fake::failSyncPath.empty() && path == fake::failSyncPath) {
       fake::failSyncPath.clear();
       fake::failureTriggered = true;
@@ -181,6 +201,7 @@ class HalFile {
     size = std::min(size, node->bytes.size() - std::min(pos, node->bytes.size()));
     std::memcpy(out, node->bytes.data() + std::min(pos, node->bytes.size()), size);
     pos += size;
+    fake::bytesRead += size;
     return static_cast<int>(size);
   }
   size_t write(const uint8_t* data, size_t size) {
@@ -199,6 +220,7 @@ class HalFile {
     node->bytes.resize(std::max(node->bytes.size(), pos + size));
     std::memcpy(node->bytes.data() + pos, data, size);
     pos += size;
+    fake::bytesWritten += size;
     return size;
   }
   size_t write(const void* data, const size_t size) { return write(static_cast<const uint8_t*>(data), size); }
@@ -213,8 +235,26 @@ class HalStorage {
   }
 
   bool exists(const char* path) const { return fake::files.count(path) != 0; }
-  bool isPathDefinitelyAbsent(const std::string& path) const { return !exists(path.c_str()); }
-  bool mkdir(const char* path) {
+  bool isPathDefinitelyAbsent(const std::string& path) const {
+    ++fake::checkedAbsences[path];
+    return !exists(path.c_str());
+  }
+  bool findAsciiLongNamesChecked(const char* root, const char* const* names, size_t count, uint8_t& found,
+                                 size_t maxEntries) const {
+    found = 0;
+    ++fake::checkedNameScans[root];
+    if (!exists(root) || !fake::files.at(root)->directory) return false;
+    size_t entries = 0;
+    const std::string prefix = std::string(root) + "/";
+    for (const auto& [path, node] : fake::files) {
+      if (!path.starts_with(prefix) || path.find('/', prefix.size()) != std::string::npos) continue;
+      if (++entries > maxEntries) return false;
+      for (size_t i = 0; i < count; ++i)
+        if (!strcasecmp(path.c_str() + prefix.size(), names[i])) found |= 1u << i;
+    }
+    return true;
+  }
+  bool mkdir(const char* path, bool = true) {
     if (!exists(path)) fake::add(path, "");
     fake::files[path]->directory = true;
     return true;
@@ -251,7 +291,29 @@ class HalStorage {
   bool openFileForWrite(const char* module, const std::string& path, HalFile& file) {
     return openFileForWrite(module, path.c_str(), file);
   }
-  bool remove(const char* path) { return fake::files.erase(path) != 0; }
+  using DirectoryVisitor = bool (*)(const char*, bool, void*);
+  bool visitDirectoryChecked(const char* root, DirectoryVisitor visitor, void* context) const {
+    ++fake::checkedVisits[root];
+    if (!exists(root) || !fake::files.at(root)->directory) return false;
+    const std::string prefix = std::string(root) + "/";
+    for (const auto& [path, node] : fake::files) {
+      if (!path.starts_with(prefix) || path.find('/', prefix.size()) != std::string::npos) continue;
+      if (!visitor(path.c_str() + prefix.size(), node->directory, context)) return false;
+    }
+    return true;
+  }
+  bool rmdir(const char* path) {
+    const std::string prefix = std::string(path) + "/";
+    for (const auto& [name, node] : fake::files) if (name.starts_with(prefix)) return false;
+    return fake::files.erase(path) != 0;
+  }
+  bool remove(const char* path) {
+    if (!fake::failRemovePath.empty() && fake::failRemovePath == path) {
+      fake::failRemovePath.clear();
+      return false;
+    }
+    return fake::files.erase(path) != 0;
+  }
   bool rename(const char* from, const char* to) {
     if (fake::fail(fake::failRename) || !exists(from) || exists(to)) return false;
     std::vector<std::pair<std::string, std::shared_ptr<fake::Node>>> moved;

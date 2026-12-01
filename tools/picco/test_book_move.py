@@ -114,7 +114,7 @@ def seed(root, extension):
     page_one = r"Rendered page 1/2" if extension == "xtc" else r"SCREEN:.*1/"
     page_two = r"Rendered page 2/2" if extension == "xtc" else r"SCREEN:.*2/"
     clip = (
-        "300:TAP:40,95,800;0:WAIT:SCREEN:.*Clip.*Bookmark;500:TAP:80,50;"
+        "300:TAP:40,95,800;0:WAIT:Entering activity: ClipSelection;1000:ENTER;"
         "0:WAIT:SCREEN:.*Clipping Saved;3000:"
     ) if extension == "epub" else "600:"
     shot = root / "page.bmp"
@@ -288,6 +288,28 @@ def check_unverified_legacy_move_refused(root, before):
     print("PASS unverified legacy bookmark blocks move without being claimed", flush=True)
 
 
+def check_unowned_clipping_transaction(root, before):
+    root.mkdir()
+    sd = root / "sd"
+    shutil.copytree(before, sd)
+    cache = sole_cache(sd, "epub")
+    clip = sd / ".crosspoint/clippings" / f"{cache.name}.bin"
+    original = clip.read_bytes()
+    with serve(sd, choose_ports(), "unowned-clipping-transaction") as (request, _):
+        transaction = clip.parent / ".transactions" / clip.name
+        transaction.mkdir(parents=True, exist_ok=True)
+        for suffix in ("intent", "stage", "previous"):
+            sidecar = transaction / suffix
+            sidecar.write_bytes(b"unowned clipping transaction")
+            status, _ = request("/books/sample.epub", "MOVE", headers={"Destination": "/other/sample.epub"})
+            check(status == 409, f"move with {suffix} was not refused: {status}")
+            check(sidecar.read_bytes() == b"unowned clipping transaction" and clip.read_bytes() == original,
+                  f"move changed clipping state with {suffix}")
+            check((sd / "books/sample.epub").is_file(), "source book was moved")
+            sidecar.unlink()
+    print("PASS clipping transaction artifacts block moves without changing state", flush=True)
+
+
 def check_uncertain_destination(root, before, progress, page_two, shot):
     root.mkdir()
     sd = root / "sd"
@@ -332,6 +354,7 @@ def main():
                 check_orphan_snapshot_owner(seed_dir / "orphan-owner", before, progress, page_two, shot)
                 check_orphan_snapshot_slot(seed_dir / "orphan-slot", before)
                 check_unverified_legacy_move_refused(seed_dir / "unverified-legacy", before)
+                check_unowned_clipping_transaction(seed_dir / "unowned-clipping-transaction", before)
     except Exception:
         print(f"Artifacts: {root}", flush=True)
         raise
