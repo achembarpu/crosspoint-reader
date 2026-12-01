@@ -3,6 +3,7 @@ add_executable(TtfCacheTest
   ${REPO_ROOT}/lib/EpdFont/TtfEpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/ComplexShaper.cpp
   ${REPO_ROOT}/lib/EpdFont/ShapedFontIdentity.cpp
+  ${REPO_ROOT}/lib/EpdFont/ShapedFontManifest.cpp
   ${OT_SHAPER_SOURCES}
   ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp
   ${REPO_ROOT}/lib/EpdFont/EpdFontFamily.cpp

@@ -6,6 +6,7 @@
 #include <string>
 
 #include "FtFont.h"
+#include "ShapedFontManifest.h"
 #include "ShapingTokens.h"
 #include "TtfEpdFont.h"
 #include "Utf8.h"
@@ -713,4 +714,59 @@ TEST_F(TtfCacheTest, ShapingMasterPreparationRejectsChangesDuringInitialization)
   EXPECT_EQ(prepared, nullptr);
   EXPECT_EQ(regular, beforeRegular);
   EXPECT_EQ(style, beforeStyle);
+}
+
+TEST_F(TtfCacheTest, ColdFacesResolveEveryRecordedStyleAndFallback) {
+  std::array<std::vector<uint8_t>, 4> source;
+  for (size_t i = 0; i < source.size(); ++i) source[i].assign(513, static_cast<uint8_t>(0x20 + i));
+  std::vector<uint8_t> fallbackBytes(513, 0x71);
+  struct Faces {
+    TtfEpdFont* primary;
+    TtfEpdFont* fallback;
+  };
+  const auto resolve = [](void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& out) {
+    auto& faces = *static_cast<Faces*>(context);
+    TtfEpdFont* face = fontId == 41 ? faces.primary : fontId == 42 ? faces.fallback : nullptr;
+    return face && face->shapedFaceIdentity(style, out);
+  };
+  const auto configure = [&](TtfEpdFont& primary, TtfEpdFont& fallback) {
+    for (uint8_t style = 0; style < 4; ++style)
+      primary.addResidentSource(style, source[style].data(), source[style].size());
+    fallback.addResidentSource(0, fallbackBytes.data(), fallbackBytes.size());
+    return primary.load(14, true, 8192, 128) && fallback.load(14, true, 8192, 128);
+  };
+  std::vector<uint8_t> saved;
+  {
+    TtfEpdFont primary, fallback;
+    ASSERT_TRUE(configure(primary, fallback));
+    Faces faces{&primary, &fallback};
+    shapedFontManifest::Collector collector;
+    for (uint8_t style = 0; style < 4; ++style) ASSERT_TRUE(collector.record(41, style, resolve, &faces));
+    ASSERT_TRUE(collector.record(42, 2, resolve, &faces));
+    const auto write = [](void* ctx, const uint8_t* bytes, size_t count) {
+      auto& output = *static_cast<std::vector<uint8_t>*>(ctx);
+      output.insert(output.end(), bytes, bytes + count);
+      return true;
+    };
+    ASSERT_TRUE(shapedFontManifest::write(collector, write, &saved));
+  }
+  // New instances represent a cold reopen, including a separately loaded fallback.
+  TtfEpdFont reopened, reopenedFallback;
+  ASSERT_TRUE(configure(reopened, reopenedFallback));
+  Faces cold{&reopened, &reopenedFallback};
+  const auto read = [](void* ctx, uint64_t offset, uint8_t* out, size_t count) {
+    auto& bytes = *static_cast<std::vector<uint8_t>*>(ctx);
+    if (offset > bytes.size() || count > bytes.size() - offset) return false;
+    memcpy(out, bytes.data() + offset, count);
+    return true;
+  };
+  const auto validate = [&] { return shapedFontManifest::validate(read, &saved, 0, saved.size(), resolve, &cold); };
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Valid);
+  source[2][300] ^= 1;  // Same-size replacement of italic source.
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Changed);
+  source[2][300] ^= 1;
+  fallbackBytes[300] ^= 1;
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Changed);
+  cold.fallback = nullptr;
+  EXPECT_EQ(validate(), shapedFontManifest::Result::Unavailable);
 }
