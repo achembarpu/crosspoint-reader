@@ -592,8 +592,8 @@ int main() {
   }
   {
     // Offset-anchored highlights must skip unrelated words without breaking
-    // a bridge across a visible zero-width word. Legacy word ordinals still
-    // exclude that word and count punctuation and discretionary hyphens.
+    // a bridge across a visible zero-width word. Unowned legacy ordinals
+    // must not change the highlighted geometry.
     Renderer renderer;
     EpubReaderActivity reader{renderer};
     Page page;
@@ -633,12 +633,19 @@ int main() {
     second.layoutSignature = readerRenderSpecSignature(SETTINGS.readerRenderSpec(480, 800));
     second.startPage = second.endPage = 0;
     second.startWordIndex = second.endWordIndex = 1;
+    renderer.widthCalls = 0;
+    renderer.fills.clear();
+    reader.drawClippingHighlights(page, 0, 0, 0);
+    const auto anchoredWidthCalls = renderer.widthCalls;
+    const auto anchoredFills = renderer.fills;
     savedClippings.extras.push_back(second);
     renderer.widthCalls = 0;
     renderer.fills.clear();
     reader.drawClippingHighlights(page, 0, 0, 0);
-    assert(renderer.widthCalls == 5 && renderer.fills.size() == 3);
-    assert(renderer.fills[1].x == 8 && renderer.fills[1].width == 32);
+    assert(renderer.widthCalls == anchoredWidthCalls && renderer.fills.size() == anchoredFills.size());
+    for (size_t i = 0; i < anchoredFills.size(); ++i) {
+      assert(renderer.fills[i].x == anchoredFills[i].x && renderer.fills[i].width == anchoredFills[i].width);
+    }
     savedClippings.extras.clear();
   }
   for (const auto& logical : {std::vector<std::string>{"אחד", "alpha", "beta", "שני"},

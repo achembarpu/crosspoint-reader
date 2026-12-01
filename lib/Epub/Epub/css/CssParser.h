@@ -2,6 +2,7 @@
 
 #include <HalStorage.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -64,18 +65,32 @@ class CssParser {
     Complete,
     LegacyComplete,
     Partial,
+    Pending,
     LowMemory,
     Invalid,
+    Unavailable,
   };
 
   enum class CacheLoadResult : uint8_t {
     Complete,
     LowMemory,
     Invalid,
+    Unavailable,
   };
 
   // Bump when CSS cache format or rules change; section caches are invalidated when this changes
-  static constexpr uint8_t CSS_CACHE_VERSION = 23;
+  static constexpr uint8_t CSS_CACHE_VERSION = 24;
+  using CacheGeneration = std::array<uint8_t, 16>;
+
+  // Returns an identity only after the current cache's complete checksum
+  // validates; older caches have no identity and must not serve layouts.
+  bool readCacheGeneration(CacheGeneration& generation) const;
+  // Valid only after a successful inspect/load/save on this parser instance.
+  bool getValidatedGeneration(CacheGeneration& generation) const {
+    if (!validatedGenerationValid_) return false;
+    generation = validatedGeneration_;
+    return true;
+  }
 
   explicit CssParser(std::string cachePath) : cachePath(std::move(cachePath)) {}
   ~CssParser() = default;
@@ -167,15 +182,10 @@ class CssParser {
   CacheStatus inspectCache() const;
 
   /**
-   * Delete CSS rules cache file exists
-   */
-  void deleteCache() const;
-
-  /**
    * Save parsed CSS rules to a cache file.
    * @return true if cache was written successfully
    */
-  bool saveToCache(bool complete) const;
+  bool saveToCache(bool complete, bool pending = false) const;
 
   /**
    * Load CSS rules from a cache file.
@@ -243,10 +253,11 @@ class CssParser {
 
   std::string cachePath;
   std::vector<CssFontFace> fontFaces_;
+  mutable CacheGeneration validatedGeneration_{};
+  mutable bool validatedGenerationValid_ = false;
 
   // Internal parsing helpers
   void parseFontFace(std::string_view declBlock, std::string_view baseDir);
-  bool restoreCacheBackupIfNeeded() const;
   void processRuleBlockWithStyle(std::string_view selectorGroup, const CssStyle& style);
   [[nodiscard]] int compareEntryToPieces(const SelectorEntry& entry, const KeyPieces& key,
                                          bool prefixOnly = false) const;

@@ -1,0 +1,76 @@
+# CSS and saved-position migration candidate
+
+This candidate binds rebuilt section layouts to the CSS cache that produced them.
+The checked CSS v23 cache carries a fresh 128-bit generation. Before publishing
+new EPUB metadata, the reader publishes a distinct pending generation. A restart
+retries CSS extraction rather than using the previous layout for newly indexed
+content. TXT and Markdown use the same generation mechanism. A renderer layout
+revision is also checked; changes to rendering metrics must increment it.
+
+Complete and partial v80 sections have a 61-byte header and occupy two separate
+slots per spine item. The old v78/v79 files remain recovery-only, including
+partial files. They are never automatically removed by this candidate, even
+after progress has been upgraded: legacy page-only bookmarks and clipping
+records can still require their layout, and the old records do not contain
+sufficient identity to prove that a particular section is no longer needed.
+The maximum retained section files is two modern and two legacy slots per spine;
+unknown or ambiguous files are retained as well. If no safe modern slot is
+available, the reader reports the cache unavailable and keeps saved data.
+
+The reader recovers old page-only progress from an unambiguous legacy layout and
+retains source offsets across reflow. New image bookmarks store the image source
+occurrence and chapter identity. Older bookmarks can have a text offset even on
+an image-only page, so records without a verified new text or image anchor are
+shown as unavailable; they remain stored, rather than navigating to a guessed
+page. Legacy clipping text and records remain available in Clippings, but their
+page highlights are not painted or deleted when their source location is
+unverifiable. New clippings require source anchors.
+
+Bookmarks use checked, path-bound owner markers and two snapshots. Their old JSON
+remains intact. A damaged or incomplete snapshot with no provable ownership is
+reported unavailable, even if a previous snapshot exists; the previous bytes are
+preserved. Unknown CSS or section backup/partial files also block the relevant
+rebuild and are preserved. A recovery tool or manual inspection is needed to
+resolve such ambiguous artifacts. CSS extraction itself streams directly from
+the book, creates no scratch file and retries automatically after interruption;
+a pre-existing legacy `.tmp.css` is left untouched, including by cache clearing.
+Managed replacement invalidates book metadata and CSS; an external modification
+that bypasses the project's replacement/invalidating paths is not independently
+detected for EPUB files. Font-content identity for shaped glyph caches is a
+separate integration dependency; the renderer revision handles a one-time
+metrics or codec change but does not detect same-name font replacement.
+
+## Host measurements and limits
+
+On one private, ordinary English book, the extracted CSS totaled 30,626 bytes
+in two source stylesheets and produced 343 rules. In a host parser harness, a
+warm v20 inspection read 26,310 CSS-cache bytes in 29 `HalFile.read` calls; the
+v23 inspection read 26,330 bytes in 31 calls. Neither made a `HalFile.seek`
+call in that harness. Hydration read the same respective byte counts in 926
+and 928 calls. The validated generation is retained in the parser, so the
+reader does not make an additional checksum pass. With styles disabled, the
+baseline reader skipped CSS inspection; the candidate performs the same one
+26,330-byte checked inspection to establish a safe layout identity. These are
+host calls and bytes, not measured physical SD transactions or full reader I/O.
+
+Streaming avoids writing and rereading the 30,626 extracted stylesheet bytes
+to the temporary CSS file. A host allocation model of that workload, with two
+1 KiB ZIP buffers simulated, measured peak live allocation deltas of 49,152
+bytes before and 52,736 bytes with streaming, and 49,152 retained after parse
+in both cases. This models allocator behavior rather than a device peak. The
+streaming parser allocates two fixed 1 KiB input-work buffers only while parsing;
+the ZIP buffers coexist with them. `CssParser` host object size rose from 72
+to 96 bytes. Clang host `-O2 -fstack-usage` reported a 2,976-byte frame for the
+old file parser and a 352-byte streaming parser frame, plus a 64-byte consumer
+frame; inflater and caller frames are additional. These are compiler estimates,
+not on-device stack high-water measurements. In a separate host build, the
+bookmark snapshot inspector's largest reported frame was 496 bytes; its caller
+and storage routines add frames. Device RAM, stack and SD performance remain
+to be measured on hardware.
+
+The candidate was tested with the full host suite, allocation and short-write
+fault injection, and simulator cases covering CSS source rebuild interruption,
+foreign scratch and slot artifacts, v78/v79 complete/partial 4/6/10/11-byte
+positions, 27-byte image progress, image bookmarks, legacy clipping, and TXT
+and Markdown rebuilds. Simulator results do not establish physical-device
+memory, SD behavior, rendering quality or power-loss durability.

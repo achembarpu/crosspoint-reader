@@ -84,10 +84,14 @@ struct Reader {
 int main() {
   Reader ambiguous;
   ambiguous.legacyProgressSize = 10;
+  ambiguous.legacyProgress[0] = ambiguous.currentSpineIndex;
+  ambiguous.legacyProgress[2] = ambiguous.chapter.currentPage;
   ambiguous.currentPageUnanchoredImage = true;
   assert(ambiguous.saveProgress(ambiguous.currentSpineIndex, ambiguous.chapter.currentPage, 100));
-  assert(ambiguous.book.writes == 1 && ambiguous.legacyProgressSize == 10);
-  assert(ambiguous.legacyProgress[2] == ambiguous.chapter.currentPage);
+  assert(ambiguous.book.writes == 0 && ambiguous.legacyProgressSize == 10);
+  ++ambiguous.chapter.currentPage;
+  assert(!ambiguous.saveProgress(ambiguous.currentSpineIndex, ambiguous.chapter.currentPage, 100));
+  assert(ambiguous.book.writes == 0 && ambiguous.legacyProgress[2] == 2);
   Reader reader;
   reader.repaint();
   assert(reader.book.writes == 1 && reader.book.writtenCount == 100);

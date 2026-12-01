@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 from progress_fixture import progress_files, read_saved_progress
+from section_fixture import published_section
 
 import smoke
 
@@ -117,7 +118,8 @@ def main() -> None:
     ], [], [], duplicate_anchor)
     assert_position(root, "duplicate-anchor-next", 1)
     smoke.run_scenario(root, "corrupt-anchor-next", enter + ["500:QUIT"], [], [], corrupt_anchor)
-    section, = (root / "corrupt-anchor-next").rglob("sections/0.bin")
+    cache, = (root / "corrupt-anchor-next/sd/.crosspoint").glob("epub_*")
+    section = published_section(cache, 0)
     data = bytearray(section.read_bytes())
     marker = b"\x06\x00\x00\x00middle"
     position = data.find(marker)
