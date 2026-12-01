@@ -376,6 +376,7 @@ bool EpubReaderActivity::loadBook() {
   if (!CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub")) {
     LOG_ERR("CLIP", "Failed to load clippings for %s", epub->getPath().c_str());
   }
+  oversizedClippingNoticePending = CLIPPINGS.hasOversizedLegacyText();
   legacyClippingNoticePending = false;
   for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
     const auto* clipping = CLIPPINGS.clippingAt(i);
@@ -1001,6 +1002,17 @@ void EpubReaderActivity::loop() {
     {
       RenderLock lock;
       loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_RECOVERED), options, 1, 0, [](int) {});
+    }
+    requestUpdate();
+    return;
+  }
+  if (oversizedClippingNoticePending) {
+    oversizedClippingNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_OVERSIZED_CLIPPINGS_READ_ONLY), options, 1, 0,
+                                   [](int) {});
     }
     requestUpdate();
     return;

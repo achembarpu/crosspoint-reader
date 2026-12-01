@@ -195,7 +195,7 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
     return AddResult::LimitReached;
   }
 
-  if (!loaded || text.size() > CLIPPING_TEXT_MAX || !reserveClippings(clippingSize + 1)) {
+  if (!loaded || hasOversizedLegacyText() || text.size() > CLIPPING_TEXT_MAX || !reserveClippings(clippingSize + 1)) {
     LOG_ERR("CLIP", "Cannot add clipping: invalid store, text length, or allocation failure");
     return AddResult::SaveFailed;
   }
@@ -228,7 +228,7 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
 }
 
 bool ClippingStore::removeClippingAt(const size_t index) {
-  if (!loaded || index >= clippingSize) return false;
+  if (!loaded || hasOversizedLegacyText() || index >= clippingSize) return false;
   if (clippingRef(index).id[0]) {
     HalFile journal = Storage.open((storeFilePath + ".deleted").c_str(), O_WRONLY | O_CREAT | O_APPEND);
     if (!journal || !truncateDeletionTail(journal)) {
@@ -256,6 +256,12 @@ bool ClippingStore::removeClippingAt(const size_t index) {
     return false;
   }
   return true;
+}
+
+bool ClippingStore::hasOversizedLegacyText() const {
+  for (size_t i = 0; i < clippingSize; ++i)
+    if (clippingAt(i)->textLength > CLIPPING_TEXT_MAX) return true;
+  return false;
 }
 
 const Clipping* ClippingStore::clippingAt(const size_t index) const {
@@ -293,7 +299,7 @@ bool ClippingStore::readClippingText(const size_t index, std::string& out) const
 bool ClippingStore::readClippingText(const Clipping& clipping, std::string& out) const {
   out.clear();
   if (clipping.textLength == 0) return true;
-  if (storeFilePath.empty()) return false;
+  if (clipping.textLength > CLIPPING_TEXT_MAX || storeFilePath.empty()) return false;
 
   HalFile f;
   if (!Storage.openFileForRead("CLIP", storeFilePath, f)) {
@@ -314,7 +320,7 @@ bool ClippingStore::readClippingText(const Clipping& clipping, std::string& out)
 }
 
 bool ClippingStore::saveToFile() {
-  if (!loaded) return false;
+  if (!loaded || hasOversizedLegacyText()) return false;
   if (!dirty) return true;
   if (writeToFile()) {
     dirty = false;
@@ -324,6 +330,7 @@ bool ClippingStore::saveToFile() {
 }
 
 bool ClippingStore::prepareSync() {
+  if (!loaded || hasOversizedLegacyText()) return false;
   for (size_t index = 0; index < clippingSize; ++index) {
     Clipping& clipping = clippingRef(index);
     if (clipping.id[0]) continue;
@@ -341,6 +348,7 @@ bool ClippingStore::prepareSync() {
 }
 
 bool ClippingStore::finishUploads() {
+  if (!loaded || hasOversizedLegacyText()) return false;
   for (size_t index = 0; index < clippingSize; ++index) {
     Clipping& clipping = clippingRef(index);
     if (!clipping.pendingUpload) continue;
@@ -351,6 +359,7 @@ bool ClippingStore::finishUploads() {
 }
 
 bool ClippingStore::nextDeletion(uint32_t& offset, char (&id)[65]) const {
+  if (!loaded || hasOversizedLegacyText()) return false;
   id[0] = '\0';
   const std::string path = storeFilePath + ".deleted";
   if (!Storage.exists(path.c_str())) return true;
@@ -376,6 +385,7 @@ bool ClippingStore::nextDeletion(uint32_t& offset, char (&id)[65]) const {
 }
 
 bool ClippingStore::finishDeletions() {
+  if (!loaded || hasOversizedLegacyText()) return false;
   const std::string path = storeFilePath + ".deleted";
   if (!Storage.exists(path.c_str()) || Storage.remove(path.c_str())) return true;
   LOG_ERR("CLIP", "Failed to clear acknowledged deletions");
@@ -383,7 +393,7 @@ bool ClippingStore::finishDeletions() {
 }
 
 bool ClippingStore::applyRemote(const Clipping& clipping, const std::string& text, const bool deleted) {
-  if (!loaded || (!deleted && text.size() > CLIPPING_TEXT_MAX)) return false;
+  if (!loaded || hasOversizedLegacyText() || (!deleted && text.size() > CLIPPING_TEXT_MAX)) return false;
   size_t index = 0;
   while (index < clippingSize && strcmp(clippingRef(index).id, clipping.id) != 0) ++index;
   if (index == clippingSize) {
@@ -496,22 +506,27 @@ bool ClippingStore::readFromFile() {
         return false;
       }
       clipping.textOffset = static_cast<uint32_t>(f.position());
-      clipping.textLength = static_cast<uint16_t>(std::min<uint32_t>(textLen, CLIPPING_TEXT_MAX));
-      if (textLen > static_cast<uint32_t>(f.available()) || (textLen > 0 && !f.seekCur(textLen))) {
+      clipping.textLength = textLen;
+      const int remaining = f.available();
+      if (remaining < 0 || textLen > static_cast<uint32_t>(remaining) || (textLen > 0 && !f.seekCur(textLen))) {
         LOG_ERR("CLIP", "Clipping file truncated at text, record %u: %s", i, path.c_str());
         return false;
       }
     } else {
-      if (!serialization::tryReadPod(f, clipping.textLength)) {
+      uint16_t textLength = 0;
+      if (!serialization::tryReadPod(f, textLength)) {
         LOG_ERR("CLIP", "Clipping file truncated at text length, record %u: %s", i, path.c_str());
         return false;
       }
+      clipping.textLength = textLength;
       if (clipping.textLength > CLIPPING_TEXT_MAX) {
         LOG_ERR("CLIP", "Clipping text length %u exceeds max, record %u: %s", clipping.textLength, i, path.c_str());
         return false;
       }
       clipping.textOffset = static_cast<uint32_t>(f.position());
-      if (clipping.textLength > f.available() || (clipping.textLength > 0 && !f.seekCur(clipping.textLength))) {
+      const int remaining = f.available();
+      if (remaining < 0 || clipping.textLength > static_cast<uint32_t>(remaining) ||
+          (clipping.textLength > 0 && !f.seekCur(clipping.textLength))) {
         LOG_ERR("CLIP", "Clipping file truncated at text, record %u: %s", i, path.c_str());
         return false;
       }
@@ -523,7 +538,7 @@ bool ClippingStore::readFromFile() {
 }
 
 bool ClippingStore::writeToFile(const std::string* replacementText, const size_t replacementIndex) {
-  if (!loaded || storeFilePath.empty() || bookTitle.size() > HEADER_STRING_MAX ||
+  if (!loaded || hasOversizedLegacyText() || storeFilePath.empty() || bookTitle.size() > HEADER_STRING_MAX ||
       bookAuthor.size() > HEADER_STRING_MAX || bookFilePath.size() > HEADER_STRING_MAX ||
       clippingSize > CLIPPING_MAX_PER_BOOK || (replacementText && replacementText->size() > CLIPPING_TEXT_MAX)) {
     LOG_ERR("CLIP", "Refusing to write invalid or incompletely loaded clipping store");
