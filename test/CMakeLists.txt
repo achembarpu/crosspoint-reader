@@ -133,6 +133,7 @@ add_test(NAME ImageOps COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER
 add_test(NAME HomeProgressSnapshot COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_home_progress_snapshot.py)
 add_test(NAME EpubArchiveReuse COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_epub_archive_reuse.py)
 add_test(NAME GitBranchVersion COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_git_branch_version.py)
+add_test(NAME SdFontFallback COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_sd_font_fallback.py)
 add_test(NAME LyraProgressDraw COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_lyra_progress_draw.py)
 add_test(NAME EegoDisplayIdle COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_display_idle.py)
 add_test(NAME EegoImageFullTone COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_eego_image_full_tone.py)
