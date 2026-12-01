@@ -8,7 +8,10 @@
 #include <vector>
 
 #include "BookCacheDerived.h"
+// Match Arduino.h so function-like macro collisions fail in the host build.
+#define word(...) makeWord(__VA_ARGS__)
 #include "CheckedDirectory.h"
+#undef word
 #include "SimulatorFileIdentity.h"
 
 using Block = std::vector<uint8_t>;

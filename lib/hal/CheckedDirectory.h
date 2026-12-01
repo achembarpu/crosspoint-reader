@@ -242,8 +242,8 @@ bool visitIdentities(File& dir, uint8_t type, Visitor visitor, Service service =
                      size_t maxCount = static_cast<size_t>(-1)) {
   size_t expected = 0;
   if (!countEntries(dir, type, expected, nullptr, nullptr, false, service, maxCount) || !dir.seekSet(0)) return false;
-  auto word = [](const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); };
-  auto dword = [&](const uint8_t* p) { return word(p) | (word(p + 2) << 16); };
+  auto read16 = [](const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); };
+  auto read32 = [&](const uint8_t* p) { return read16(p) | (read16(p + 2) << 16); };
   uint8_t entry[32];
   size_t seen = 0;
   uint8_t remaining = 0;
@@ -258,11 +258,11 @@ bool visitIdentities(File& dir, uint8_t type, Visitor visitor, Service service =
         if (!(entry[0] & 0x80)) continue;
         if (entry[0] != 0x85 || entry[1] < 2) return false;
         remaining = entry[1];
-        isDir = (word(entry + 4) & 0x10) != 0;
+        isDir = (read16(entry + 4) & 0x10) != 0;
       } else {
         if (entry[0] == 0xc0) {
-          const uint32_t cluster = dword(entry + 20);
-          const uint64_t size = uint64_t(dword(entry + 24)) | (uint64_t(dword(entry + 28)) << 32);
+          const uint32_t cluster = read32(entry + 20);
+          const uint64_t size = uint64_t(read32(entry + 24)) | (uint64_t(read32(entry + 28)) << 32);
           if (++seen > expected || !visitor(isDir, cluster, size)) return false;
         } else if (entry[0] != 0xc1) return false;
         --remaining;
@@ -270,9 +270,9 @@ bool visitIdentities(File& dir, uint8_t type, Visitor visitor, Service service =
       continue;
     }
     if (entry[0] == 0xe5 || entry[0] == '.' || entry[11] == 0x0f || (entry[11] & 0x08)) continue;
-    if (type != 32 && word(entry + 20)) return false;
-    const uint32_t cluster = word(entry + 26) | (type == 32 ? word(entry + 20) << 16 : 0);
-    if (++seen > expected || !visitor((entry[11] & 0x10) != 0, cluster, dword(entry + 28))) return false;
+    if (type != 32 && read16(entry + 20)) return false;
+    const uint32_t cluster = read16(entry + 26) | (type == 32 ? read16(entry + 20) << 16 : 0);
+    if (++seen > expected || !visitor((entry[11] & 0x10) != 0, cluster, read32(entry + 28))) return false;
   }
 }
 
