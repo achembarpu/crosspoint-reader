@@ -115,7 +115,15 @@ run = "python3 tools/picco/test_developer_settings_web.py"
 
 [tasks.test-host]
 description = "Build and run the upstream host tests"
-run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
+run = '''
+set -eu
+test_tmp="$(mktemp -d "${TMPDIR:-/tmp}/crosspoint-host.XXXXXXXX")"
+trap 'rm -rf "$test_tmp"' EXIT
+export TMPDIR="$test_tmp"
+cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host -j 4
+ctest --test-dir build/host --output-on-failure -j 4
+'''
 
 [tasks.test-font-manifest]
 description = "Test font catalog streaming and failure handling after a Picco build"
