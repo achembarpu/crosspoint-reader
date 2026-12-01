@@ -1,10 +1,14 @@
 #pragma once
 #include <EpdFontFamily.h>
+#include <FontVariantProvider.h>
+
 #include <map>
 class SdCardFont;
 class GfxRenderer {
   std::map<int, EpdFontFamily> faces_;
   std::map<int, SdCardFont*> sd_;
+  FontVariantProvider fontVariantProvider_;
+
  public:
   const std::map<int, EpdFontFamily>& getFontMap() const { return faces_; }
   const std::map<int, SdCardFont*>& getSdCardFonts() const { return sd_; }
@@ -18,7 +22,16 @@ class GfxRenderer {
     sd->second = replacement;
     return true;
   }
-  void removeFont(int id) { faces_.erase(id); sd_.erase(id); }
+  void removeFont(int id) {
+    faces_.erase(id);
+    sd_.erase(id);
+  }
+  void setFontVariantProvider(FontVariantProvider provider) { fontVariantProvider_ = provider; }
+  bool ensureFontLoaded(int id) const {
+    if (faces_.count(id)) return true;
+    return fontVariantProvider_.load && fontVariantProvider_.load(fontVariantProvider_.ctx, id) && faces_.count(id);
+  }
+  shapedFontManifest::ResolveResult prepareShapedFace(int fontId, uint8_t style, shapedFontIdentity::Digest& out) const;
   void clearFallbackFonts() {}
   void clearSdCardFonts() { sd_.clear(); }
 };
