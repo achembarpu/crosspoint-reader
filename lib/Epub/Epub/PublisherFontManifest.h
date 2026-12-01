@@ -31,6 +31,37 @@ struct Entry {
 };
 enum class Result : uint8_t { Valid, Changed, Unavailable, Invalid };
 enum class ResolveResult : uint8_t { Available, Unavailable };
+// A cold open first collects exact family/style requests, then prepares them
+// together under one checked archive session. It does not authorize drawing.
+struct Plan {
+  uint64_t families = 0;
+  std::array<uint8_t, PublisherFontTable::MAX_FAMILIES> styles{};
+  bool add(uint8_t family, uint8_t style) {
+    if (!family || family > styles.size() || style > 3) return false;
+    families |= uint64_t(1) << (family - 1);
+    styles[family - 1] |= uint8_t(1) << style;
+    return true;
+  }
+  static bool fromMasks(uint64_t familyMask, uint8_t styleMask, Plan& output) {
+    if ((styleMask & ~0x0f) || (familyMask && !styleMask)) return false;
+    Plan next;
+    for (size_t i = 0; i < next.styles.size(); ++i) {
+      if (familyMask & (uint64_t(1) << i)) {
+        next.families |= uint64_t(1) << i;
+        next.styles[i] = styleMask;
+      }
+    }
+    output = next;
+    return true;
+  }
+  bool validFor(size_t familyCount) const {
+    if (familyCount > styles.size() || (familyCount < 64 && (families >> familyCount))) return false;
+    for (size_t i = 0; i < styles.size(); ++i) {
+      if ((styles[i] & ~0x0f) || ((families & (uint64_t(1) << i)) != 0) != (styles[i] != 0)) return false;
+    }
+    return true;
+  }
+};
 // Available must mean all higher-priority candidates were checked and the
 // exact selected plaintext source was SHA-256 hashed. NO_FACE is available
 // only when every applicable candidate is confirmed missing or unsupported.
@@ -123,8 +154,9 @@ inline Result writeVerified(const Collector& entries, Resolve resolver, void* re
 }
 
 // length is a checked section-trailer extent. No read is attempted outside it.
+namespace detail {
 inline Result readEntries(Read input, void* inputContext, size_t length, Resolve resolver, void* resolveContext,
-                          bool checkSources) {
+                          bool checkSources, Plan* stagedPlan = nullptr) {
   if (!input || length < HEADER_BYTES) return Result::Invalid;
   uint8_t header[HEADER_BYTES];
   if (!input(inputContext, header, sizeof(header))) return Result::Unavailable;
@@ -139,6 +171,7 @@ inline Result readEntries(Read input, void* inputContext, size_t length, Resolve
     Entry entry{encoded[0], encoded[1], encoded[2], {}};
     std::memcpy(entry.digest.data(), encoded + 3, entry.digest.size());
     if (!valid(entry) || (i && !precedes(previous, entry))) return Result::Invalid;
+    if (stagedPlan) stagedPlan->add(entry.family, entry.style);
     if (checkSources) {
       const auto result = resolve(entry, resolver, resolveContext);
       if (result == Result::Changed) changed = true;
@@ -148,14 +181,24 @@ inline Result readEntries(Read input, void* inputContext, size_t length, Resolve
   }
   return changed ? Result::Changed : Result::Valid;
 }
+}  // namespace detail
 
 inline Result validate(Read input, void* inputContext, size_t length, Resolve resolver, void* resolveContext) {
   if (!resolver) return Result::Unavailable;
-  return readEntries(input, inputContext, length, resolver, resolveContext, true);
+  return detail::readEntries(input, inputContext, length, resolver, resolveContext, true);
+}
+
+// Only publishes a complete, structurally valid plan; later source validation
+// and page membership checks are still required before drawing cached pages.
+inline Result readPlan(Read input, void* inputContext, size_t length, Plan& output) {
+  Plan staged;
+  const auto result = detail::readEntries(input, inputContext, length, nullptr, nullptr, false, &staged);
+  if (result == Result::Valid) output = staged;
+  return result;
 }
 
 // Only permits old source-position recovery. It never authorizes drawing pages.
 inline Result inspectForRecovery(Read input, void* inputContext, size_t length) {
-  return readEntries(input, inputContext, length, nullptr, nullptr, false);
+  return detail::readEntries(input, inputContext, length, nullptr, nullptr, false);
 }
 }  // namespace publisherFontManifest

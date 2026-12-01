@@ -249,6 +249,35 @@ TEST(SectionCacheHeader, PublisherRecoveryIsExplicitAndChecksIdentityStructure) 
   EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true, recovery), sectionCache::LoadResult::Unavailable);
 }
 
+TEST(SectionCacheHeader, ColdPublisherPlanRequiresMatchingLayoutAndIsNeverDrawable) {
+  ReaderRenderSpec spec;
+  sectionCache::Header header;
+  const sectionCache::IdentityOptions planning{sectionCache::IdentityMode::PlanOnly};
+  auto file = publisherFixture(spec, false);
+  ASSERT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, planning),
+            sectionCache::LoadResult::Loaded);
+  EXPECT_TRUE(header.recoveryOnly);
+  EXPECT_GT(header.identityOffset, sectionCache::HEADER_SIZE);
+  ASSERT_TRUE(file.seek(header.identityOffset));
+  publisherFontManifest::Plan plan;
+  const auto read = [](void* raw, uint8_t* bytes, size_t count) {
+    return static_cast<File*>(raw)->read(bytes, count) == static_cast<int>(count);
+  };
+  ASSERT_EQ(publisherFontIdentity::readPlan(read, &file, header.identityLength, plan), publisherFontManifest::Result::Valid);
+  EXPECT_EQ(plan.families, 1u);
+  EXPECT_EQ(plan.styles[0], 1u);
+  file = publisherFixture(spec, false);
+  ++spec.fontId;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, planning), sectionCache::LoadResult::Rebuild);
+  file = publisherFixture(spec, false);
+  spec.cssGeneration[0] = 1;
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, planning), sectionCache::LoadResult::Rebuild);
+  file = publisherFixture(spec, false);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true, planning), sectionCache::LoadResult::Unavailable);
+  file = fixture(spec, false);
+  EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, false, false, planning), sectionCache::LoadResult::Unavailable);
+}
+
 TEST(SectionCacheHeader, PublisherIdentityRejectsMalformedBoundsAndReadFailures) {
   ReaderRenderSpec spec;
   IdentityResolver resolver;

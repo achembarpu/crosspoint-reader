@@ -609,3 +609,37 @@ TEST(PublisherFontIdentity, FutureEnvelopeFailsClosedAndRecoveryNeverResolvesSou
   bytes.position = bytes.operations = 0;
   EXPECT_EQ(publisherFontIdentity::inspectForRecovery(Buffer::read, &bytes, size), Result::Unavailable);
 }
+
+TEST(PublisherFontIdentity, ColdPlanKeepsPerFamilyStylesAndNeverPublishesPartialInput) {
+  using namespace publisherFontManifest;
+  Collector manifest;
+  const Entry a{1, 0, 0, {}}, b{1, 2, 1, {}}, c{3, 1, NO_FACE, {}};
+  ASSERT_TRUE(manifest.record(a)); ASSERT_TRUE(manifest.record(b)); ASSERT_TRUE(manifest.record(c));
+  ManifestResolver resolver;
+  resolver.expected[0] = a; resolver.expected[1] = b; resolver.expected[2] = c;
+  Buffer bytes;
+  ASSERT_EQ(publisherFontIdentity::writeVerified(manifest, ManifestResolver::resolve, &resolver, Buffer::write, &bytes),
+            Result::Valid);
+  const size_t size = bytes.bytes.size();
+  Plan plan;
+  bytes.position = bytes.operations = 0;
+  ASSERT_EQ(publisherFontIdentity::readPlan(Buffer::read, &bytes, size, plan), Result::Valid);
+  EXPECT_EQ(plan.families, 0x5u);
+  EXPECT_EQ(plan.styles[0], 0x5);
+  EXPECT_EQ(plan.styles[1], 0);
+  EXPECT_EQ(plan.styles[2], 0x2);
+  Plan sentinel;
+  ASSERT_TRUE(sentinel.add(64, 3));
+  const auto before = sentinel;
+  bytes.position = bytes.operations = 0;
+  bytes.bytes.pop_back();
+  EXPECT_EQ(publisherFontIdentity::readPlan(Buffer::read, &bytes, size, sentinel), Result::Unavailable);
+  EXPECT_EQ(sentinel.families, before.families);
+  EXPECT_EQ(sentinel.styles, before.styles);
+  bytes.bytes.push_back(0);
+  bytes.position = bytes.operations = 0;
+  bytes.bytes[publisherFontIdentity::HEADER_BYTES + HEADER_BYTES + ENTRY_BYTES + 1] = 9;
+  EXPECT_EQ(publisherFontIdentity::readPlan(Buffer::read, &bytes, size, sentinel), Result::Invalid);
+  EXPECT_EQ(sentinel.families, before.families);
+  EXPECT_EQ(sentinel.styles, before.styles);
+}

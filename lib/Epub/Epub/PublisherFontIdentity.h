@@ -35,6 +35,13 @@ inline Result validate(publisherFontManifest::Read input, void* inputContext, si
   return publisherFontManifest::validate(input, inputContext, length - HEADER_BYTES, resolver, resolveContext);
 }
 
+inline Result readPlan(publisherFontManifest::Read input, void* inputContext, size_t length,
+                       publisherFontManifest::Plan& output) {
+  const auto header = readHeader(input, inputContext, length);
+  if (header != Result::Valid) return header;
+  return publisherFontManifest::readPlan(input, inputContext, length - HEADER_BYTES, output);
+}
+
 // Structural checks alone permit source-position recovery, never page drawing.
 inline Result inspectForRecovery(publisherFontManifest::Read input, void* inputContext, size_t length) {
   const auto header = readHeader(input, inputContext, length);
