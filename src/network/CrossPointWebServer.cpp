@@ -42,6 +42,7 @@
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
 #include "OpdsServerStore.h"
+#include "PluginFetchRange.h"
 #include "PluginWebMetadata.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
@@ -2493,11 +2494,13 @@ void CrossPointWebServer::handleFetch() {
   ScopedCleanup resumeServices{[this] { resumeTransferServices(); }};
   WifiPowerSaveGuard psGuard;
 
-  size_t written = requestedOffset;
+  PluginFetchRange range(requestedOffset, segmentLimit);
+  size_t& written = range.written;
   size_t nextHeapLog = written;
   bool sdFull = false;
   bool segmentBoundary = false;
   bool rangeUnsupported = false;
+  bool rewindPending = false;
   const unsigned long fetchStartedAt = millis();
   unsigned long lastBrowserHeartbeat = fetchStartedAt;
   bool browserResponseStarted = false;
@@ -2534,21 +2537,36 @@ void CrossPointWebServer::handleFetch() {
   options.validator = pluginFetchValidator;
   freeink::FetchSink sink;
   bool segmentAllowed = false;
+  bool responseIdentityKnown = requestedOffset > 0;
   sink.response = [&](std::string_view responseUrl, std::string_view validator) {
     std::array<uint8_t, 32> resourceHash{};
     if (responseUrl.size() > std::numeric_limits<word32>::max() ||
         wc_Sha256Hash(reinterpret_cast<const byte*>(responseUrl.data()), static_cast<word32>(responseUrl.size()),
                       resourceHash.data()) != 0)
       return false;
-    if (requestedOffset && resourceHash != pluginFetchResourceHash) return false;
-    if (!requestedOffset) pluginFetchResourceHash = resourceHash;
+    if (responseIdentityKnown && (resourceHash != pluginFetchResourceHash ||
+                                  (!pluginFetchValidator.empty() && validator != pluginFetchValidator)))
+      return false;
+    if (!responseIdentityKnown) pluginFetchResourceHash = resourceHash;
+    if (pluginFetchValidator.empty() && !validator.empty())
+      pluginFetchValidator.assign(validator.data(), validator.size());
+    responseIdentityKnown = true;
+    // fetchResumable calls rewind before it calls response. Defer truncating
+    // the private stage until the final URL and validator are verified.
+    if (rewindPending) {
+      if (!range.rewind(pluginFetch)) {
+        sdFull = true;
+        return false;
+      }
+      rewindPending = false;
+      nextHeapLog = 0;
+    }
     segmentAllowed = !validator.empty();
     return true;
   };
   sink.write = [&](const uint8_t* data, size_t len) {
     resetTaskWatchdogIfSubscribed();
-    const size_t writeLen =
-        segmentAllowed && segmentLimit > 0 ? std::min(len, requestedOffset + segmentLimit - written) : len;
+    const size_t writeLen = range.writeSize(len, segmentAllowed);
     if (file.write(data, writeLen) != writeLen) {
       sdFull = true;
       return false;
@@ -2563,21 +2581,21 @@ void CrossPointWebServer::handleFetch() {
     keepBrowserAlive();
     // A bounded segment stops here; the next browser request resumes from
     // `written` with Range.
-    if (segmentAllowed && segmentLimit > 0 && written - requestedOffset >= segmentLimit) {
+    if (range.reachedBoundary(segmentAllowed)) {
       segmentBoundary = true;
       return false;
     }
     return true;
   };
   sink.rewind = [&] {
-    // Range ignored: the body restarts from byte 0, which only a transfer
-    // that has not yet reported progress to the browser can follow.
-    if (requestedOffset > 0) {
+    // A server ignoring Range cannot advance a bounded segment without
+    // rereading more than its limit. Keep the stage for an explicit retry.
+    if (!range.allowsRestart()) {
       rangeUnsupported = true;
       return false;
     }
-    written = 0;
-    return pluginFetch.rewind();
+    rewindPending = true;
+    return true;
   };
   // A failed single request's first bytes, so the plugin can tell why. The
   // resumable GET's transport discards error bodies.
@@ -2653,6 +2671,19 @@ void CrossPointWebServer::handleFetch() {
   // A bounded segment ended mid-body: keep our private stage for the next request.
   const bool midSegment = segmentBoundary && !complete && ok2xx;
 
+  if (rangeUnsupported && written > 0 && !pluginFetchValidator.empty() && file.fileSize64() == written) {
+    // Keep validated bytes (including any received in this request), the
+    // validator and admission until an explicit retry or timeout.
+    pluginFetchBytes = written;
+    pluginFetchLastActivity = millis();
+    char msg[96];
+    snprintf(msg, sizeof(msg), "{\"error\":\"range unsupported\",\"bytes\":%u,\"complete\":false}",
+             static_cast<unsigned>(written));
+    sendFetchResult(502, msg);
+    return;
+  }
+  if (rangeUnsupported && file.fileSize64() != written) sdFull = true;
+
   if (!complete && ok2xx && !midSegment) {
     pluginFetch.abort();
     pluginFetchDestination.clear();
@@ -2662,7 +2693,7 @@ void CrossPointWebServer::handleFetch() {
     pluginFetchValidator.clear();
     pluginFetchBytes = 0;
     char msg[96];
-    const char* error = sdFull ? "sd write failed" : rangeUnsupported ? "range unsupported" : "download truncated";
+    const char* error = sdFull ? "sd write failed" : "download truncated";
     // complete:false matters once the heartbeat has committed HTTP 200 chunked:
     // it is the only signal fetchToSd()'s resume loop still sees on this path
     // (it then detects zero progress and throws instead of returning success).
