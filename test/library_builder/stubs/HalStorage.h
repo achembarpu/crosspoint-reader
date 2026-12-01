@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-inline constexpr int O_WRONLY = 1, O_CREAT = 2, O_TRUNC = 4, O_APPEND = 8, O_RDWR = 16, O_AT_END = 32;
+inline constexpr int O_WRONLY = 1, O_CREAT = 2, O_TRUNC = 4, O_APPEND = 8, O_RDWR = 16, O_AT_END = 32, O_EXCL = 64;
 
 namespace fake {
 
@@ -206,12 +206,14 @@ class HalFile {
 
 class HalStorage {
  public:
+  class ExclusiveStorage {};
   static HalStorage& getInstance() {
     static HalStorage storage;
     return storage;
   }
 
   bool exists(const char* path) const { return fake::files.count(path) != 0; }
+  bool isPathDefinitelyAbsent(const std::string& path) const { return !exists(path.c_str()); }
   bool mkdir(const char* path) {
     if (!exists(path)) fake::add(path, "");
     fake::files[path]->directory = true;
@@ -227,6 +229,7 @@ class HalStorage {
     return file;
   }
   HalFile open(const char* path, const int flags) {
+    if ((flags & O_EXCL) && exists(path)) return {};
     if (!exists(path) && (flags & O_CREAT)) fake::add(path, "");
     auto file = open(path);
     if (file && (flags & O_TRUNC)) file.node->bytes.clear();

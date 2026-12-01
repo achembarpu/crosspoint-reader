@@ -230,6 +230,10 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
 
 bool ClippingStore::removeClippingAt(const size_t index) {
   if (!loaded || index >= clippingSize) return false;
+  [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
+  // Refuse before appending a deletion journal if publication is already blocked.
+  if (!Storage.isPathDefinitelyAbsent(storeFilePath + ".tmp") ||
+      !Storage.isPathDefinitelyAbsent(storeFilePath + ".bak")) return false;
   if (clippingRef(index).id[0]) {
     HalFile journal = Storage.open((storeFilePath + ".deleted").c_str(), O_WRONLY | O_CREAT | O_APPEND);
     if (!journal || !truncateDeletionTail(journal)) {
@@ -543,28 +547,31 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
   Storage.mkdir("/.crosspoint");
   Storage.mkdir(CLIPPINGS_DIR);
 
+  [[maybe_unused]] HalStorage::ExclusiveStorage storageLock;
   const std::string tmpPath = storeFilePath + ".tmp";
   const std::string backupPath = storeFilePath + ".bak";
-  if (!Storage.exists(storeFilePath.c_str()) && Storage.exists(backupPath.c_str())) {
-    if (!Storage.rename(backupPath.c_str(), storeFilePath.c_str())) {
-      LOG_ERR("CLIP", "Failed to recover clipping backup: %s", backupPath.c_str());
-      return false;
-    }
-    LOG_INF("CLIP", "Recovered clipping backup: %s", storeFilePath.c_str());
-  }
-  if (Storage.exists(tmpPath.c_str())) Storage.remove(tmpPath.c_str());
-  if (Storage.exists(backupPath.c_str()) && Storage.exists(storeFilePath.c_str())) Storage.remove(backupPath.c_str());
-
-  HalFile source;
-  const std::string& sourcePath = storeFilePath;
-  const bool hasTextSource = Storage.exists(sourcePath.c_str());
-  const bool hasDestination = Storage.exists(storeFilePath.c_str());
-  if (hasTextSource && !Storage.openFileForRead("CLIP", sourcePath, source)) {
-    LOG_ERR("CLIP", "Failed to open clipping source for rewrite: %s", sourcePath.c_str());
+  // A pre-existing backup may be another interrupted transaction or user data.
+  // Its ownership cannot be proven here, so never overwrite or retire it.
+  if (!Storage.isPathDefinitelyAbsent(backupPath)) {
+    LOG_ERR("CLIP", "Clipping backup exists or cannot be checked: %s", backupPath.c_str());
     return false;
   }
 
-  HalFile f = Storage.open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  HalFile source;
+  const std::string& sourcePath = storeFilePath;
+  const bool hasTextSource = Storage.openFileForRead("CLIP", sourcePath, source);
+  if (!hasTextSource && !Storage.isPathDefinitelyAbsent(sourcePath)) {
+    LOG_ERR("CLIP", "Cannot establish clipping source state: %s", sourcePath.c_str());
+    return false;
+  }
+  const bool hasDestination = hasTextSource;
+  if (hasTextSource && source.isDirectory()) {
+    source.close();
+    return false;
+  }
+
+  // Do not truncate a pre-existing, potentially unowned scratch file.
+  HalFile f = Storage.open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL);
   if (!f) {
     if (source) source.close();
     LOG_ERR("CLIP", "Failed to open clipping temp file for write: %s", tmpPath.c_str());

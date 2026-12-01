@@ -429,6 +429,10 @@ TEST(ClippingStore, InterruptedLegacyUpgradeRestoresCompleteBackup) {
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
   ASSERT_TRUE(store.hasOversizedText());
   EXPECT_EQ(fake::files.at(path)->bytes, original);
+  EXPECT_EQ(add(store, "new"), Result::SaveFailed);
+  EXPECT_EQ(std::string(fake::files.at(path + ".tmp")->bytes.begin(),
+                        fake::files.at(path + ".tmp")->bytes.end()), "interrupted upgrade");
+  ASSERT_TRUE(Storage.remove((path + ".tmp").c_str()));
   ASSERT_EQ(add(store, "new"), Result::Added);
   store.unload();
   ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
@@ -438,4 +442,30 @@ TEST(ClippingStore, InterruptedLegacyUpgradeRestoresCompleteBackup) {
   ASSERT_LE(offset + 70001, rewritten.size());
   const auto expected = legacyText(70001);
   EXPECT_TRUE(std::equal(expected.begin(), expected.end(), rewritten.begin() + offset));
+}
+
+
+TEST(ClippingStore, ExistingScratchAndBackupAreNeverOverwrittenOrRemoved) {
+  fake::reset();
+  ClippingStore store;
+  ASSERT_TRUE(store.loadForBook("/book.epub", "Book", "Author", "epub"));
+  ASSERT_EQ(add(store), Result::Added);
+  ASSERT_TRUE(store.prepareSync());
+  const auto path = storePath();
+  const auto original = fake::files.at(path)->bytes;
+  // Scratch and backup may alias the source's data; neither may be truncated
+  // or removed merely because its name matches our transaction convention.
+  fake::files[path + ".tmp"] = fake::files.at(path);
+  EXPECT_EQ(add(store, "new"), Result::SaveFailed);
+  EXPECT_EQ(fake::files.at(path)->bytes, original);
+  EXPECT_EQ(fake::files.at(path + ".tmp")->bytes, original);
+  EXPECT_FALSE(store.removeClippingAt(0));
+  EXPECT_FALSE(Storage.exists((path + ".deleted").c_str()));
+  ASSERT_TRUE(Storage.remove((path + ".tmp").c_str()));
+  fake::files[path + ".bak"] = fake::files.at(path);
+  EXPECT_EQ(add(store, "new"), Result::SaveFailed);
+  EXPECT_EQ(fake::files.at(path)->bytes, original);
+  EXPECT_EQ(fake::files.at(path + ".bak")->bytes, original);
+  ASSERT_TRUE(Storage.remove((path + ".bak").c_str()));
+  EXPECT_EQ(add(store, "new"), Result::Added);
 }
