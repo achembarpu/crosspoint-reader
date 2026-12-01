@@ -736,11 +736,9 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)(const void*), c
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
   const int startCount = builtPageCount_;
   for (;;) {
-    ChapterHtmlSlimParser::ParseStatus status;
-    {
-      const GfxRenderer::ShapedSectionScope scope(renderer, build_->shapedFaces);
-      status = build_->parser->parseStep();
-    }
+    // Shaped-page publication stays disabled until font identity can be
+    // revalidated without repeatedly scanning whole source files.
+    const auto status = build_->parser->parseStep();
     if (build_->outputFailed) {
       abandonBuild(/*discardPartial=*/false);
       return false;
@@ -1059,11 +1057,7 @@ bool Section::finalizeBuild() {
   // Flush the trailing page (emits the last page via the completePageFn into the LUT).
   // A false return means layout dropped content (OOM); committing would persist a
   // section cache with holes in the text, so abandon the build instead.
-  bool finished;
-  {
-    const GfxRenderer::ShapedSectionScope scope(renderer, build_->shapedFaces);
-    finished = build_->parser->finishParse();
-  }
+  const bool finished = build_->parser->finishParse();
   if (!finished || build_->outputFailed) {
     LOG_ERR("SCT", "Parse finalize failed; abandoning section build");
     abandonBuild(/*discardPartial=*/!build_->outputFailed && !build_->parser->hadLayoutOom());
