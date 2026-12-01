@@ -56,6 +56,7 @@ class Section {
   bool buildComplete_ = false;
   bool alternateSelected_ = false;
   bool hasPublishedCache_ = false;
+  bool slotUnavailable_ = false;
   // Pages laid out by the active build (== build_->lut.size()). Distinct from pageCount,
   // which is the pages *available to read* and also counts a loaded partial file's pages.
   uint16_t builtPageCount_ = 0;
@@ -77,7 +78,7 @@ class Section {
   sectionCache::LoadResult selectPublishedSlot(const ReaderRenderSpec& spec, bool ignoreLayout);
   bool openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec);
   void discardBuildSlot(const std::string& path);
-  std::unique_ptr<Page> loadPageAt(const std::string& path, int page) const;
+  std::unique_ptr<Page> loadPageAt(const std::string& path, int page, bool legacy = false) const;
   // Read a page already laid out by the in-progress build (page < build LUT size), from
   // the partially written slot without disturbing the build's write cursor.
   std::unique_ptr<Page> loadPageDuringBuild(int page);
@@ -93,7 +94,6 @@ class Section {
   ~Section();
   sectionCache::LoadResult loadSectionFile(const ReaderRenderSpec& spec);
   bool loadSectionFileForLookup();
-  bool clearCache() const;
   bool createSectionFile(const ReaderRenderSpec& spec, const std::function<void()>& popupFn = nullptr);
 
   // Incremental build: lay out the section a few pages at a time so a large chapter
@@ -127,6 +127,7 @@ class Section {
   void suspendBuild();
   // True when a partial file was loaded: pageCount is a watermark, not the chapter total.
   bool isPartial() const { return partial_; }
+  bool isSlotUnavailable() const { return slotUnavailable_; }
 
   // Unified page read: from the active build if it has reached the page, otherwise from
   // the on-disk file (finalized section, or a partial the rebuild hasn't caught up to).

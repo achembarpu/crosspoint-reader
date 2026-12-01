@@ -382,36 +382,25 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
       }
     }
 
-    // Extract CSS file to temp location
-    const auto tmpCssPath = getCachePath() + "/.tmp.css";
-    HalFile tempCssFile;
-    if (!Storage.openFileForWrite("EBP", tmpCssPath, tempCssFile)) {
-      LOG_ERR("EBP", "Could not create temp CSS file");
-      parseResult = CssParser::ParseResult::Error;
-      continue;
-    }
-    if (!readItemContentsToStream(cssPath, tempCssFile, 1024)) {
-      LOG_ERR("EBP", "Could not read CSS file: %s", cssPath.c_str());
-      // Explicitly close() file before calling Storage.remove()
-      tempCssFile.close();
-      Storage.remove(tmpCssPath.c_str());
-      parseResult = CssParser::ParseResult::Error;
-      continue;
-    }
-    // Explicitly close() file before reopening for reading
-    tempCssFile.close();
-
-    // Parse the CSS file
-    if (!Storage.openFileForRead("EBP", tmpCssPath, tempCssFile)) {
-      LOG_ERR("EBP", "Could not open temp CSS file for reading");
-      Storage.remove(tmpCssPath.c_str());
-      parseResult = CssParser::ParseResult::Error;
-      continue;
-    }
-    const CssParser::ParseResult streamResult = cssParser->loadFromStream(tempCssFile);
-    // Explicitly close() file before calling Storage.remove()
-    tempCssFile.close();
-    Storage.remove(tmpCssPath.c_str());
+    // Feed the bounded parser directly from ZIP/decryption output. No
+    // scratch file is left behind if extraction is interrupted.
+    struct CssSource { const Epub* epub; const std::string* path; } context{this, &cssPath};
+    const CssParser::ParseResult streamResult = cssParser->loadFromChunks(
+        [](void* raw, CssParser::ChunkConsumer consume, void* consumerContext) {
+          class Sink final : public Print {
+           public:
+            Sink(CssParser::ChunkConsumer consume, void* context) : consume_(consume), context_(context) {}
+            size_t write(uint8_t byte) override { return write(&byte, 1); }
+            size_t write(const uint8_t* bytes, size_t count) override {
+              return consume_(context_, bytes, count) ? count : 0;
+            }
+           private:
+            CssParser::ChunkConsumer consume_;
+            void* context_;
+          } sink(consume, consumerContext);
+          const auto& source = *static_cast<CssSource*>(raw);
+          return source.epub->readItemContentsToStream(*source.path, sink, 1024);
+        }, &context);
     if (streamResult == CssParser::ParseResult::Error) {
       parseResult = CssParser::ParseResult::Error;
     } else if (streamResult == CssParser::ParseResult::Partial && parseResult == CssParser::ParseResult::Complete) {
@@ -472,6 +461,8 @@ bool Epub::openProtection() {
 
 bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
+  cssGeneration = {};
+  cssGenerationValid = false;
 
   if (!openProtection()) return false;
 
@@ -483,6 +474,28 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "OOM: metadata cache or CSS parser");
     return false;
   }
+  // Metadata-only callers do not build CSS, but may perform a section lookup.
+  // Use only an already checked generation in that case.
+  if (skipLoadingCss) {
+    cssGenerationValid = cssParser->readCacheGeneration(cssGeneration);
+  }
+  // TXT/Markdown also use generated sections. Publish an empty CSS cache as
+  // their durable layout generation, rotating it before source rebuilding.
+  const auto ensureTextGeneration = [this, skipLoadingCss](bool rotate) {
+    if (skipLoadingCss) return true;
+    if (!Storage.exists(cachePath.c_str()) &&
+        (!Storage.isPathDefinitelyAbsent(cachePath) || !Storage.mkdir(cachePath.c_str()))) return false;
+    const auto status = cssParser->inspectCache();
+    if (status == CssParser::CacheStatus::Unavailable || status == CssParser::CacheStatus::LowMemory) return false;
+    if (!rotate && status == CssParser::CacheStatus::Complete && cssParser->getValidatedGeneration(cssGeneration)) {
+      cssGenerationValid = true;
+      return true;
+    }
+    cssParser->clear();
+    if (!cssParser->saveToCache(true) || !cssParser->getValidatedGeneration(cssGeneration)) return false;
+    cssGenerationValid = true;
+    return true;
+  };
 
   // Try to load existing cache first
   const auto cacheLoad = bookMetadataCache->load();
@@ -503,8 +516,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
           LOG_ERR("EBP", "OOM: TXT/MD metadata cache");
           return false;
         }
+        if (!ensureTextGeneration(true)) return false;
         return Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
       }
+      if (!ensureTextGeneration(false)) return false;
       LOG_DBG("EBP", "Loaded TXT/MD from cache: %s", filepath.c_str());
       return true;
     }
@@ -519,17 +534,18 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
           effectiveStatus = CssParser::CacheStatus::Complete;
         } else {
           effectiveStatus = result == CssParser::CacheLoadResult::LowMemory ? CssParser::CacheStatus::LowMemory
-                                                                            : CssParser::CacheStatus::Invalid;
+                            : result == CssParser::CacheLoadResult::Unavailable ? CssParser::CacheStatus::Unavailable
+                                                                                : CssParser::CacheStatus::Invalid;
         }
+      }
+      if (effectiveStatus == CssParser::CacheStatus::Unavailable) {
+        LOG_ERR("EBP", "CSS cache unavailable; preserving cached layouts and saved data");
+        return false;
       }
       if (effectiveStatus == CssParser::CacheStatus::LowMemory) {
         LOG_ERR("EBP", "Insufficient heap to load CSS cache; keeping it for a later retry");
       } else if (effectiveStatus != CssParser::CacheStatus::Complete) {
         LOG_DBG("EBP", "CSS cache missing, partial, or invalid; attempting to parse source stylesheets");
-        if (effectiveStatus == CssParser::CacheStatus::Invalid) {
-          cssParser->deleteCache();
-        }
-
         BookMetadataCache::BookMetadata cachedMetadata = bookMetadataCache->coreMetadata;
         CssParser::ParseResult cssParseResult = CssParser::ParseResult::Error;
         if (!parseContentOpf(cachedMetadata, /*writeSpineEntries=*/false)) {
@@ -545,14 +561,16 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
           LOG_ERR("EBP", "Failed to reload cache after CSS rebuild");
           return false;
         }
-        const bool cssCacheChanged =
-            cssParseResult == CssParser::ParseResult::Complete ||
-            (cssParseResult == CssParser::ParseResult::Partial && cacheStatus != CssParser::CacheStatus::Partial);
-        if (cssCacheChanged) {
-          // The CSS cache changed, so section caches must use the same rule set.
-          Storage.removeDir((cachePath + "/sections").c_str());
-        }
+        // A pre-indexing placeholder is not usable CSS. If retry failed,
+        // leave it in place so the next open retries without using old layouts.
+        if (cacheStatus == CssParser::CacheStatus::Pending && cssParseResult == CssParser::ParseResult::Error)
+          return false;
       }
+      if (!cssParser->getValidatedGeneration(cssGeneration)) {
+        LOG_ERR("EBP", "CSS generation unavailable; preserving section and saved position files");
+        return false;
+      }
+      cssGenerationValid = true;
     }
     // Release the resolved CSS rule map: it is only needed transiently while building
     // section caches, and createSectionFile reloads it from cache on demand. Holding it
@@ -574,12 +592,23 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   }
 
   if (Txt::isTxtOrMd(filepath)) {
+    if (!ensureTextGeneration(true)) return false;
     return Txt::buildTxtCache(filepath, cachePath, bookMetadataCache);
   }
 
   // Cache doesn't exist or is invalid, build it
   LOG_DBG("EBP", "Cache not found, building spine/TOC cache");
   setupCacheDir();
+
+  // Publish a fresh partial generation before metadata can become visible.
+  // If indexing is interrupted, the next open must retry CSS rather than
+  // associate newly indexed source content with the previous layout token.
+  // This is required even for metadata-only callers that skip CSS parsing.
+  const auto previousCssStatus = cssParser->inspectCache();
+  if (previousCssStatus == CssParser::CacheStatus::Unavailable ||
+      previousCssStatus == CssParser::CacheStatus::LowMemory) return false;
+  cssParser->clear();
+  if (!cssParser->saveToCache(false, true)) return false;
 
   const uint32_t indexingStart = millis();
 
@@ -661,9 +690,14 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   if (!skipLoadingCss) {
     // Parse CSS before reloading book.bin to leave more heap for CSS rule-table growth.
     bookMetadataCache.reset();
-    if (parseCssFiles(cssParser->inspectCache()) != CssParser::ParseResult::Error) {
-      Storage.removeDir((cachePath + "/sections").c_str());
+    const auto cssStatus = cssParser->inspectCache();
+    if (cssStatus == CssParser::CacheStatus::Unavailable) return false;
+    if (parseCssFiles(cssStatus) == CssParser::ParseResult::Error) return false;
+    if (!cssParser->getValidatedGeneration(cssGeneration)) {
+      LOG_ERR("EBP", "CSS generation unavailable; preserving section and saved position files");
+      return false;
     }
+    cssGenerationValid = true;
   }
 
   // Reload the cache from disk so it's in the correct state

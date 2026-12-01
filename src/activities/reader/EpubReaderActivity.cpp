@@ -42,6 +42,8 @@
 #include "EpubReaderUtils.h"
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
+#include <Txt.h>
+
 #include "MappedInputManager.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
@@ -138,7 +140,18 @@ ProgressRange getPageProgressRange(const std::shared_ptr<Epub>& epub, const int 
 }
 
 bool bookmarkMatchesProgress(const BookmarkEntry& bookmark, const int spineIndex, const int page, const int pageCount,
-                             const ProgressRange& pageRange) {
+                             const ProgressRange& pageRange,
+                             const std::optional<ProgressFile::ImagePosition>& image,
+                             const std::optional<uint16_t>& anchoredPage) {
+  if (bookmark.malformedImagePosition) return false;
+  if (bookmark.hasImagePosition) {
+    return image && bookmark.computedSpineIndex == spineIndex &&
+           bookmark.imageSourceOffset == image->sourceOffset && bookmark.imageOccurrence == image->occurrence &&
+           bookmark.imageChapterCrc == image->chapterCrc && bookmark.imageChapterSize == image->chapterSize;
+  }
+  if (bookmark.verifiedTextPosition) {
+    return !image && bookmark.computedSpineIndex == spineIndex && anchoredPage && *anchoredPage == page;
+  }
   if (bookmark.computedSpineIndex == spineIndex && bookmark.computedChapterPageCount == pageCount &&
       bookmark.computedChapterProgress == page) {
     return true;
@@ -269,7 +282,7 @@ bool EpubReaderActivity::loadBook() {
   {
     std::optional<GfxRenderer::FrameBufferLoan> loan;
     if (uncached) loan.emplace(renderer);
-    loaded = loadedEpub->load(true, SETTINGS.embeddedStyle == 0);
+    loaded = loadedEpub->load();
   }
   if (!loaded) {
     // Surfaced by handleLoadFailure() as a dialog; loadedEpub dies with this
@@ -359,8 +372,17 @@ bool EpubReaderActivity::loadBook() {
 
   loadLinkStack();
   loadCachedBookmarks();
+  bookmarkStorageNoticePending = bookmarkLoadUnavailable;
   if (!CLIPPINGS.loadForBook(epub->getPath(), epub->getTitle(), epub->getAuthor(), "epub")) {
     LOG_ERR("CLIP", "Failed to load clippings for %s", epub->getPath().c_str());
+  }
+  legacyClippingNoticePending = false;
+  for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
+    const auto* clipping = CLIPPINGS.clippingAt(i);
+    if (clipping && (clipping->startOffset == UINT32_MAX || clipping->endOffset == UINT32_MAX)) {
+      legacyClippingNoticePending = true;
+      break;
+    }
   }
   return true;
 }
@@ -862,6 +884,14 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       });
       return;
     }
+    if (clipping.startOffset == UINT32_MAX || clipping.endOffset == UINT32_MAX ||
+        clipping.endOffset <= clipping.startOffset) {
+      clippingMessage = StrId::STR_CLIPPING_FAILED;
+      showClippingMessage = true;
+      clippingMessageTime = millis();
+      requestUpdate();
+      return;
+    }
     const uint16_t paragraphIndex =
         section ? section->getParagraphIndexForPage(startPage).value_or(UINT16_MAX) : UINT16_MAX;
     const auto addResult = CLIPPINGS.addClipping(
@@ -949,6 +979,28 @@ void EpubReaderActivity::loop() {
     selection.run();
     if (redraw) requestUpdate();
     if (cacheClearExitPending && !loadFailurePopup.isActive()) onGoHome();
+    return;
+  }
+  if (bookmarkStorageNoticePending) {
+    bookmarkStorageNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0,
+                                   [](int) {});
+    }
+    requestUpdate();
+    return;
+  }
+  if (legacyClippingNoticePending) {
+    legacyClippingNoticePending = false;
+    const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+    {
+      RenderLock lock;
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_SAVED_HIGHLIGHTS_UNAVAILABLE), options, 1, 0,
+                                   [](int) {});
+    }
+    requestUpdate();
     return;
   }
   // A screen transition may be delayed while Bluetooth releases its radio.
@@ -1425,6 +1477,36 @@ void EpubReaderActivity::jumpToPercent(int percent) {
 }
 
 void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
+  if (sync.hasImagePosition) {
+    uint32_t crc = 0, size = 0;
+    TaskWatchdogYield watchdog;
+    if (sync.spineIndex < 0 || sync.spineIndex >= epub->getSpineItemsCount() ||
+        !epub->getItemContentIdentity(epub->getSpineItem(sync.spineIndex).href, crc, size,
+                                      [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); },
+                                      &watchdog) || crc != sync.imageChapterCrc || size != sync.imageChapterSize) {
+      const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
+      {
+        RenderLock lock;
+        loadFailurePopup.showMessage("", I18N.get(StrId::STR_IMAGE_PROGRESS_UNAVAILABLE), options, 1, 0, [](int) {});
+      }
+      requestUpdate();
+      return;
+    }
+    {
+      RenderLock lock;
+      clearDeferredReposition();
+      currentSpineIndex = cachedSpineIndex = sync.spineIndex;
+      nextPageNumber = std::max(0, sync.page);
+      if (sync.hasVisibleTextOffset) cachedVisibleTextOffset = sync.visibleTextOffset;
+      cachedImagePosition = ProgressFile::ImagePosition{sync.imageSourceOffset, sync.imageOccurrence, crc, size};
+      imageIdentitySpineIndex = sync.spineIndex;
+      imageIdentityCrc = crc;
+      imageIdentitySize = size;
+      section.reset();
+    }
+    requestUpdate();
+    return;
+  }
   if (sync.hasVisibleTextOffset && sync.spineIndex >= 0 && sync.spineIndex < epub->getSpineItemsCount()) {
     RenderLock lock;
     clearDeferredReposition();
@@ -2401,9 +2483,10 @@ void EpubReaderActivity::renderBook() {
           if (!started) {
             if (imageJump) pageReadFailed = true;
             LOG_ERR("ERS", "Failed to start section build");
+            const bool slotUnavailable = section->isSlotUnavailable();
             section.reset();
             buildPopupPending = false;
-            showBuildError();
+            showBuildError(slotUnavailable ? tr(STR_READING_CACHE_UNAVAILABLE) : nullptr);
             return;
           }
           // Consecutive image-only pages can share a text offset. If the last
@@ -2520,8 +2603,9 @@ void EpubReaderActivity::renderBook() {
   while (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
     if (!section->isBuilding() && !section->startBuild(renderSpec)) {
       LOG_ERR("ERS", "Failed to start partial extension build");
+      const bool slotUnavailable = section->isSlotUnavailable();
       section.reset();
-      showBuildError();
+      showBuildError(slotUnavailable ? tr(STR_READING_CACHE_UNAVAILABLE) : nullptr);
       return;
     }
     while (!section->isBuildComplete() && section->currentPage >= static_cast<int>(section->pageCount)) {
@@ -2748,7 +2832,9 @@ void EpubReaderActivity::renderBook() {
   }
 
   if (showBookmarkMessage) {
-    GUI.drawPopup(renderer, bookmarkRemoved ? tr(STR_BOOKMARK_REMOVED) : tr(STR_BOOKMARK_ADDED));
+    GUI.drawPopup(renderer, bookmarkUnavailable ? tr(STR_BOOKMARK_LOCATION_UNAVAILABLE)
+                            : bookmarkRemoved   ? tr(STR_BOOKMARK_REMOVED)
+                                                : tr(STR_BOOKMARK_ADDED));
   }
 
   if (showDictionaryMessage) {
@@ -2854,28 +2940,20 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
   const bool unanchoredImage =
       section && spineIndex == currentSpineIndex && currentPage == section->currentPage && currentPageUnanchoredImage;
   // Merely opening an ambiguous old image must not alter its original record.
-  // A deliberate turn to another page still records that page in legacy form.
+  // A later position must be source-anchored before it can replace that record.
   if (unanchoredImage && legacyProgressSize >= 4 && spineIndex == (legacyProgress[0] | (legacyProgress[1] << 8)) &&
       currentPage == (legacyProgress[2] | (legacyProgress[3] << 8)))
     return true;
+  // New section slots may be reused after a CSS generation change. Never
+  // create a progress record that only an unowned page number can interpret.
+  if (!offset || unanchoredImage) return false;
   if (legacyProgressSize && (legacyRebuildPending || !unanchoredImage)) {
     if (!ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) return false;
   }
   const bool saved =
       EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image, unanchoredImage);
   if (saved) {
-    if (unanchoredImage) {
-      legacyProgress[0] = spineIndex & 0xff;
-      legacyProgress[1] = (spineIndex >> 8) & 0xff;
-      legacyProgress[2] = currentPage & 0xff;
-      legacyProgress[3] = (currentPage >> 8) & 0xff;
-      legacyProgress[4] = pageCount & 0xff;
-      legacyProgress[5] = (pageCount >> 8) & 0xff;
-      for (unsigned i = 0; i < 4; ++i) legacyProgress[6 + i] = (*offset >> (8 * i)) & 0xff;
-      legacyProgressSize = 10;
-    } else {
-      legacyProgressSize = 0;
-    }
+    legacyProgressSize = 0;
     legacyRebuildPending = false;
   }
   // A failed replacement may have removed the old file. Retry even if the
@@ -3239,8 +3317,9 @@ int EpubReaderActivity::clippingAtPoint(const Page& page, const int x, const int
   int top, right, bottom, left;
   renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
   const int fontId = SETTINGS.getReaderFontId();
-  const uint32_t signature =
-      readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
+  // Legacy page ordinals have no CSS generation. Never use them to select
+  // or delete a clipping in a generation-bound layout.
+  const uint32_t signature = 0;
   uint16_t wordIndex = 0;
   for (const auto& element : page.elements) {
     if (element->getTag() != TAG_PageLine) continue;
@@ -3285,8 +3364,9 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
   const auto started = millis();
   size_t highlightedWords = 0;
   const uint16_t currentPage = static_cast<uint16_t>(section->currentPage);
-  const uint32_t layoutSignature =
-      readerRenderSpecSignature(SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight));
+  // The legacy 32-bit signature omitted CSS identity. Zero disallows its
+  // ordinal fallback while source-anchored highlights continue to work.
+  const uint32_t layoutSignature = 0;
   // Only legacy page-local clippings depend on the ordinal of every
   // positive-width word. Offset-anchored clippings can reject words before
   // asking the renderer for their width.
@@ -4499,12 +4579,16 @@ void EpubReaderActivity::loadCachedBookmarks() {
     return;
   }
 
-  BookmarkFile::load(epub->getPath(), cachedBookmarks);
+  bookmarkLoadUnavailable = BookmarkFile::load(epub->getPath(), cachedBookmarks) == BookmarkFile::LoadResult::Unavailable;
   updateBookmarkFlag();
 }
 
 void EpubReaderActivity::addBookmark() {
-  if (!section || !epub) return;
+  bookmarkUnavailable = false;
+  if (!section || !epub || bookmarkLoadUnavailable) {
+    bookmarkUnavailable = true;
+    return;
+  }
   LOG_DBG("ERS", "Toggle bookmark at spine %d, page %d", currentSpineIndex, section ? section->currentPage : -1);
   int currentPage;
   int pageCount;
@@ -4516,12 +4600,24 @@ void EpubReaderActivity::addBookmark() {
 
   SavedProgressPosition progress = ProgressMapper::toSavedProgress(epub, getCurrentPosition());
   const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, currentPage, pageCount);
+  const auto currentImage = currentImageSpineIndex == currentSpineIndex ? currentPageImagePosition : std::nullopt;
 
+  // Legacy page numbers have no layout identity. A matching page or
+  // percentage is insufficient evidence to delete a particular bookmark.
+  if (std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
+        return !b.hasImagePosition && !b.verifiedTextPosition &&
+               bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount, pageRange, currentImage, std::nullopt);
+      })) {
+    bookmarkUnavailable = true;
+    return;
+  }
   const size_t bookmarkCountBeforeToggle = cachedBookmarks.size();
   cachedBookmarks.erase(std::remove_if(cachedBookmarks.begin(), cachedBookmarks.end(),
                                        [&](const BookmarkEntry& b) {
+                                         const auto anchor = b.verifiedTextPosition && b.computedSpineIndex == currentSpineIndex
+                                             ? section->getPageForVisibleTextOffset(b.visibleTextOffset) : std::nullopt;
                                          return bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount,
-                                                                        pageRange);
+                                                                        pageRange, currentImage, anchor);
                                        }),
                         cachedBookmarks.end());
   if (cachedBookmarks.size() != bookmarkCountBeforeToggle) {
@@ -4544,9 +4640,25 @@ void EpubReaderActivity::addBookmark() {
         : (currentPage >= 0 && currentPage < section->pageCount)
             ? section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))
             : std::nullopt;
-    if (offset.has_value()) {
-      entry.visibleTextOffset = *offset;
-      entry.hasVisibleTextOffset = true;
+    // A visible-text offset alone cannot distinguish image-only pages.
+    if (!offset || currentPageUnanchoredImage) {
+      bookmarkUnavailable = true;
+      return;
+    }
+    entry.visibleTextOffset = *offset;
+    entry.hasVisibleTextOffset = true;
+    entry.verifiedTextPosition = !currentImage;
+    if (currentImage) {
+      auto page = section->loadPage(currentPage);
+      if (!page || !page->containsImageSourcePosition({currentImage->sourceOffset, currentImage->occurrence})) {
+        bookmarkUnavailable = true;
+        return;
+      }
+      entry.hasImagePosition = true;
+      entry.imageSourceOffset = currentImage->sourceOffset;
+      entry.imageOccurrence = currentImage->occurrence;
+      entry.imageChapterCrc = currentImage->chapterCrc;
+      entry.imageChapterSize = currentImage->chapterSize;
     }
     cachedBookmarks.insert(cachedBookmarks.begin(), entry);
     bookmarkRemoved = false;
@@ -4555,6 +4667,8 @@ void EpubReaderActivity::addBookmark() {
 
   if (!BookmarkFile::save(epub->getPath(), cachedBookmarks)) {
     LOG_ERR("ERS", "Failed to save bookmarks");
+    bookmarkUnavailable = true;
+    loadCachedBookmarks();
   }
   requestUpdate();
 }
@@ -4566,8 +4680,12 @@ void EpubReaderActivity::updateBookmarkFlag() {
   }
   const int pageCount = section->estimatedTotalPages();
   const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, section->currentPage, pageCount);
+  const auto currentImage = currentImageSpineIndex == currentSpineIndex ? currentPageImagePosition : std::nullopt;
   currentPageBookmarked = std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
-    return bookmarkMatchesProgress(b, currentSpineIndex, section->currentPage, pageCount, pageRange);
+    const auto anchor = b.verifiedTextPosition && b.computedSpineIndex == currentSpineIndex
+                            ? section->getPageForVisibleTextOffset(b.visibleTextOffset) : std::nullopt;
+    return (b.hasImagePosition || b.verifiedTextPosition) &&
+           bookmarkMatchesProgress(b, currentSpineIndex, section->currentPage, pageCount, pageRange, currentImage, anchor);
   });
 }
 

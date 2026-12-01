@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <utility>
 
@@ -19,6 +20,7 @@ class HalFile {
     return file_ != nullptr;
   }
 
+  inline static bool failNextRead = false;
   size_t position() const { return file_ ? static_cast<size_t>(std::ftell(file_)) : 0; }
 
   size_t size() const { return position() + static_cast<size_t>(available()); }
@@ -34,6 +36,10 @@ class HalFile {
 
   int read(void* buffer, size_t count) {
     if (!file_) return -1;
+    if (failNextRead) {
+      failNextRead = false;
+      return -1;
+    }
     return static_cast<int>(std::fread(buffer, 1, count, file_));
   }
 
@@ -70,6 +76,7 @@ class HalFile {
 
 class HalStorage {
  public:
+  class ExclusiveStorage {};
   static HalStorage& getInstance() {
     static HalStorage instance;
     return instance;
@@ -82,6 +89,12 @@ class HalStorage {
     return true;
   }
 
+  bool isPathDefinitelyAbsent(const std::string& path) const {
+    std::error_code error;
+    const auto p = std::filesystem::path(path);
+    if (!std::filesystem::is_directory(p.parent_path(), error) || error) return false;
+    return !std::filesystem::exists(p, error) && !error;
+  }
   bool remove(const char* path) { return std::remove(path) == 0; }
   bool rename(const char* from, const char* to) {
     if (from == failedRenameFrom_ && to == failedRenameTo_) {
@@ -98,6 +111,7 @@ class HalStorage {
 
   void clearFailures() {
     HalFile::failNextSync = false;
+    HalFile::failNextRead = false;
     failedRenameFrom_.clear();
     failedRenameTo_.clear();
   }

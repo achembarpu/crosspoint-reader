@@ -64,6 +64,10 @@ struct DerivedRoot {
 
 bool removeGeneratedChild(const char* name, bool isDir, void* context) {
   auto& directory = *static_cast<GeneratedDirectory*>(context);
+  // Old sections may be the only context for page-only progress, bookmarks or
+  // clippings. Removing the CSS generation causes new layouts to rebuild while
+  // preserving these bounded recovery files.
+  if (directory.sections) return true;
   if (isDir) return true;  // Preserve unknown user directories.
   const char* p = name;
   if (!directory.sections && !strncasecmp(p, ".tmp_", 5)) p += 5;
