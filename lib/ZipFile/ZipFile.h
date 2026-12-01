@@ -147,6 +147,21 @@ class ZipFile {
     index.scratchDirectory = &scratchDirectory;
     sizeIndex = &index;
   }
+  // At most 32 normalized exact ZIP member names, with no archive-sized index.
+  static constexpr size_t MAX_PROBE_MEMBERS = 32;
+  enum class MemberState : uint8_t { Missing, Found, Ambiguous };
+  enum class ProbeStatus : uint8_t { Complete, InvalidRequest, Unavailable };
+  struct MemberResult {
+    MemberState state = MemberState::Missing;
+    uint64_t uncompressedSize = 0;
+    uint32_t crc32 = 0;
+  };
+  // Results change only after the directory bounds/count, all names, matched
+  // metadata and close are checked. Unrelated extra payloads are skipped.
+  // Found reports central-directory metadata, not verified content bytes.
+  // No archive I/O or result pointers are needed when count is zero.
+  ProbeStatus probeMembers(const std::string_view* names, size_t count, MemberResult* results,
+                           void (*yield)(void*) = nullptr, void* yieldContext = nullptr);
   // Checked central-directory identity for a unique entry. Used to avoid
   // applying saved positions to a different chapter after book replacement.
   bool getContentIdentity(const char* filename, uint32_t& crc, uint32_t& size, void (*yield)(void*) = nullptr,

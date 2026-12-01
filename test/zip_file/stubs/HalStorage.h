@@ -100,6 +100,7 @@ constexpr int O_TRUNC = 8;
 
 class HalStorage {
  public:
+  class ExclusiveStorage {};
   static HalStorage& getInstance() {
     static HalStorage instance;
     return instance;

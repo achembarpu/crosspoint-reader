@@ -5,10 +5,12 @@
 #include <HalStorage.h>
 #include <InflateStream.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 struct ZipInflateCtx {
   HalFile* file = nullptr;
@@ -51,6 +53,17 @@ class CentralDirectoryReader {
 
   const uint8_t* header(bool previousRecordWasLarge, bool exactRead = false) {
     if (!ensure(CENTRAL_HEADER_BYTES, previousRecordWasLarge, exactRead)) return nullptr;
+    const uint8_t* result = buffer + offset;
+    advance(CENTRAL_HEADER_BYTES);
+    return result;
+  }
+
+  // Read a modest prefix for sparse long records, avoiding separate tiny
+  // reads for the fixed header and a short member name.
+  const uint8_t* headerWithPrefix(size_t prefix) {
+    if (pos > end || end - pos < CENTRAL_HEADER_BYTES) return nullptr;
+    const size_t wanted = std::min(prefix, end - pos);
+    if (!ensure(wanted, false, true)) return nullptr;
     const uint8_t* result = buffer + offset;
     advance(CENTRAL_HEADER_BYTES);
     return result;
@@ -646,6 +659,259 @@ bool ZipFile::getContentIdentity(const char* filename, uint32_t& crc, uint32_t& 
     pos = next;
   }
   return found;
+}
+
+namespace {
+constexpr size_t PROBE_BUFFER_BYTES = 256;
+constexpr uint32_t ZIP_END_SIGNATURE = 0x06054b50;
+constexpr uint32_t ZIP64_END_SIGNATURE = 0x06064b50;
+constexpr uint32_t ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
+
+uint64_t readProbeLe64(const uint8_t* bytes) {
+  return uint64_t(readLe32(bytes)) | (uint64_t(readLe32(bytes + 4)) << 32);
+}
+
+bool validProbeName(std::string_view name) {
+  if (name.empty() || name.size() > 255 || name.front() == '/' || name.back() == '/') return false;
+  size_t start = 0;
+  for (size_t i = 0; i <= name.size(); ++i) {
+    if (i != name.size() && name[i] != '/') {
+      const auto c = static_cast<uint8_t>(name[i]);
+      if (c < 0x20 || c == 0x7f || c == '\\') return false;
+      continue;
+    }
+    const auto part = name.substr(start, i - start);
+    if (part.empty() || part == "." || part == "..") return false;
+    start = i + 1;
+  }
+  return true;
+}
+
+struct ProbeDirectory {
+  size_t start = 0;
+  size_t end = 0;
+  uint64_t entries = 0;
+};
+
+// Locate the last EOCD whose comment ends at EOF. The bounded sliding window
+// supports the ZIP maximum comment length without a large stack allocation.
+bool readProbeDirectory(HalFile& file, uint8_t* buffer, ProbeDirectory& directory) {
+  const size_t size = file.size();
+  constexpr size_t endSize = 22;
+  if (size < endSize) return false;
+  if (!file.seek(size - endSize) || file.read(buffer, endSize) != static_cast<int>(endSize)) return false;
+  size_t eocd = size - endSize;
+  bool found = readLe32(buffer) == ZIP_END_SIGNATURE && readLe16(buffer + 20) == 0;
+  if (!found) {
+    const size_t limit = size > endSize + UINT16_MAX ? size - endSize - UINT16_MAX : 0;
+    size_t windowEnd = size;
+    while (true) {
+      const size_t start = windowEnd > PROBE_BUFFER_BYTES ? std::max(limit, windowEnd - PROBE_BUFFER_BYTES) : limit;
+      const size_t bytes = windowEnd - start;
+      if (!file.seek(start) || file.read(buffer, bytes) != static_cast<int>(bytes)) return false;
+      if (bytes >= endSize) {
+        for (size_t i = bytes - endSize + 1; i-- > 0;) {
+          if (readLe32(buffer + i) == ZIP_END_SIGNATURE && start + i + endSize + readLe16(buffer + i + 20) == size) {
+            eocd = start + i;
+            memmove(buffer, buffer + i, endSize);
+            found = true;
+            break;
+          }
+        }
+      }
+      if (found || start == limit) break;
+      windowEnd = start + endSize - 1;
+    }
+  }
+  if (!found || readLe16(buffer + 4) || readLe16(buffer + 6) ||
+      readLe16(buffer + 8) != readLe16(buffer + 10)) return false;
+  const uint16_t entries16 = readLe16(buffer + 10);
+  const uint32_t size32 = readLe32(buffer + 12), start32 = readLe32(buffer + 16);
+  uint64_t entries = entries16, centralSize = size32, centralStart = start32;
+  uint64_t centralEnd = uint64_t(start32) + size32;
+  // Exactly 65,535 entries can be a valid ZIP32 archive. The full scan
+  // distinguishes it from an omitted ZIP64 record with a larger count.
+  const bool needs64 = size32 == UINT32_MAX || start32 == UINT32_MAX;
+  if (needs64 || centralEnd != eocd) {
+    constexpr size_t locatorSize = 20, zip64Size = 56;
+    if (eocd < locatorSize || !file.seek(eocd - locatorSize) ||
+        file.read(buffer, locatorSize) != static_cast<int>(locatorSize) ||
+        readLe32(buffer) != ZIP64_LOCATOR_SIGNATURE || readLe32(buffer + 4) != 0 || readLe32(buffer + 16) != 1)
+      return false;
+    const uint64_t zip64Offset = readProbeLe64(buffer + 8), locatorOffset = eocd - locatorSize;
+    if (zip64Offset > SIZE_MAX || zip64Offset > locatorOffset || locatorOffset - zip64Offset < zip64Size ||
+        !file.seek(static_cast<size_t>(zip64Offset)) || file.read(buffer, zip64Size) != static_cast<int>(zip64Size) ||
+        readLe32(buffer) != ZIP64_END_SIGNATURE || readProbeLe64(buffer + 4) < zip64Size - 12 ||
+        readProbeLe64(buffer + 4) != locatorOffset - zip64Offset - 12 ||
+        readLe32(buffer + 16) || readLe32(buffer + 20) || readProbeLe64(buffer + 24) != readProbeLe64(buffer + 32))
+      return false;
+    entries = readProbeLe64(buffer + 32);
+    centralSize = readProbeLe64(buffer + 40);
+    centralStart = readProbeLe64(buffer + 48);
+    if ((entries16 != UINT16_MAX && entries != entries16) || (size32 != UINT32_MAX && centralSize != size32) ||
+        (start32 != UINT32_MAX && centralStart != start32) || centralStart > UINT64_MAX - centralSize)
+      return false;
+    centralEnd = centralStart + centralSize;
+    if (centralEnd != zip64Offset) return false;
+  }
+  if (centralStart > SIZE_MAX || centralEnd > SIZE_MAX || centralEnd > size || entries > centralSize / CENTRAL_HEADER_BYTES)
+    return false;
+  directory = {static_cast<size_t>(centralStart), static_cast<size_t>(centralEnd), entries};
+  return true;
+}
+
+struct ProbeWork {
+  uint64_t hash = 0;
+  ZipFile::MemberResult result{};
+};
+struct ProbeScratch {
+  ProbeWork requests[ZipFile::MAX_PROBE_MEMBERS]{};
+  uint8_t buffer[PROBE_BUFFER_BYTES]{};
+  std::optional<CentralDirectoryReader<PROBE_BUFFER_BYTES>> reader;
+};
+}  // namespace
+
+ZipFile::ProbeStatus ZipFile::probeMembers(const std::string_view* names, size_t count, MemberResult* results,
+                                           void (*yield)(void*), void* yieldContext) {
+  if (!count) return ProbeStatus::Complete;
+  if (!names || !results || count > MAX_PROBE_MEMBERS) return ProbeStatus::InvalidRequest;
+  for (size_t i = 0; i < count; ++i) if (!validProbeName(names[i])) return ProbeStatus::InvalidRequest;
+  auto scratch = makeUniqueNoThrow<ProbeScratch>();
+  if (!scratch) return ProbeStatus::Unavailable;
+  for (size_t i = 0; i < count; ++i) scratch->requests[i].hash = fnvHash64(names[i].data(), names[i].size());
+
+  HalStorage::ExclusiveStorage storageLock;
+  HalFile source;
+  if (!Storage.openFileForRead("ZIP", filePath, source)) return ProbeStatus::Unavailable;
+  const auto scan = [&]() -> bool {
+    ProbeDirectory directory;
+    if (!readProbeDirectory(source, scratch->buffer, directory)) return false;
+    scratch->reader.emplace(source, directory.start, directory.end);
+    auto& reader = *scratch->reader;
+    size_t offset = directory.start;
+    uint64_t entries = 0;
+    bool previousCompact = false, readAhead = false;
+    while (offset < directory.end) {
+      if (yield) yield(yieldContext);
+      if (directory.end - offset < CENTRAL_HEADER_BYTES) {
+        uint8_t signature[6];
+        if (directory.end - offset < sizeof(signature) || !source.seek(offset) ||
+            source.read(signature, sizeof(signature)) != static_cast<int>(sizeof(signature)) ||
+            readLe32(signature) != CENTRAL_DIGITAL_SIGNATURE ||
+            uint64_t(offset) + sizeof(signature) + readLe16(signature + 4) != directory.end) return false;
+        offset = directory.end;
+        break;
+      }
+      const uint8_t* header = previousCompact ? reader.header(false, !readAhead) : reader.headerWithPrefix(64);
+      if (!header) return false;
+      const uint32_t signature = readLe32(header);
+      if (signature == CENTRAL_DIGITAL_SIGNATURE) {
+        if (uint64_t(offset) + 6 + readLe16(header + 4) != directory.end) return false;
+        offset = directory.end;
+        break;
+      }
+      if (signature != CENTRAL_HEADER_SIGNATURE || ++entries > directory.entries) return false;
+      const size_t nameLen = readLe16(header + 28), extraLen = readLe16(header + 30), commentLen = readLe16(header + 32);
+      const uint64_t recordSize = CENTRAL_HEADER_BYTES + nameLen + extraLen + commentLen;
+      if (recordSize > directory.end - offset) return false;
+      const uint32_t crc = readLe32(header + 16);
+      const uint32_t compressed32 = readLe32(header + 20), uncompressed32 = readLe32(header + 24);
+      const uint16_t disk16 = readLe16(header + 34);
+      const uint32_t local32 = readLe32(header + 42);
+      const bool compact = recordSize < PROBE_BUFFER_BYTES;
+      readAhead = previousCompact && compact;
+      previousCompact = compact;
+      uint32_t matches = 0;
+      bool possibleName = false;
+      for (size_t i = 0; i < count; ++i) possibleName |= names[i].size() == nameLen;
+      bool haveFirstExtra = false;
+      uint16_t firstTag = 0, firstLength = 0;
+      if (possibleName) {
+        // Batch a matching-length name and the first extra header without
+        // reading a potentially large extra payload.
+        haveFirstExtra = extraLen >= 4 && nameLen + 4 <= PROBE_BUFFER_BYTES;
+        const uint8_t* name = reader.name(nameLen + (haveFirstExtra ? 4 : 0), !readAhead);
+        if (!name) return false;
+        const uint64_t hash = fnvHash64(reinterpret_cast<const char*>(name), nameLen);
+        for (size_t i = 0; i < count; ++i)
+          if (names[i].size() == nameLen && scratch->requests[i].hash == hash &&
+              memcmp(name, names[i].data(), nameLen) == 0) matches |= uint32_t(1) << i;
+        if (haveFirstExtra) {
+          firstTag = readLe16(name + nameLen);
+          firstLength = readLe16(name + nameLen + 2);
+        }
+      } else {
+        reader.advance(nameLen);
+      }
+      if (!matches) {
+        // Header bounds already prove the next record position; unrelated
+        // extra payload cannot change this entry's name or create a match.
+        reader.advance(extraLen - (haveFirstExtra ? 4 : 0));
+        reader.advance(commentLen);
+        offset += static_cast<size_t>(recordSize);
+        continue;
+      }
+      uint64_t uncompressed = uncompressed32, compressed = compressed32, local = local32, disk = disk16;
+      bool zip64Seen = false;
+      size_t remaining = extraLen;
+      while (remaining) {
+        if (remaining < 4) return false;
+        uint16_t tag = firstTag, length = firstLength;
+        if (haveFirstExtra) {
+          haveFirstExtra = false;
+        } else {
+          const uint8_t* field = reader.name(4, true);
+          if (!field) return false;
+          tag = readLe16(field);
+          length = readLe16(field + 2);
+        }
+        remaining -= 4;
+        if (length > remaining) return false;
+        size_t used = 0;
+        if (tag == 1) {
+          if (zip64Seen) return false;
+          zip64Seen = true;
+          const auto read64 = [&](uint64_t& value) {
+            if (length - used < 8) return false;
+            const uint8_t* data = reader.name(8, true);
+            if (!data) return false;
+            value = readProbeLe64(data);
+            used += 8;
+            return true;
+          };
+          if ((uncompressed32 == UINT32_MAX && !read64(uncompressed)) ||
+              (compressed32 == UINT32_MAX && !read64(compressed)) ||
+              (local32 == UINT32_MAX && !read64(local))) return false;
+          if (disk16 == UINT16_MAX) {
+            if (length - used < 4) return false;
+            const uint8_t* data = reader.name(4, true);
+            if (!data) return false;
+            disk = readLe32(data);
+            used += 4;
+          }
+        }
+        reader.advance(length - used);
+        remaining -= length;
+      }
+      if ((uncompressed32 == UINT32_MAX || compressed32 == UINT32_MAX || local32 == UINT32_MAX ||
+           disk16 == UINT16_MAX) && !zip64Seen) return false;
+      if (disk || local >= directory.start || compressed > directory.start - local) return false;
+      for (size_t i = 0; i < count; ++i) {
+        if (!(matches & (uint32_t(1) << i))) continue;
+        auto& result = scratch->requests[i].result;
+        if (result.state == MemberState::Missing) result = {MemberState::Found, uncompressed, crc};
+        else result = {MemberState::Ambiguous, 0, 0};
+      }
+      reader.advance(commentLen);
+      offset += static_cast<size_t>(recordSize);
+    }
+    return entries == directory.entries && offset == directory.end;
+  };
+  const bool complete = scan();
+  const bool closed = source.close();
+  if (!complete || !closed) return ProbeStatus::Unavailable;
+  for (size_t i = 0; i < count; ++i) results[i] = scratch->requests[i].result;
+  return ProbeStatus::Complete;
 }
 
 bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
