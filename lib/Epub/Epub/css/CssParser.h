@@ -153,6 +153,9 @@ class CssParser {
    */
   void clear() {
     entries_.reset();
+    sourceOrder_.reset();
+    sourceOrderCapacity_ = 0;
+    nextSourceOrder_ = 0;
     selectorPool_.reset();
     stylePool_.reset();
     entryCount_ = entryCapacity_ = 0;
@@ -228,6 +231,11 @@ class CssParser {
   // Bounded flat storage keeps every growth operation fallible and avoids the
   // throwing node allocations used by std::unordered_map.
   std::unique_ptr<SelectorEntry[]> entries_;
+  // Allocated only after the first coalesced publisher rule. Before then,
+  // selector offsets already encode source order.
+  std::unique_ptr<uint32_t[]> sourceOrder_;
+  uint16_t sourceOrderCapacity_ = 0;
+  uint32_t nextSourceOrder_ = 0;
   std::unique_ptr<char[]> selectorPool_;
   std::unique_ptr<CssStyle[]> stylePool_;
   uint16_t entryCount_ = 0;
@@ -259,6 +267,12 @@ class CssParser {
                                          bool prefixOnly = false) const;
   [[nodiscard]] size_t lowerBound(const KeyPieces& key, bool& exact) const;
   [[nodiscard]] std::string_view selectorAt(size_t index) const;
+  [[nodiscard]] uint32_t sourceOrderAt(size_t index) const {
+    return sourceOrder_ ? sourceOrder_[index] : entries_[index].offset;
+  }
+  PoolResult ensureSourceOrderCapacity(size_t needed);
+  __attribute__((noinline)) void findEquivalentRule(const KeyPieces& key, const CssStyle& style, size_t position,
+                                                    size_t& latest, size_t& duplicate) const;
   RuleInsertResult insertOrMerge(const KeyPieces& key, const CssStyle& style);
   void noteRuleShape(std::string_view storedKey);
   PoolResult ensureEntryCapacity(size_t needed);

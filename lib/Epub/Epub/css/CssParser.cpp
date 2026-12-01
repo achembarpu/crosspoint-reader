@@ -665,6 +665,18 @@ CssParser::PoolResult CssParser::ensureEntryCapacity(const size_t needed) {
   return PoolResult::Ready;
 }
 
+CssParser::PoolResult CssParser::ensureSourceOrderCapacity(const size_t needed) {
+  if (sourceOrder_ && needed <= sourceOrderCapacity_) return PoolResult::Ready;
+  auto grown = makeUniqueNoThrow<uint32_t[]>(needed);
+  if (!grown) return PoolResult::OutOfMemory;
+  for (size_t i = 0; i < entryCount_; ++i)
+    grown[i] = sourceOrder_ ? sourceOrder_[i] : entries_[i].offset;
+  if (!sourceOrder_) nextSourceOrder_ = selectorPoolSize_;
+  sourceOrder_ = std::move(grown);
+  sourceOrderCapacity_ = static_cast<uint16_t>(needed);
+  return PoolResult::Ready;
+}
+
 CssParser::PoolResult CssParser::ensureSelectorPoolCapacity(const size_t needed) {
   if (needed <= selectorPoolCapacity_) return PoolResult::Ready;
   if (needed > SELECTOR_POOL_CAP) return PoolResult::Limit;
@@ -744,18 +756,44 @@ void CssParser::noteRuleShape(const std::string_view storedKey) {
   hasFirstLetterRules_ = hasFirstLetterRules_ || subject.find(':') != std::string_view::npos;
 }
 
+void CssParser::findEquivalentRule(const KeyPieces& key, const CssStyle& style, const size_t position,
+                                   size_t& latest, size_t& duplicate) const {
+  latest = position;
+  duplicate = entryCount_;
+  uint8_t expected[STYLE_WIRE_BYTES];
+  encodeStyleWire(style, expected);
+  for (size_t i = position; i < entryCount_ && compareEntryToPieces(entries_[i], key) == 0; ++i) {
+    if (sourceOrder_ && sourceOrder_[i] > sourceOrder_[latest]) latest = i;
+    if (duplicate != entryCount_) continue;
+    const CssStyle& candidate = stylePool_[entries_[i].styleIndex];
+    if (candidate.defined.fontFamily != style.defined.fontFamily || candidate.fontFamily != style.fontFamily ||
+        candidate.fontFamilyChoice != style.fontFamilyChoice) continue;
+    uint8_t actual[STYLE_WIRE_BYTES];
+    encodeStyleWire(candidate, actual);
+    if (memcmp(expected, actual, STYLE_WIRE_BYTES) == 0) {
+      duplicate = i;
+      if (!sourceOrder_) break; // The index is newest-first before deferred ordering starts.
+    }
+  }
+}
+
 CssParser::RuleInsertResult CssParser::insertOrMerge(const KeyPieces& key, const CssStyle& style) {
   bool exact = false;
   const size_t position = lowerBound(key, exact);
+  size_t latest = position, duplicate = entryCount_;
+  const bool wasAdjacent = exact && !sourceOrder_ &&
+                           entries_[position].offset + entries_[position].length == selectorPoolSize_;
+  if (collectPublisherFonts_ && exact && !wasAdjacent)
+    findEquivalentRule(key, style, position, latest, duplicate);
+
   // Only adjacent rules can merge without moving older declarations past other selectors.
-  if (exact && entries_[position].offset + entries_[position].length == selectorPoolSize_) {
-    const uint16_t currentStyleIndex = entries_[position].styleIndex;
+  if (exact && (sourceOrder_ ? sourceOrder_[latest] == nextSourceOrder_ : wasAdjacent)) {
+    const uint16_t currentStyleIndex = entries_[latest].styleIndex;
     CssStyle merged = stylePool_[currentStyleIndex];
     merged.applyOver(style);
-
     bool styleIsShared = false;
     for (uint16_t i = 0; i < entryCount_; ++i) {
-      if (i != position && entries_[i].styleIndex == currentStyleIndex) {
+      if (i != latest && entries_[i].styleIndex == currentStyleIndex) {
         styleIsShared = true;
         break;
       }
@@ -764,18 +802,30 @@ CssParser::RuleInsertResult CssParser::insertOrMerge(const KeyPieces& key, const
       stylePool_[currentStyleIndex] = merged;
       return RuleInsertResult::Merged;
     }
-
     uint16_t styleIndex = 0;
     const PoolResult result = internStyle(merged, styleIndex);
     if (result == PoolResult::Limit) return RuleInsertResult::Limit;
     if (result == PoolResult::OutOfMemory) return RuleInsertResult::OutOfMemory;
-    entries_[position].styleIndex = styleIndex;
+    entries_[latest].styleIndex = styleIndex;
+    return RuleInsertResult::Merged;
+  }
+
+  // An identical later declaration subsumes its earlier copy. The ordinal is
+  // updated in place; equal-key entries need not be reordered on each repeat.
+  if (duplicate != entryCount_) {
+    if (ensureSourceOrderCapacity(entryCapacity_) == PoolResult::OutOfMemory) return RuleInsertResult::OutOfMemory;
+    if (nextSourceOrder_ == UINT32_MAX) return RuleInsertResult::Limit;
+    sourceOrder_[duplicate] = ++nextSourceOrder_;
     return RuleInsertResult::Merged;
   }
 
   const PoolResult entryResult = ensureEntryCapacity(static_cast<size_t>(entryCount_) + 1);
   if (entryResult == PoolResult::Limit) return RuleInsertResult::Limit;
   if (entryResult == PoolResult::OutOfMemory) return RuleInsertResult::OutOfMemory;
+  if (sourceOrder_) {
+    if (ensureSourceOrderCapacity(entryCapacity_) == PoolResult::OutOfMemory) return RuleInsertResult::OutOfMemory;
+    if (nextSourceOrder_ == UINT32_MAX) return RuleInsertResult::Limit;
+  }
 
   const size_t requiredSelectorBytes = static_cast<size_t>(selectorPoolSize_) + key.length;
   const PoolResult selectorResult = ensureSelectorPoolCapacity(requiredSelectorBytes);
@@ -796,6 +846,11 @@ CssParser::RuleInsertResult CssParser::insertOrMerge(const KeyPieces& key, const
 
   SelectorEntry* entries = entries_.get();
   memmove(entries + position + 1, entries + position, (entryCount_ - position) * sizeof(SelectorEntry));
+  if (sourceOrder_) {
+    memmove(sourceOrder_.get() + position + 1, sourceOrder_.get() + position,
+            (entryCount_ - position) * sizeof(uint32_t));
+    sourceOrder_[position] = ++nextSourceOrder_;
+  }
   entries[position] = {selectorOffset, styleIndex, static_cast<uint16_t>(key.length)};
   ++entryCount_;
   noteRuleShape(selectorAt(position));
@@ -1853,7 +1908,7 @@ CssStyle CssParser::resolveStyle(const std::string_view tagName, const std::stri
   // Selector text is appended in source order, including across stylesheets.
   const auto precedes = [this](const Match& a, const Match& b) {
     return a.specificity < b.specificity ||
-           (a.specificity == b.specificity && entries_[a.entryIndex].offset < entries_[b.entryIndex].offset);
+           (a.specificity == b.specificity && sourceOrderAt(a.entryIndex) < sourceOrderAt(b.entryIndex));
   };
   const auto addMatch = [&](const uint32_t specificity, const uint16_t entryIndex) {
     const Match match{specificity, entryIndex};
@@ -2290,7 +2345,7 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
   }
   if (writtenRules > 1) {
     std::sort(sourceOrder.get(), sourceOrder.get() + writtenRules,
-              [this](const uint16_t a, const uint16_t b) { return entries_[a].offset < entries_[b].offset; });
+              [this](const uint16_t a, const uint16_t b) { return sourceOrderAt(a) < sourceOrderAt(b); });
   }
 
   HalStorage::ExclusiveStorage storageLock;

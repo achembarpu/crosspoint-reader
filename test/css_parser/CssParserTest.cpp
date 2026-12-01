@@ -1864,6 +1864,132 @@ TEST_F(CssParserTest, PublisherFaceCoalescingKeepsDistinctBasesAndRuleOrder) {
   EXPECT_EQ(parser.resolveStyle("p", "").fontWeight, CssFontWeight::Bold);
 }
 
+TEST_F(CssParserTest, RepeatedPublisherStylesheetsPreserveCascadeWithoutExhaustingRules) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& css = *static_cast<const std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(css.data()), css.size());
+  };
+  std::string css = "@font-face { font-family: A; src: url(font.ttf); }";
+  for (int i = 0; i < 16; ++i)
+    css += ".c" + std::to_string(i) + " { font-family: A; font-weight: bold; }";
+  for (int i = 0; i < 100; ++i)
+    ASSERT_EQ(parser.loadFromChunks(producer, &css, "same/"), CssParser::ParseResult::Complete) << i;
+  EXPECT_EQ(parser.ruleCount(), 16u);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  EXPECT_EQ(parser.publisherFonts()->faceCount(), 1);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 16u);
+  EXPECT_EQ(parser.resolveStyle("p", "c1").fontWeight, CssFontWeight::Bold);
+}
+
+TEST_F(CssParserTest, RepeatedIdenticalPublisherRuleMovesAfterConflictingSelector) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".a { font-weight: bold; } .b { font-weight: normal; } .a { font-weight: bold; }"),
+            CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 2u);
+  EXPECT_EQ(parser.resolveStyle("p", "a b").fontWeight, CssFontWeight::Bold);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.resolveStyle("p", "a b").fontWeight, CssFontWeight::Bold);
+}
+
+TEST_F(CssParserTest, PublisherRuleCoalescingMatchesUncoalescedCascade) {
+  const char* selectors[] = {"p", ".a", ".b", "p.a", ".a.b", "div p", ".outer p", "p.a:first-letter"};
+  const char* declarations[] = {"font-weight:bold", "font-weight:normal", "font-style:italic", "font-style:normal",
+                                "text-align:left", "text-align:right", "font-weight:bold;font-style:italic"};
+  uint32_t random = 0x7e813a51;
+  const auto next = [&]() { random = random * 1664525u + 1013904223u; return random; };
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& css = *static_cast<const std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(css.data()), css.size());
+  };
+  for (int trial = 0; trial < 200; ++trial) {
+    std::string css;
+    for (int i = 0; i < 80; ++i)
+      css += std::string(selectors[next() % 8]) + "{" + declarations[(next() >> 8) % 7] + "}";
+    CssParser baseline(cachePath()), compact(cachePath());
+    compact.enablePublisherFontCollection();
+    ASSERT_EQ(baseline.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+    ASSERT_EQ(compact.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+    const CssAncestor ancestors[] = {CssParser::makeAncestor("div", "outer", "")};
+    for (const char* classes : {"", "a", "b", "a b"}) {
+      for (bool first : {false, true}) {
+        const auto expected = baseline.resolveStyle("p", classes, "", ancestors, 1, first);
+        const auto actual = compact.resolveStyle("p", classes, "", ancestors, 1, first);
+        EXPECT_EQ(actual.hasFontWeight(), expected.hasFontWeight()) << trial;
+        EXPECT_EQ(actual.fontWeight, expected.fontWeight) << trial;
+        EXPECT_EQ(actual.hasFontStyle(), expected.hasFontStyle()) << trial;
+        EXPECT_EQ(actual.fontStyle, expected.fontStyle) << trial;
+        EXPECT_EQ(actual.hasTextAlign(), expected.hasTextAlign()) << trial;
+        EXPECT_EQ(actual.textAlign, expected.textAlign) << trial;
+      }
+    }
+  }
+}
+
+TEST_F(CssParserTest, RepeatedPublisherRuleCanMoveAtRuleCapacity) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& css = *static_cast<const std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(css.data()), css.size());
+  };
+  std::string css;
+  for (int i = 0; i < 1500; ++i) css += ".c" + std::to_string(i) + "{font-weight:bold;}";
+  ASSERT_EQ(parser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  ASSERT_EQ(parser.ruleCount(), 1500u);
+  std::string repeated = ".c0{font-weight:bold;}";
+  EXPECT_EQ(parser.loadFromChunks(producer, &repeated), CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 1500u);
+  EXPECT_EQ(parser.resolveStyle("p", "c0").fontWeight, CssFontWeight::Bold);
+  EXPECT_EQ(parser.resolveStyle("p", "c1499").fontWeight, CssFontWeight::Bold);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 1500u);
+  EXPECT_EQ(parser.resolveStyle("p", "c0").fontWeight, CssFontWeight::Bold);
+  EXPECT_EQ(parser.resolveStyle("p", "c1499").fontWeight, CssFontWeight::Bold);
+}
+
+TEST_F(CssParserTest, MovedPublisherRuleStillMergesAdjacentDeclarationsAndReloads) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".a{font-weight:bold}.b{font-style:italic}.a{font-weight:normal}"
+                            ".c{font-style:normal}.a{font-weight:bold}.a{font-style:italic}"),
+            CssParser::ParseResult::Complete);
+  const auto expected = parser.resolveStyle("p", "a");
+  EXPECT_EQ(expected.fontWeight, CssFontWeight::Bold);
+  EXPECT_EQ(expected.fontStyle, CssFontStyle::Italic);
+  ASSERT_TRUE(parser.saveToCache(true));
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  const auto actual = parser.resolveStyle("p", "a");
+  EXPECT_EQ(actual.fontWeight, CssFontWeight::Bold);
+  EXPECT_EQ(actual.fontStyle, CssFontStyle::Italic);
+}
+
+TEST_F(CssParserTest, PublisherRuleCoalescingComparesCollidingSelectorBytesExactly) {
+  // These synthetic class names share the parser's FNV-1a 32-bit hash.
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser, ".afcatowjo{font-weight:bold}.emevvljcx{font-weight:bold}"
+                            ".afcatowjo{font-weight:bold}"), CssParser::ParseResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 2u);
+  EXPECT_EQ(parser.resolveStyle("p", "afcatowjo").fontWeight, CssFontWeight::Bold);
+  EXPECT_EQ(parser.resolveStyle("p", "emevvljcx").fontWeight, CssFontWeight::Bold);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.ruleCount(), 2u);
+}
+
 TEST_F(CssParserTest, PublisherFaceNumericWeightSurvivesCacheRoundTrip) {
   CssParser parser(cachePath());
   parser.enablePublisherFontCollection();
