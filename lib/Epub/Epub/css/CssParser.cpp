@@ -1935,9 +1935,10 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
     if (!writeOk) break;
   }
 
-  // A synced stage is promoted only through the durable checked receipt.
-  if (!writeOk || !file.seek(CSS_PREFIX_BYTES) || file.write(&checksum, sizeof(checksum)) != sizeof(checksum) ||
-      !file.sync() || !file.close()) {
+  // Publish only after the temporary cache is on storage. A failed sync
+  // leaves the previous CSS cache and its associated layouts untouched.
+  if (!writeOk || !file.sync() || !file.close()) {
+    LOG_ERR("CSS", "Failed to write temporary CSS cache");
     file.close();
     return false;
   }

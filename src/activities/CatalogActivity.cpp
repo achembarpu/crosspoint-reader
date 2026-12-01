@@ -20,9 +20,8 @@ void CatalogActivity::onEnter() {
 }
 
 void CatalogActivity::fail(const StrId message, const std::string& detail) {
-  state = State::ERROR;
-  // One assignment: a render may read errorMessage once the state is ERROR.
   errorMessage = detail.empty() ? std::string(I18N.get(message)) : std::string(I18N.get(message)) + " (" + detail + ")";
+  state = State::ERROR;
   requestUpdate();
 }
 
@@ -124,6 +123,7 @@ void CatalogActivity::beginDownload(const std::string& title) {
   state = State::DOWNLOADING;
   statusMessage = title;
   downloadProgress = downloadTotal = 0;
+  lastDownloadStatus = 0;
   cancelDownload = goHomeAfterCancel = false;
   requestUpdate(true);
 }

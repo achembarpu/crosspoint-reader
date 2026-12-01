@@ -743,6 +743,13 @@ void setup() {
   silentRebootPayload = 0;
 
   gpio.begin();
+  if (isSilentReboot) {
+    // Recovery screens can return from setup before the normal input reset.
+    gpio.update();
+    delay(10);
+    gpio.update();
+    wakePowerReleasePending = isPowerGestureHeld();
+  }
   powerManager.begin();
 
   // Board TX-power ceiling. It can only be set once WiFi has started, so it is
@@ -1055,6 +1062,12 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+
+  // Consume the wake/restart release before recovery or USB activity dispatch.
+  if (wakePowerReleasePending && !isPowerGestureHeld()) {
+    wakePowerReleasePending = false;
+    return;
+  }
 
   if (transferadmission::needsRecovery()) {
     ESP.restart();
@@ -1437,6 +1450,9 @@ void loop() {
       delay(10);
       return;
     }
+#if FREEINK_DEVICE_EEGO_A4
+    display.controllerIdle();
+#endif
     skipLoopDelay = activityManager.skipLoopDelay();
   }
 

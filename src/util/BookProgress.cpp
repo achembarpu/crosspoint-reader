@@ -28,18 +28,12 @@ int loadBookProgress(const std::string& path) {
     }
     uint8_t data[ProgressFile::EPUB_IMAGE_PROGRESS_SIZE]{};
     if (ProgressFile::read(epub->getCachePath(), data, size) != ProgressFile::ReadResult::Loaded) return -1;
-    if (!epub->load(false, true)) return -1;
     const int spine = data[0] | (data[1] << 8);
     const int page = data[2] | (data[3] << 8);
     const int total = size >= 6 ? data[4] | (data[5] << 8) : 0;
-    uint32_t before, through, bookSize, first;
-    uint16_t spineCount = 0;
-    if (!BookMetadataCache::readProgressSizes(cache, spine, before, through, bookSize, first, &spineCount)) return -1;
-    if (Txt::isTxtOrMd(path) && !Txt::validateCache(path, cache, first)) return -1;
-    // Measured at the page end, like the reader. Only the end-of-book position (spine == count) reads 100%.
-    const float fraction = total > 0 && page != UINT16_MAX ? std::clamp(float(page + 1) / total, 0.0f, 1.0f) : 0;
-    const float progress = (float(before) + fraction * float(through - before)) / float(bookSize);
-    return spine == spineCount ? 100 : std::clamp(static_cast<int>(progress * 100 + 0.5f), 0, 99);
+    const float fraction = total > 0 && page != UINT16_MAX ? std::clamp(float(page) / total, 0.0f, 1.0f) : 0;
+    int percent = -1;
+    return epub->readCachedProgress(spine, fraction, percent) ? percent : -1;
   }
   if (FsHelpers::hasXtcExtension(path)) {
     auto xtc = makeUniqueNoThrow<Xtc>(path, "/.crosspoint");

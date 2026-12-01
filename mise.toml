@@ -39,12 +39,27 @@ run = "python3 tools/picco/test_transfer_recovery_gate.py"
 [tasks.test-transfer-e2e]
 description = "Exercise uploads and reading progress in the Picco simulator"
 depends = ["build-sim"]
-run = "python3 tools/picco/test_transfer_e2e.py"
+run = "node --test test/test_plugin_fetch_range.cjs && python3 tools/picco/test_transfer_e2e.py"
 
 [tasks.test-opds-download-auth]
 description = "Exercise OPDS download authentication and destination protection"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_opds_download_auth.py"
+
+[tasks.test-opds-feed-redirect]
+description = "Exercise OPDS feed authentication errors and redirects"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_opds_feed_redirect.py"
+
+[tasks.test-plugin-browser]
+description = "Exercise plugin browser navigation and simulator discovery"
+depends = ["build-sim"]
+run = "node --test test/test_webui_plugin_navigation.cjs && python3 tools/picco/test_plugin_browser.py"
+
+[tasks.test-dictionary-settings]
+description = "Check dictionary discovery in Reader settings"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_dictionary_settings_scan.py"
 
 [tasks.test-book-move]
 description = "Exercise reading state during interrupted book moves in the Picco simulator"
@@ -110,7 +125,15 @@ run = "python3 tools/picco/test_developer_settings_web.py"
 
 [tasks.test-host]
 description = "Build and run the upstream host tests"
-run = "cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host -j 4 && ctest --test-dir build/host --output-on-failure -j 4"
+run = '''
+set -eu
+test_tmp="$(mktemp -d "${TMPDIR:-/tmp}/crosspoint-host.XXXXXXXX")"
+trap 'rm -rf "$test_tmp"' EXIT
+export TMPDIR="$test_tmp"
+cmake -S test -B build/host -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host -j 4
+ctest --test-dir build/host --output-on-failure -j 4
+'''
 
 [tasks.test-font-manifest]
 description = "Test font catalog streaming and failure handling after a Picco build"

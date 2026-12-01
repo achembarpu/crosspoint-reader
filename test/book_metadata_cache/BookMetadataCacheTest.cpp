@@ -626,6 +626,50 @@ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedString
               targetedAllocations);
 }
 
+TEST(BookMetadataCacheReader, RemovesSoftHyphensFromNewAndExistingTocTitles) {
+  const std::string dir = cacheDir();
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::string legacy =
+      "Ca\xC2\xAD"
+      "fe\xC2\xAD\xCC\x81";
+  const std::string placeholder(legacy.size(), 'X');
+  const std::string expected = "Caf\xC3\xA9";
+  zipEntrySizes.clear();
+  zipEntrySizes[chapterHref(0)] = 1000;
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  writer.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+  writer.createTocEntry(legacy, chapterHref(0), "", 1);
+  writer.createTocEntry(placeholder, chapterHref(0), "", 1);
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+
+  // Model a v10 cache written before this fix without changing its offsets.
+  const auto path = std::filesystem::path(dir) / "book.bin";
+  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+  ASSERT_TRUE(file);
+  const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  const auto pos = bytes.find(placeholder);
+  ASSERT_NE(pos, std::string::npos);
+  ASSERT_EQ(bytes.find(placeholder, pos + 1), std::string::npos);
+  file.clear();
+  file.seekp(static_cast<std::streamoff>(pos));
+  file.write(legacy.data(), static_cast<std::streamsize>(legacy.size()));
+  file.close();
+
+  BookMetadataCache cache(dir);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(cache.getTocTitle(i), expected);
+    EXPECT_EQ(cache.getTocEntry(i).title, expected);
+  }
+  std::ifstream saved(path, std::ios::binary);
+  const std::string after{std::istreambuf_iterator<char>(saved), std::istreambuf_iterator<char>()};
+  EXPECT_NE(after.find(legacy), std::string::npos);  // Reading did not rewrite the v10 cache.
+}
+
 TEST(BookMetadataCacheReader, TargetedReadsRejectTruncatedEntriesAndRetryFailedSeeks) {
   const std::string dir = cacheDir();
   buildBook(dir, 3);
@@ -787,4 +831,107 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
   ASSERT_TRUE(cache.buildBookBin("book.epub", {}));
   ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
+}
+
+
+TEST(BookMetadataProgress, UsesBoundedCheckedSpineEntries) {
+  for (const int count : {1, 32, 100, 5000}) {
+    const auto dir = cacheDir() + std::to_string(count);
+    const auto totals = buildBook(dir, count);
+    const int spine = count / 2;
+    BookMetadataCache::ProgressSnapshot result;
+    HalFileTest::readCalls = HalFileTest::readBytes = 0;
+    ASSERT_TRUE(BookMetadataCache::readProgressSnapshot(dir, spine, result));
+    EXPECT_EQ(result.spineCount, count);
+    EXPECT_EQ(result.previous, spine ? totals[spine - 1] : 0u);
+    EXPECT_EQ(result.current, totals[spine]);
+    EXPECT_EQ(result.total, totals.back());
+    EXPECT_LE(HalFileTest::readCalls, 32u);
+    EXPECT_LE(HalFileTest::readBytes, 128u);
+    ASSERT_TRUE(BookMetadataCache::readProgressSnapshot(dir, count, result));
+    EXPECT_EQ(result.previous, totals.back());
+    EXPECT_EQ(result.current, totals.back());
+    EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, count + 1, result));
+    EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, -1, result));
+  }
+}
+
+TEST(BookMetadataProgress, RejectsTruncatedAndCorruptRelevantMetadata) {
+  const auto dir = cacheDir();
+  buildBook(dir, 100);
+  const auto path = dir + "/book.bin";
+  std::ifstream input(path, std::ios::binary);
+  const std::string original((std::istreambuf_iterator<char>(input)), {});
+  ASSERT_GT(original.size(), 100u);
+  const auto read32 = [](const std::string& data, size_t offset) {
+    uint32_t value = 0;
+    std::memcpy(&value, data.data() + offset, sizeof(value));
+    return value;
+  };
+  const auto store32 = [](std::string& data, size_t offset, uint32_t value) {
+    std::memcpy(data.data() + offset, &value, sizeof(value));
+  };
+  const uint32_t lut = read32(original, 1);
+  const uint32_t current = read32(original, lut + 50 * 4);
+  const uint32_t previous = read32(original, lut + 49 * 4);
+  const uint32_t last = read32(original, lut + 99 * 4);
+  const auto cumulativeOffset = [&](uint32_t entry) { return entry + 4 + read32(original, entry); };
+  const auto check = [&](std::string data) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(data.data(), data.size());
+    output.close();
+    BookMetadataCache::ProgressSnapshot result{9, 8, 7, 6};
+    EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
+    EXPECT_EQ(result.spineCount, 9u);
+    EXPECT_EQ(result.previous, 8u);
+    EXPECT_EQ(result.current, 7u);
+    EXPECT_EQ(result.total, 6u);
+  };
+  check(original.substr(0, lut + 50 * 4 + 2));
+  auto corrupt = original;
+  store32(corrupt, lut + 50 * 4, 1);
+  check(corrupt);
+  corrupt = original;
+  store32(corrupt, lut + 51 * 4, current + 10);
+  check(corrupt);
+  corrupt = original;
+  store32(corrupt, cumulativeOffset(previous), UINT32_MAX);
+  check(corrupt);
+  corrupt = original;
+  store32(corrupt, cumulativeOffset(current), UINT32_MAX);
+  check(corrupt);
+  corrupt = original;
+  store32(corrupt, cumulativeOffset(last), 0);
+  check(corrupt);
+}
+
+TEST(BookMetadataProgress, EveryRequiredReadAndCloseFailureIsUnavailable) {
+  const auto dir = cacheDir();
+  buildBook(dir, 100);
+  BookMetadataCache::ProgressSnapshot result;
+  HalFileTest::readCalls = 0;
+  HalFileTest::seekCalls = 0;
+  ASSERT_TRUE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
+  const size_t reads = HalFileTest::readCalls;
+  const size_t seeks = HalFileTest::seekCalls;
+  for (size_t i = 0; i < reads; ++i) {
+    SCOPED_TRACE(i);
+    HalFileTest::readsBeforeFailure = static_cast<int>(i);
+    result = {9, 8, 7, 6};
+    EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
+    EXPECT_EQ(result.spineCount, 9u);
+    EXPECT_EQ(result.total, 6u);
+  }
+  for (size_t i = 0; i < seeks; ++i) {
+    SCOPED_TRACE(i);
+    HalFileTest::seeksBeforeFailure = static_cast<int>(i);
+    result = {9, 8, 7, 6};
+    EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
+    EXPECT_EQ(result.spineCount, 9u);
+    EXPECT_EQ(result.total, 6u);
+  }
+  HalFileTest::failNextOpen = true;
+  EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
+  HalFileTest::failNextClose = true;
+  EXPECT_FALSE(BookMetadataCache::readProgressSnapshot(dir, 50, result));
 }

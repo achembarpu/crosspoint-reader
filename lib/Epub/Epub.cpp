@@ -689,7 +689,11 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Keep size lookups and reads on the same open archive. Protected
   // entries still go through the content decryptor.
   ZipFile zip(filepath);
-  ZipFile* sharedZip = !decryptor && zip.open() ? &zip : nullptr;
+  ZipFile* sharedZip = nullptr;
+  if (!decryptor) {
+    if (!zip.open()) return false;
+    sharedZip = &zip;
+  }
 
   // OPF Pass
   const uint32_t opfStart = millis();
@@ -739,7 +743,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "Could not end writing toc pass");
     return false;
   }
-  if (sharedZip) zip.close();
+  if (sharedZip && !zip.close()) {
+    LOG_ERR("EBP", "Failed to close EPUB after indexing");
+    return false;
+  }
   LOG_DBG("EBP", "TOC pass completed in %lu ms", millis() - tocStart);
 
   // Close the cache files
@@ -1415,6 +1422,26 @@ int Epub::getSpineIndexForTextReference() const {
   // This should not happen, as we checked for empty textReferenceHref earlier
   LOG_DBG("EBP", "Section not found for text reference");
   return 0;
+}
+
+bool Epub::readCachedProgress(const int spineIndex, const float chapterProgress, int& percent) {
+  if (!openProtection()) return false;
+  BookMetadataCache::ProgressSnapshot snapshot;
+  if (!BookMetadataCache::readProgressSnapshot(cachePath, spineIndex, snapshot)) return false;
+  if (Txt::isTxtOrMd(filepath)) {
+    // TXT/Markdown caches have exactly one generated spine item.
+    if (snapshot.spineCount != 1 || Txt::validateCache(filepath, cachePath, snapshot.total) != Txt::CacheStatus::Valid)
+      return false;
+  }
+  if (spineIndex == snapshot.spineCount) {
+    percent = 100;
+    return true;
+  }
+  const float within = std::clamp(chapterProgress, 0.0f, 1.0f);
+  const float current =
+      static_cast<float>(snapshot.previous) + within * static_cast<float>(snapshot.current - snapshot.previous);
+  percent = std::clamp(static_cast<int>(current / static_cast<float>(snapshot.total) * 100 + 0.5f), 0, 100);
+  return true;
 }
 
 // Calculate progress in book (returns 0.0-1.0)

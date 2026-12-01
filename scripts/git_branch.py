@@ -8,6 +8,7 @@ Release environments are unaffected; they set CROSSPOINT_VERSION in the ini.
 
 import configparser
 import os
+import re
 import subprocess
 import sys
 
@@ -54,7 +55,9 @@ def get_git_branch(project_dir):
     # Detached HEAD has no branch name.
     if branch == 'HEAD':
         return 'detached'
-    return branch
+    # This value is also substituted into plugin URLs and HTTP user agents.
+    # Keep a branch such as dev/picco within one URL path component.
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', branch).strip('-') or 'unknown'
 
 
 def get_git_short_sha(project_dir):

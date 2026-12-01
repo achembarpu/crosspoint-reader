@@ -988,6 +988,11 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   const auto fetch = [&readStageAt](const uint16_t stagingIndex, StagedEntry& dest) {
     return readStageAt(static_cast<uint64_t>(stagingIndex) * STAGE_STRIDE, &dest, STAGE_STRIDE);
   };
+  const auto canonicalEntry = [&](const uint16_t titlePosition) -> const StagedEntry* {
+    const uint16_t from = canonicalFrom ? canonicalFrom[titlePosition] : titlePosition;
+    if (from == titlePosition) return &entry;
+    return fetch(order[from], canonical) ? &canonical : nullptr;
+  };
 
   const auto canonicalEntry = [&](const uint16_t titlePosition) -> const StagedEntry* {
     const uint16_t from = canonicalFrom ? canonicalFrom[titlePosition] : titlePosition;
