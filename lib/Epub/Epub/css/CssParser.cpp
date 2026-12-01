@@ -1324,7 +1324,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   bool inputTruncated = false;
   CssStyle currentStyle;
 
-  auto handleChar = [&](const char c, bool quoted = false) {
+  auto handleChar = [&](const char c, bool quoted = false, bool escaped = false) {
     if (inAtRule) {
       if (!collectPublisherFonts_) {
         if (c == '{')
@@ -1334,6 +1334,10 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
           if (atDepth == 0) inAtRule = false;
         } else if (c == ';' && atDepth == 0)
           inAtRule = false;
+        return;
+      }
+      if (escaped && inFontFace && atDepth == 1) {
+        if (!declBuffer.push_back(c)) { declarationTruncated = true; inputTruncated = true; }
         return;
       }
       if (inFontFace && atDepth == 1 && (faceQuote || c == '\"' || c == '\'')) {
@@ -1469,6 +1473,11 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
         else if (c == cssQuote) cssQuote = 0;
         continue;
       }
+      if (collectPublisherFonts_ && cssEscape) {
+        handleChar(c, true, true);
+        cssEscape = false;
+        continue;
+      }
       if (inComment) {
         if (prevStar && c == '/') {
           inComment = false;
@@ -1490,6 +1499,11 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
       }
       if (c == '/') {
         maybeSlash = true;
+        continue;
+      }
+      if (collectPublisherFonts_ && c == '\\') {
+        handleChar(c, true, true);
+        cssEscape = true;
         continue;
       }
       const bool openingQuote = collectPublisherFonts_ && (c == '\"' || c == '\'');
@@ -1514,7 +1528,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   if (inputTruncated) {
     LOG_ERR("CSS", "CSS input exceeded parser buffer; cache will remain partial");
   }
-  const bool incompleteInput = bodyDepth > 0 || inAtRule || inComment || cssQuote || !selector.empty();
+  const bool incompleteInput = bodyDepth > 0 || inAtRule || inComment || cssQuote || cssEscape || !selector.empty();
   LOG_DBG("CSS", "Parsed %zu rules from %zu bytes", ruleCount(), totalRead);
   const bool incomplete = ruleGrowthStopped_ || inputTruncated || incompleteInput;
   if (collectPublisherFonts_ && incomplete) publisherCollectionIncomplete_ = true;

@@ -1811,3 +1811,16 @@ TEST_F(CssParserTest, PublisherQuotedDeclarationDelimitersStayInTheFamilyAcrossC
   ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
   EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
 }
+
+TEST_F(CssParserTest, PublisherEscapedDelimitersDoNotEndUnquotedDeclarations) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  ASSERT_EQ(loadCss(parser,
+                    ".first { font-family: A\\;B; }"
+                    "@font-face { font-family: A\\;B; src: url(font.ttf); }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  const auto family = parser.publisherFonts()->findFamily("A;B");
+  ASSERT_NE(family, 0);
+  EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
+}
