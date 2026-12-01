@@ -22,8 +22,11 @@ def run_case(root: Path, name: str, extension: str | None = None, existing_temp:
     config = sd / '.crosspoint'
     books.mkdir(parents=True)
     config.mkdir()
-    if extension == 'jpg':
+    if extension:
         (config / '.image-cache-v3').write_text('crosspoint-image-cache-v3')
+        (config / 'sleep_123.bmp').write_bytes(b'old converted image')
+        (config / 'sleep_notes.bmp').write_bytes(b'user image')
+    if extension == 'jpg':
         (config / 'sleep_image_123_0.pxc').write_bytes(b'interrupted scratch')
         (config / 'sleep_image_123_0.pxc.tmp').write_bytes(b'interrupted scratch')
         (config / 'sleep_image_notes.pxc').write_bytes(b'keep')
@@ -83,6 +86,8 @@ def main() -> None:
         for extension in ('bmp', 'jpg', 'png'):
             sd = run_case(root, extension, extension)
             destination = sd / ('sleep-overlay.png' if extension == 'png' else 'sleep.bmp')
+            assert (sd / '.crosspoint/sleep_notes.bmp').read_bytes() == b'user image'
+            assert (sd / '.crosspoint/sleep_123.bmp').exists() == (extension == 'png')
             if extension == 'jpg':
                 assert (sd / 'sleep.bmp.pxc.tmp').read_bytes() == b'user scratch one'
                 assert (sd / 'sleep.bmp.pxc.tmp.tmp').read_bytes() == b'user scratch two'

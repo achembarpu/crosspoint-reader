@@ -252,6 +252,20 @@ def run(binary, repo, root):
             status, body = request("/api/wifi")
             check(status == 200 and isinstance(json.loads(body), list), "Wi-Fi list is not a JSON array")
 
+            # A same-sized replacement can retain the same FAT timestamp. Its
+            # converted sleep cache must not survive the guarded publication.
+            sleep = sd / "sleep.bmp"
+            sleep.write_bytes(b"old image")
+            generated_sleep = sd / ".crosspoint/sleep_123.bmp"
+            unrelated_sleep = sd / ".crosspoint/sleep_notes.bmp"
+            generated_sleep.write_bytes(b"old converted image")
+            unrelated_sleep.write_bytes(b"user file")
+            status, body = request("/sleep.bmp", "PUT", b"new image", {"Content-Type": "image/bmp"})
+            check(status == 204 and sleep.read_bytes() == b"new image",
+                  f"sleep image replacement failed: {status} {body[:200]!r}")
+            check(not generated_sleep.exists(), "stale converted sleep image survived replacement")
+            check(unrelated_sleep.read_bytes() == b"user file", "sleep invalidation removed user file")
+
             data = dav.read_bytes()
             put_headers = {"Content-Type": "application/epub+zip"}
             status, body = request("/books/sample.epub", "PUT", dav.read_bytes(), put_headers)
