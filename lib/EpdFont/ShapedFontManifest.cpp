@@ -39,7 +39,7 @@ bool Collector::record(int32_t fontId, uint8_t style, Resolve resolve, void* con
     capacity_ = next;
   }
   Entry entry{fontId, style, {}};
-  if (!resolve(context, fontId, style, entry.digest)) {
+  if (resolve(context, fontId, style, entry.digest) != ResolveResult::Available) {
     failed_ = true;
     return false;
   }
@@ -54,8 +54,9 @@ Result Collector::verify(Resolve resolve, void* context) const {
   bool changed = false;
   for (uint16_t i = 0; i < count_; ++i) {
     shapedFontIdentity::Digest current{};
-    if (!resolve(context, entries_[i].fontId, entries_[i].style, current)) return Result::Unavailable;
-    if (current != entries_[i].digest) changed = true;
+    const auto resolved = resolve(context, entries_[i].fontId, entries_[i].style, current);
+    if (resolved == ResolveResult::Unavailable) return Result::Unavailable;
+    if (resolved == ResolveResult::Changed || current != entries_[i].digest) changed = true;
   }
   return changed ? Result::Changed : Result::Valid;
 }
@@ -106,8 +107,10 @@ Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, R
       return Result::Invalid;
     if (resolve) {
       shapedFontIdentity::Digest actual{};
-      if (!resolve(resolveContext, fontId, style, actual)) return Result::Unavailable;
-      if (std::memcmp(actual.data(), bytes + 5, actual.size()) != 0) changed = true;
+      const auto resolved = resolve(resolveContext, fontId, style, actual);
+      if (resolved == ResolveResult::Unavailable) return Result::Unavailable;
+      if (resolved == ResolveResult::Changed || std::memcmp(actual.data(), bytes + 5, actual.size()) != 0)
+        changed = true;
     }
     previousId = fontId;
     previousStyle = style;

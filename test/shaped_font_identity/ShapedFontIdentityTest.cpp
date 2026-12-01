@@ -135,17 +135,18 @@ bool readManifest(void* context, uint64_t offset, uint8_t* out, size_t count) {
   std::memcpy(out, m.bytes.data() + offset, count);
   return true;
 }
-bool resolveManifest(void* context, int32_t id, uint8_t style, shapedFontIdentity::Digest& out) {
+shapedFontManifest::ResolveResult resolveManifest(void* context, int32_t id, uint8_t style,
+                                                  shapedFontIdentity::Digest& out) {
   auto& m = *static_cast<Manifest*>(context);
   ++m.resolutions;
-  if (m.failResolve || m.resolutions == m.failResolveAt) return false;
+  if (m.failResolve || m.resolutions == m.failResolveAt) return shapedFontManifest::ResolveResult::Unavailable;
   for (const auto& entry : m.current) {
     if (entry.fontId == id && entry.style == style) {
       out = entry.digest;
-      return true;
+      return shapedFontManifest::ResolveResult::Available;
     }
   }
-  return false;
+  return shapedFontManifest::ResolveResult::Unavailable;
 }
 void addEntry(Manifest& m, const shapedFontManifest::Entry& entry) {
   uint8_t bytes[shapedFontManifest::ENTRY_BYTES];
@@ -224,10 +225,10 @@ TEST(ShapedFontManifest, SameMetadataReplacementInvalidatesAndUnreadableSourceBl
            std::fread(out, 1, count, file) == count;
   };
   const auto resolve = [](void* context, int32_t id, uint8_t style, shapedFontIdentity::Digest& out) {
-    if (id != 42 || style != 0) return false;
+    if (id != 42 || style != 0) return shapedFontManifest::ResolveResult::Unavailable;
     auto* filename = static_cast<const std::filesystem::path*>(context);
     FILE* file = std::fopen(filename->c_str(), "rb");
-    if (!file) return false;
+    if (!file) return shapedFontManifest::ResolveResult::Unavailable;
     const auto read = [](void* ctx, uint64_t offset, uint8_t* bytes, size_t count) {
       FILE* in = static_cast<FILE*>(ctx);
       return offset <= LONG_MAX && std::fseek(in, static_cast<long>(offset), SEEK_SET) == 0 &&
@@ -235,7 +236,7 @@ TEST(ShapedFontManifest, SameMetadataReplacementInvalidatesAndUnreadableSourceBl
     };
     const bool ok = shapedFontIdentity::calculate(read, file, 4097, out);
     std::fclose(file);
-    return ok;
+    return ok ? shapedFontManifest::ResolveResult::Available : shapedFontManifest::ResolveResult::Unavailable;
   };
   FILE* file = std::fopen(path.c_str(), "rb");
   ASSERT_NE(file, nullptr);
@@ -304,7 +305,7 @@ TEST(ShapedFontManifest, FailedCollectionCannotPublishOrResume) {
 TEST(ShapedFontManifest, CollectorHasBoundedFaceCount) {
   const auto resolve = [](void*, int32_t, uint8_t, shapedFontIdentity::Digest& out) {
     out.fill(1);
-    return true;
+    return shapedFontManifest::ResolveResult::Available;
   };
   shapedFontManifest::Collector collector;
   for (int id = 1; id <= shapedFontManifest::MAX_FACES; ++id) ASSERT_TRUE(collector.record(id, 0, resolve, nullptr));
@@ -450,5 +451,22 @@ TEST(ShapedFontManifest, RecoveryChecksStructureWithoutTrustingOrOpeningFont) {
             shapedFontManifest::Result::Invalid);
   manifest.failRead = true;
   EXPECT_EQ(shapedFontManifest::inspectForRecovery(readManifest, &manifest, 0, manifest.bytes.size()),
+            shapedFontManifest::Result::Unavailable);
+}
+
+TEST(ShapedFontManifest, ChangedResolutionDoesNotHideAnUnavailableFace) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  addEntry(manifest, {1, 0, {}});
+  addEntry(manifest, {2, 0, {}});
+  const auto resolve = [](void* context, int32_t id, uint8_t, shapedFontIdentity::Digest&) {
+    const bool failSecond = *static_cast<bool*>(context);
+    if (id == 1) return shapedFontManifest::ResolveResult::Changed;
+    return failSecond ? shapedFontManifest::ResolveResult::Unavailable : shapedFontManifest::ResolveResult::Available;
+  };
+  bool unavailable = false;
+  EXPECT_EQ(shapedFontManifest::validate(readManifest, &manifest, 0, manifest.bytes.size(), resolve, &unavailable),
+            shapedFontManifest::Result::Changed);
+  unavailable = true;
+  EXPECT_EQ(shapedFontManifest::validate(readManifest, &manifest, 0, manifest.bytes.size(), resolve, &unavailable),
             shapedFontManifest::Result::Unavailable);
 }

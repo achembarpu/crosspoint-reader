@@ -21,8 +21,10 @@ struct Entry {
 
 enum class Result { Valid, Changed, Unavailable, Invalid };
 using Read = shapedFontIdentity::Read;
-// Resolves the current source for the stored locator and computes its digest.
-using Resolve = bool (*)(void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& out);
+// Changed means the locator was resolved but now names a different face;
+// Unavailable means it could not be read or resolved safely.
+enum class ResolveResult { Available, Changed, Unavailable };
+using Resolve = ResolveResult (*)(void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& out);
 
 // A section build records each actual face before the first shape operation.
 // A failed allocation or identity read poisons the build until it is discarded.

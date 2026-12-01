@@ -745,7 +745,8 @@ TEST_F(TtfCacheTest, ColdFacesResolveEveryRecordedStyleAndFallback) {
   const auto resolve = [](void* context, int32_t fontId, uint8_t style, shapedFontIdentity::Digest& out) {
     auto& faces = *static_cast<Faces*>(context);
     TtfEpdFont* face = fontId == 41 ? faces.primary : fontId == 42 ? faces.fallback : nullptr;
-    return face && face->shapedFaceIdentity(style, out);
+    return face && face->shapedFaceIdentity(style, out) ? shapedFontManifest::ResolveResult::Available
+                                                        : shapedFontManifest::ResolveResult::Unavailable;
   };
   const auto configure = [&](TtfEpdFont& primary, TtfEpdFont& fallback) {
     for (uint8_t style = 0; style < 4; ++style)
