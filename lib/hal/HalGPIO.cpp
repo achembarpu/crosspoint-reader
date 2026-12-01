@@ -151,11 +151,16 @@ bool HalGPIO::rawInputActive() {
 #if FREEINK_DEVICE_LILYGO
   if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && BoardT5S3::readButton()) return true;
 #endif
-  InputManager::ButtonAdcSample g1{}, g2{};
-  inputMgr.readButtonAdc(g1, g2);
-  // The Xteink ladder idles at the ADC full-scale rail (~4095); every button band sits below 3900.
-  constexpr int kIdleRailMin = 4000;
-  return (g1.raw >= 0 && g1.raw < kIdleRailMin) || (g2.raw >= 0 && g2.raw < kIdleRailMin);
+  // Xteink ladder profiles store button indices here, not GPIO pins.
+  if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::XteinkAdcLadder) {
+    const int8_t pins[] = {BoardConfig::ACTIVE.input.back, BoardConfig::ACTIVE.input.confirm,
+                           BoardConfig::ACTIVE.input.left, BoardConfig::ACTIVE.input.right,
+                           BoardConfig::ACTIVE.input.up,   BoardConfig::ACTIVE.input.down};
+    for (const int8_t pin : pins) {
+      if (pin >= 0 && digitalRead(pin) == LOW) return true;
+    }
+  }
+  return inputMgr.isAdcLadderPhysicallyPressed();
 }
 
 #if FREEINK_DEVICE_PICCO && CROSSPOINT_EMULATED == 0
