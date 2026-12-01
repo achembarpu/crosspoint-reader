@@ -81,8 +81,9 @@ bool write(const Collector& entries, Write writeBytes, void* context) {
   return true;
 }
 
-Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext) {
-  if (!read || !resolve || length < HEADER_BYTES || offset > UINT64_MAX - length) return Result::Invalid;
+namespace {
+Result inspect(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext) {
+  if (!read || length < HEADER_BYTES || offset > UINT64_MAX - length) return Result::Invalid;
   uint8_t header[HEADER_BYTES];
   if (!read(readContext, offset, header, sizeof(header))) return Result::Unavailable;
   const uint16_t count = static_cast<uint16_t>(header[1] | (static_cast<uint16_t>(header[2]) << 8));
@@ -103,12 +104,24 @@ Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, 
     if (fontId == 0 || style > 3 ||
         (index && (fontId < previousId || (fontId == previousId && style <= previousStyle))))
       return Result::Invalid;
-    shapedFontIdentity::Digest actual{};
-    if (!resolve(resolveContext, fontId, style, actual)) return Result::Unavailable;
-    if (std::memcmp(actual.data(), bytes + 5, actual.size()) != 0) changed = true;
+    if (resolve) {
+      shapedFontIdentity::Digest actual{};
+      if (!resolve(resolveContext, fontId, style, actual)) return Result::Unavailable;
+      if (std::memcmp(actual.data(), bytes + 5, actual.size()) != 0) changed = true;
+    }
     previousId = fontId;
     previousStyle = style;
   }
   return changed ? Result::Changed : Result::Valid;
+}
+}  // namespace
+
+Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext) {
+  if (!resolve) return Result::Invalid;
+  return inspect(read, readContext, offset, length, resolve, resolveContext);
+}
+
+Result inspectForRecovery(Read read, void* readContext, uint64_t offset, uint64_t length) {
+  return inspect(read, readContext, offset, length, nullptr, nullptr);
 }
 }  // namespace shapedFontManifest

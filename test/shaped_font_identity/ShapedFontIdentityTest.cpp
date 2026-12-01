@@ -436,3 +436,19 @@ TEST(ShapedFontManifest, SectionHeaderChecksRealManifestBeforeExposingCachedPage
   EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, false, +validate, &source),
             sectionCache::LoadResult::Unavailable);
 }
+
+TEST(ShapedFontManifest, RecoveryChecksStructureWithoutTrustingOrOpeningFont) {
+  Manifest manifest{{shapedFontManifest::VERSION, 2, 0}};
+  addEntry(manifest, {1, 0, {}});
+  addEntry(manifest, {2, 0, {}});
+  manifest.failResolve = true;
+  EXPECT_EQ(shapedFontManifest::inspectForRecovery(readManifest, &manifest, 0, manifest.bytes.size()),
+            shapedFontManifest::Result::Valid);
+  EXPECT_EQ(manifest.resolutions, 0u);
+  manifest.bytes[shapedFontManifest::HEADER_BYTES + shapedFontManifest::ENTRY_BYTES] = 1;
+  EXPECT_EQ(shapedFontManifest::inspectForRecovery(readManifest, &manifest, 0, manifest.bytes.size()),
+            shapedFontManifest::Result::Invalid);
+  manifest.failRead = true;
+  EXPECT_EQ(shapedFontManifest::inspectForRecovery(readManifest, &manifest, 0, manifest.bytes.size()),
+            shapedFontManifest::Result::Unavailable);
+}

@@ -51,5 +51,8 @@ bool write(const Collector& entries, Write writeBytes, void* context);
 // files on Unavailable and use old pages only for explicit position recovery.
 bool encode(const Entry& entry, uint8_t (&out)[ENTRY_BYTES]);
 Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext);
+// Check the manifest framing and sorted locators without consulting current fonts.
+// This only authorizes extracting source positions from an old layout, never drawing it.
+Result inspectForRecovery(Read read, void* readContext, uint64_t offset, uint64_t length);
 
 }  // namespace shapedFontManifest
