@@ -293,6 +293,27 @@ TEST_F(ChapterHtmlSlimParserTest, AbandonedLayoutStopsExtractingLines) {
   EXPECT_EQ(lines, 1u);
 }
 
+TEST_F(ChapterHtmlSlimParserTest, ComplexFacePreparationFailsBeforeMeasurementAndSkipsEnglish) {
+  renderer.failComplexPreparation = true;
+  renderer.complexPreparations = 0;
+  renderer.spaceAdvanceCalls = 0;
+  ParsedText indic;
+  indic.addWord("কি", EpdFontFamily::REGULAR);
+  unsigned emitted = 0;
+  indic.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock>, auto) { ++emitted; });
+  EXPECT_TRUE(indic.hadDroppedWords());
+  EXPECT_EQ(renderer.complexPreparations, 1u);
+  EXPECT_EQ(renderer.spaceAdvanceCalls, 0u);
+  EXPECT_EQ(emitted, 0u);
+
+  renderer.complexPreparations = 0;
+  ParsedText english;
+  english.addWord("reading", EpdFontFamily::REGULAR);
+  english.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock>, auto) { ++emitted; });
+  EXPECT_FALSE(english.hadDroppedWords());
+  EXPECT_EQ(renderer.complexPreparations, 0u);
+}
+
 TEST_F(ChapterHtmlSlimParserTest, LineBreakGapMeasurementsAreBounded) {
   ParsedText text;
   for (int i = 0; i < 180; ++i) text.addWord("word", EpdFontFamily::REGULAR);

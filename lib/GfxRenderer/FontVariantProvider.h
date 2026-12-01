@@ -15,6 +15,10 @@ struct FontVariantProvider {
   shapedFontManifest::ResolveResult (*prepareShaped)(void* ctx, int fontId, uint8_t style,
                                                      shapedFontIdentity::Digest& digest) = nullptr;
 
+  // Keep the prepared generation resident while a complex paragraph measures.
+  bool (*pinShapedLayout)(void* ctx) = nullptr;
+  void (*unpinShapedLayout)(void* ctx) = nullptr;
+
   int resolveFont(const int fontId, const float scale) const {
     // Keep small CSS size adjustments from selecting a different font size.
     if (std::fabs(scale - 1.0f) < 0.05f) return fontId;

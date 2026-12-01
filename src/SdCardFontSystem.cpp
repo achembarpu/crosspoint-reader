@@ -82,7 +82,7 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
         [](void* ctx) {
           auto* self = static_cast<SdCardFontSystem*>(ctx);
           std::unique_lock<std::recursive_mutex> lock(self->ttfGenerationMutex_, std::try_to_lock);
-          if (lock.owns_lock() && self->renderer_ && !self->preparingTtfGeneration_)
+          if (lock.owns_lock() && self->renderer_ && !self->preparingTtfGeneration_ && !self->pinnedShapedLayouts_)
             self->clearTtfVariants(*self->renderer_);
         },
         this);
@@ -96,6 +96,21 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
   provider.load = [](void* ctx, const int fontId) { return static_cast<SdCardFontSystem*>(ctx)->loadVariant(fontId); };
   provider.prepareShaped = [](void* ctx, int fontId, uint8_t style, shapedFontIdentity::Digest& digest) {
     return static_cast<SdCardFontSystem*>(ctx)->prepareShapedFace(fontId, style, digest);
+  };
+  provider.pinShapedLayout = [](void* ctx) {
+    auto* self = static_cast<SdCardFontSystem*>(ctx);
+#if CROSSPOINT_VECTOR_FONTS
+    if (!self->ttfGenerationMutex_.try_lock()) return false;
+#endif
+    ++self->pinnedShapedLayouts_;
+    return true;
+  };
+  provider.unpinShapedLayout = [](void* ctx) {
+    auto* self = static_cast<SdCardFontSystem*>(ctx);
+    --self->pinnedShapedLayouts_;
+#if CROSSPOINT_VECTOR_FONTS
+    self->ttfGenerationMutex_.unlock();
+#endif
   };
   renderer.setFontVariantProvider(provider);
 
@@ -411,6 +426,7 @@ bool SdCardFontSystem::loadCpfontVariant(const SdCardFontFamilyInfo& family, con
     return false;
   }
   if (cpfontVariants_.size() >= MAX_CPFONT_VARIANTS) {
+    if (pinnedShapedLayouts_) return false;
     const auto oldest = std::min_element(cpfontVariants_.begin(), cpfontVariants_.end(),
                                          [](const auto& a, const auto& b) { return a.lastUse < b.lastUse; });
     manager_.unloadFont(*renderer_, oldest->fontId);
@@ -502,6 +518,7 @@ bool SdCardFontSystem::loadTtfVariant(const uint8_t pointSize, const int fontId)
     }
   }
   if (ttfVariants_.size() >= MAX_TTF_VARIANTS) {
+    if (pinnedShapedLayouts_) return false;
     const auto oldest = std::min_element(ttfVariants_.begin(), ttfVariants_.end(),
                                          [](const auto& a, const auto& b) { return a.lastUse < b.lastUse; });
     renderer_->unregisterTtfFont(oldest->fontId);

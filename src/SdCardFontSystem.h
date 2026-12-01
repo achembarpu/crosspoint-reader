@@ -120,6 +120,7 @@ class SdCardFontSystem {
   static constexpr size_t MAX_CPFONT_VARIANTS = TextBlock::MAX_WORD_FONTS + 2;  // Inline, block, and drop-cap fonts.
   std::vector<CpfontVariant> cpfontVariants_;
   uint32_t variantClock_ = 0;
+  uint16_t pinnedShapedLayouts_ = 0;
   GfxRenderer* renderer_ = nullptr;
 
   SdCardFontRegistry registry_;

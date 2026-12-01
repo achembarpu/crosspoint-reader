@@ -803,6 +803,44 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   if (words.empty() || maxLines == 0 || (stopRequested && *stopRequested)) {
     return;
   }
+  // Prepare each requested size/style only once per paragraph before any
+  // coverage resolution, prewarming, measurement or borrowed face pointer.
+  uint8_t stylesBySlot[MAX_SIZE_SLOTS] = {};
+  if (hasComplexWord) {
+    for (size_t i = 0; i < words.size(); ++i) {
+      if (!ComplexShaper::containsComplexScript(wordStore.cstr(words[i]))) continue;
+      const uint8_t slot = wordSizeSlots[i] & ~TextBlock::SMALL_CAPS_SLOT_FLAG;
+      if (slot >= MAX_SIZE_SLOTS) {
+        droppedWords = true;
+        return;
+      }
+      stylesBySlot[slot] |= static_cast<uint8_t>(1u << (static_cast<uint8_t>(getWordStyleAt(i)) & 3));
+    }
+    for (uint8_t slot = 0; slot < sizeSlotCount; ++slot) {
+      const int requested = slot == 0 || !sizeSlotFontIds[slot] ? fontId : sizeSlotFontIds[slot];
+      for (uint8_t style = 0; style < 4; ++style) {
+        if ((stylesBySlot[slot] & (1u << style)) &&
+            !renderer.prepareComplexLayout(requested, static_cast<EpdFontFamily::Style>(style))) {
+          droppedWords = true;
+          return;
+        }
+      }
+    }
+  }
+  const GfxRenderer::ShapedLayoutGuard shapedGuard(renderer, hasComplexWord);
+  if (!shapedGuard.ready()) {
+    droppedWords = true;
+    return;
+  }
+  if (hasComplexWord) {
+    for (uint8_t slot = 0; slot < sizeSlotCount; ++slot) {
+      const int requested = slot == 0 || !sizeSlotFontIds[slot] ? fontId : sizeSlotFontIds[slot];
+      if (stylesBySlot[slot] && !renderer.complexLayoutFacesResident(requested)) {
+        droppedWords = true;
+        return;
+      }
+    }
+  }
   // Measuring words and flattening lines both shape complex-script runs; the
   // memo makes the second pass reuse the first.
   const GfxRenderer::ShapingMemoScope shapingMemo(hasComplexWord);

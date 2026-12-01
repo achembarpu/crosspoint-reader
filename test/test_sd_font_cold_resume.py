@@ -47,6 +47,7 @@ class SdCardFontSystem {
   std::atomic<bool> registryDirty_{false};
   std::vector<CpfontVariant> cpfontVariants_;
   uint32_t variantClock_ = 0;
+  uint16_t pinnedShapedLayouts_ = 0;
   explicit SdCardFontSystem(GfxRenderer& renderer) : renderer_(&renderer) {
     registry_.family.files.emplace_back();
     registry_.family.files.back().pointSize = 8;
@@ -131,6 +132,15 @@ int main() {
   assert(validateAfterRestart() == R::Changed);
   sdFontTestFiles.erase("fixture12");
   assert(validateAfterRestart() == R::Unavailable);
+  {
+    GfxRenderer renderer;
+    SdCardFontSystem system(renderer);
+    assert(system.manager_.loadFamily(system.registry_.family, renderer, 8));
+    for (int id = 100; id < 105; ++id) system.cpfontVariants_.push_back({id, 0});
+    system.pinnedShapedLayouts_ = 1;
+    assert(!system.loadCpfontVariant(system.registry_.family, 12, 300));
+    assert(system.cpfontVariants_.size() == 5 && system.cpfontVariants_[0].fontId == 100);
+  }
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

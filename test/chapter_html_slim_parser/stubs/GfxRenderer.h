@@ -33,6 +33,18 @@ class GfxRenderer {
     const char* display;
   };
   bool shapingLayoutFailed() const { return testLayoutFailed; }
+  class ShapedLayoutGuard {
+   public:
+    ShapedLayoutGuard(const GfxRenderer&, bool) {}
+    bool ready() const { return true; }
+  };
+  bool complexLayoutFacesResident(int) const { return true; }
+  mutable size_t complexPreparations = 0;
+  bool failComplexPreparation = false;
+  bool prepareComplexLayout(int, EpdFontFamily::Style) const {
+    ++complexPreparations;
+    return !failComplexPreparation;
+  }
   enum class DisplayResolution : uint8_t { Unchanged, Stored, Failed };
   static inline bool testLayoutFailed = false;
   static inline bool testDisplayFailed = false;

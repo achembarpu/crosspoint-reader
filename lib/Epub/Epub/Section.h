@@ -12,6 +12,7 @@
 #include "SectionAnchorMap.h"
 #include "SectionBuildPageTable.h"
 #include "SectionCacheHeader.h"
+#include <ShapedFontManifest.h>
 #include "blocks/ImageBlock.h"
 
 class Page;
@@ -32,6 +33,7 @@ class Section {
   struct BuildContext {
     std::unique_ptr<ChapterHtmlSlimParser> parser;
     sectionCache::BuildPageTable lut;
+    shapedFontManifest::Collector shapedFaces;
     std::string parsePath;
     std::string contentBase;
     std::string imageBasePath;

@@ -79,6 +79,7 @@ class GfxRenderer {
   // recording to the (non-const) FontCacheManager. Same pragmatic compromise
   // as before, concentrated in a single pointer instead of four fields.
   mutable FontCacheManager* fontCacheManager_ = nullptr;
+  mutable shapedFontManifest::Collector* shapedSectionCollector_ = nullptr;
 
   // One-shot refresh promotion (see promoteNextRefresh). Mutable because
   // Display entry points are const but must consume the flag.
@@ -238,6 +239,47 @@ class GfxRenderer {
   int shapedFontLocator(int fontId, const char* text, EpdFontFamily::Style style) const {
     return resolveTextFontId(fontId, text, style);
   }
+  // The parser enters this scope only while laying out one section. No font
+  // pointer may be borrowed across preparation, which can replace whole faces.
+  class ShapedSectionScope {
+   public:
+    ShapedSectionScope(const GfxRenderer& renderer, shapedFontManifest::Collector& collector)
+        : renderer_(renderer), previous_(renderer.shapedSectionCollector_) {
+      renderer_.shapedSectionCollector_ = &collector;
+    }
+    ~ShapedSectionScope() { renderer_.shapedSectionCollector_ = previous_; }
+    ShapedSectionScope(const ShapedSectionScope&) = delete;
+    ShapedSectionScope& operator=(const ShapedSectionScope&) = delete;
+   private:
+    const GfxRenderer& renderer_;
+    shapedFontManifest::Collector* previous_;
+  };
+  class ShapedLayoutGuard {
+   public:
+    explicit ShapedLayoutGuard(const GfxRenderer& renderer, bool hasComplex) : renderer_(renderer) {
+      if (hasComplex && renderer_.shapedSectionCollector_ && renderer_.fontVariantProvider_.pinShapedLayout) {
+        if (!renderer_.fontVariantProvider_.unpinShapedLayout) {
+          ready_ = false;
+          return;
+        }
+        pinned_ = renderer_.fontVariantProvider_.pinShapedLayout(renderer_.fontVariantProvider_.ctx);
+        ready_ = pinned_;
+      }
+    }
+    ~ShapedLayoutGuard() {
+      if (pinned_) renderer_.fontVariantProvider_.unpinShapedLayout(renderer_.fontVariantProvider_.ctx);
+    }
+    bool ready() const { return ready_; }
+    ShapedLayoutGuard(const ShapedLayoutGuard&) = delete;
+    ShapedLayoutGuard& operator=(const ShapedLayoutGuard&) = delete;
+   private:
+    const GfxRenderer& renderer_;
+    bool pinned_ = false;
+    bool ready_ = true;
+  };
+  bool complexLayoutFacesResident(int fontId) const;
+  // Refresh both potential faces before resolving coverage or measuring text.
+  bool prepareComplexLayout(int fontId, EpdFontFamily::Style style) const;
   bool shapedFaceIdentity(int fontId, EpdFontFamily::Style style, shapedFontIdentity::Digest& out) const;
   shapedFontManifest::ResolveResult prepareShapedFace(int fontId, uint8_t style, shapedFontIdentity::Digest& out) const;
   // Ensure SD card font glyph data is loaded for the given text. Called from layout code

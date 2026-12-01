@@ -317,6 +317,35 @@ void GfxRenderer::FrameBufferLoan::end() {
 
 bool GfxRenderer::isFontCacheScanning() const { return fontCacheManager_ && fontCacheManager_->isScanning(); }
 
+bool GfxRenderer::prepareComplexLayout(const int fontId, const EpdFontFamily::Style style) const {
+  if (!shapedSectionCollector_) return true;
+  if (!ensureFontLoaded(fontId)) return false;
+  int candidates[2] = {fontId, 0};
+  const auto fallback = fallbackFontMap_.find(fontId);
+  if (fallback != fallbackFontMap_.end()) candidates[1] = fallback->second;
+  const auto resolve = [](void* context, int32_t id, uint8_t faceStyle, shapedFontIdentity::Digest& out) {
+    return static_cast<const GfxRenderer*>(context)->prepareShapedFace(id, faceStyle, out);
+  };
+  for (const int candidate : candidates) {
+    if (!candidate) continue;
+    if (!ensureFontLoaded(candidate)) return false;
+    const bool dynamicFace = sdCardFonts_.count(candidate) || ttfFonts_.count(candidate);
+    if (dynamicFace &&
+        (!fontVariantProvider_.pinShapedLayout || !fontVariantProvider_.unpinShapedLayout ||
+         !shapedSectionCollector_->refresh(candidate, static_cast<uint8_t>(style) & 3, resolve,
+                                           const_cast<GfxRenderer*>(this))))
+      return false;
+  }
+  return true;
+}
+
+bool GfxRenderer::complexLayoutFacesResident(const int fontId) const {
+  if (!shapedSectionCollector_) return true;
+  if (fontMap.find(fontId) == fontMap.end()) return false;
+  const auto fallback = fallbackFontMap_.find(fontId);
+  return fallback == fallbackFontMap_.end() || fontMap.find(fallback->second) != fontMap.end();
+}
+
 bool GfxRenderer::shapedFaceIdentity(const int fontId, const EpdFontFamily::Style style,
                                      shapedFontIdentity::Digest& out) const {
   if (!ensureFontLoaded(fontId)) return false;
