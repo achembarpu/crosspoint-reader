@@ -280,6 +280,13 @@ Section::~Section() { suspendBuild(); }
 bool Section::onPageComplete(BuildContext& build, const Page& page, const uint16_t paragraphIndex,
                              const uint16_t listItemIndex, const uint32_t visibleTextOffset) {
   if (!file) return false;
+  const auto recorded = [](void* context, int fontId, uint8_t style) {
+    return static_cast<const shapedFontManifest::Collector*>(context)->contains(fontId, style);
+  };
+  if (!page.visitShapedFaces(build.sectionFontId, recorded, &build.shapedFaces)) {
+    LOG_ERR("SCT", "Page refers to an unrecorded shaped face");
+    return false;
+  }
 
   const uint32_t position = file.position();
   if (position == 0 || !page.serialize(file)) {
@@ -619,6 +626,7 @@ bool Section::startBuild(const ReaderRenderSpec& requestedSpec, const std::funct
   }
   // htmlCached == "htmlPath is the live cache" (reused, or just promoted). finalizeBuild/abandonBuild
   // then leave the cached HTML alone; only an un-promoted temp (rename failed) is theirs to clean up.
+  ctx->sectionFontId = spec.fontId;
   ctx->reusedHtml = htmlCached;
   ctx->htmlPath = htmlPath;
   ctx->tmpHtmlPath = tmpHtmlPath;

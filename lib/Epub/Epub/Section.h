@@ -34,6 +34,7 @@ class Section {
     std::unique_ptr<ChapterHtmlSlimParser> parser;
     sectionCache::BuildPageTable lut;
     shapedFontManifest::Collector shapedFaces;
+    int sectionFontId = 0;
     std::string parsePath;
     std::string contentBase;
     std::string imageBasePath;
