@@ -36,6 +36,50 @@ TEST_F(VectorFontRegistryTest, ExplicitStylesOverrideIncorrectMetadata) {
   EXPECT_EQ(registry.findFamily("Family")->files.size(), 4u);
 }
 
+TEST_F(VectorFontRegistryTest, BareStyleNamesOverrideIncorrectMetadata) {
+  for (const char* style : {"Regular", "Bold", "Italic", "BoldItalic"})
+    addFace(std::string(style) + ".ttf", 400, false);
+  ASSERT_TRUE(registry.discover());
+  for (uint8_t role = 0; role < 4; ++role) {
+    static constexpr const char* names[] = {"Regular.ttf", "Bold.ttf", "Italic.ttf", "BoldItalic.ttf"};
+    expectFace(role, names[role]);
+  }
+}
+
+TEST_F(VectorFontRegistryTest, BareSeparatedBoldItalicIsAnExplicitRole) {
+  addFace("Regular.ttf", 400, false);
+  addFace("Italic.ttf", 400, true);
+  addFace("Bold-Italic.ttf", 400, false);
+  ASSERT_TRUE(registry.discover());
+  expectFace(0, "Regular.ttf");
+  expectFace(2, "Italic.ttf");
+  expectFace(3, "Bold-Italic.ttf");
+}
+
+TEST_F(VectorFontRegistryTest, CompoundWeightItalicSuffixDoesNotBecomePlainItalic) {
+  for (const char* weight : {"SemiBold", "DemiBold", "ExtraBold", "UltraBold"}) {
+    for (const char* slant : {"Italic", "Oblique"}) {
+      for (uint16_t metadataWeight : {400, 600, 700}) {
+        fake::reset();
+        addFace("Family-Regular.ttf", 400, false);
+        addFace("Family-Italic.ttf", 400, true);
+        const std::string name = std::string("Family-") + weight + "-" + slant + ".ttf";
+        addFace(name, metadataWeight, metadataWeight != 400);
+        SdCardFontRegistry candidate;
+        ASSERT_TRUE(candidate.discover());
+        const auto* family = candidate.findFamily("Family");
+        ASSERT_NE(family, nullptr);
+        const auto* italic = family->findFile(0, 2);
+        const auto* boldItalic = family->findFile(0, 3);
+        ASSERT_NE(italic, nullptr) << name;
+        ASSERT_NE(boldItalic, nullptr) << name;
+        EXPECT_STREQ(italic->name.get(), "Family-Italic.ttf");
+        EXPECT_STREQ(boldItalic->name.get(), name.c_str());
+      }
+    }
+  }
+}
+
 TEST_F(VectorFontRegistryTest, MetadataStillResolvesUnlabelledFaces) {
   addFace("A.ttf", 400, false);
   addFace("B.ttf", 700, false);

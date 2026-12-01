@@ -226,7 +226,15 @@ uint8_t SdCardFontRegistry::guessVectorStyle(const char* baseName, const size_t 
     const char* name;
     uint8_t role;
     uint8_t joinAt;  // Optional separator within a combined suffix.
-  } suffixes[] = {{"BoldItalic", ROLE_BOLD_ITALIC, 4},
+  } suffixes[] = {{"SemiBoldItalic", ROLE_BOLD_ITALIC, 8},
+                  {"SemiBoldOblique", ROLE_BOLD_ITALIC, 8},
+                  {"DemiBoldItalic", ROLE_BOLD_ITALIC, 8},
+                  {"DemiBoldOblique", ROLE_BOLD_ITALIC, 8},
+                  {"ExtraBoldItalic", ROLE_BOLD_ITALIC, 9},
+                  {"ExtraBoldOblique", ROLE_BOLD_ITALIC, 9},
+                  {"UltraBoldItalic", ROLE_BOLD_ITALIC, 9},
+                  {"UltraBoldOblique", ROLE_BOLD_ITALIC, 9},
+                  {"BoldItalic", ROLE_BOLD_ITALIC, 4},
                   {"BoldOblique", ROLE_BOLD_ITALIC, 4},
                   {"BlackOblique", ROLE_BOLD_ITALIC, 5},
                   {"BlackItalic", ROLE_BOLD_ITALIC, 5},
@@ -246,14 +254,14 @@ uint8_t SdCardFontRegistry::guessVectorStyle(const char* baseName, const size_t 
   // Combined styles precede their italic-only tails. baseLen excludes the extension.
   for (const auto& suffix : suffixes) {
     const size_t len = strlen(suffix.name);
-    if (len < baseLen && isStyleSeparator(baseName[baseLen - len - 1]) &&
+    if (len <= baseLen && (len == baseLen || isStyleSeparator(baseName[baseLen - len - 1])) &&
         strncasecmp(baseName + baseLen - len, suffix.name, len) == 0) {
       return withRole(suffix.role);
     }
-    if (!suffix.joinAt || len + 1 >= baseLen) continue;
+    if (!suffix.joinAt || len + 1 > baseLen) continue;
     const size_t start = baseLen - len - 1;
     // Match one separator inside a combined suffix, e.g. Family-Bold-Italic.ttf.
-    if (isStyleSeparator(baseName[start - 1]) && isStyleSeparator(baseName[start + suffix.joinAt]) &&
+    if ((start == 0 || isStyleSeparator(baseName[start - 1])) && isStyleSeparator(baseName[start + suffix.joinAt]) &&
         strncasecmp(baseName + start, suffix.name, suffix.joinAt) == 0 &&
         strncasecmp(baseName + start + suffix.joinAt + 1, suffix.name + suffix.joinAt, len - suffix.joinAt) == 0) {
       return withRole(suffix.role);
