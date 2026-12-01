@@ -182,6 +182,7 @@ struct CssStyle {
   CssTextDecoration textDecoration = CssTextDecoration::None;
   CssTextDirection direction = CssTextDirection::Ltr;
   uint8_t fontFamily = 0;  // Exact family-table index, scoped to a CSS generation.
+  uint8_t fontFamilyChoice = 0;  // Generation-local ordered fallback list, or zero.
 
   CssLength textIndent;     // First-line indent (deferred resolution)
   CssLength marginTop;      // Vertical spacing before block
@@ -347,6 +348,7 @@ struct CssStyle {
     }
     if (base.defined.fontFamily) {
       fontFamily = base.fontFamily;
+      fontFamilyChoice = base.fontFamilyChoice;
       defined.fontFamily = 1;
     }
   }

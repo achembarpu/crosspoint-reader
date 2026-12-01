@@ -130,7 +130,10 @@ class CssParser {
    * @param styleValue The value of a style="" attribute
    * @return Parsed style properties
    */
-  [[nodiscard]] static CssStyle parseInlineStyle(std::string_view styleValue);
+  // With a checked face table, resolve inline publisher-family fallbacks too.
+  // complete is false for malformed or unrepresentable family lists.
+  [[nodiscard]] static CssStyle parseInlineStyle(std::string_view styleValue, CssParser* families = nullptr,
+                                                 bool* complete = nullptr);
 
   /**
    * Check if any rules have been loaded

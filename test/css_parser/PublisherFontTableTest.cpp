@@ -1,4 +1,5 @@
 #include <PublisherFontCache.h>
+#include <PublisherFontSelection.h>
 #include <PublisherFontTable.h>
 #include <gtest/gtest.h>
 
@@ -181,7 +182,7 @@ TEST(PublisherFontCache, ReadFailureOrMalformedInputLeavesPreviousTableUntouched
     EXPECT_EQ(prior.path(*prior.face(0)), "old.ttf");
   }
   bytes.bytes = good;
-  bytes.bytes[2 + 1 + 3] = 0;  // A face cannot reference family zero.
+  bytes.bytes[3 + 1 + 3] = 0;  // A face cannot reference family zero.
   bytes.position = bytes.operations = 0;
   EXPECT_EQ(publisherFontCache::read(Buffer::read, &bytes, prior), publisherFontCache::Result::Invalid);
   EXPECT_EQ(prior.path(*prior.face(0)), "old.ttf");
@@ -191,7 +192,7 @@ TEST(PublisherFontCache, EmptyTableUsesOnlyTwoPayloadBytes) {
   PublisherFontTable empty;
   Buffer bytes;
   ASSERT_TRUE(publisherFontCache::write(empty, Buffer::write, &bytes));
-  EXPECT_EQ(bytes.bytes.size(), 2u);
+  EXPECT_EQ(bytes.bytes.size(), 3u);
   EXPECT_EQ(bytes.operations, 1u);
   bytes.operations = 0;
   ASSERT_EQ(publisherFontCache::read(Buffer::read, &bytes, empty), publisherFontCache::Result::Ok);
@@ -261,8 +262,119 @@ TEST(PublisherFontCache, RoundTripKeepsLiteralBaseSeparateFromRawUrl) {
   EXPECT_EQ(decoded.base(*decoded.face(0)), "OPS/css%20raw/");
   EXPECT_EQ(decoded.source(*decoded.face(0)), "font%20one.ttf");
   bytes.position = bytes.operations = 0;
-  const size_t faceHeader = 2 + 1 + std::string_view("Family").size();
+  const size_t faceHeader = 3 + 1 + std::string_view("Family").size();
   bytes.bytes[faceHeader + 2] = bytes.bytes[faceHeader + 3];
   EXPECT_EQ(publisherFontCache::read(Buffer::read, &bytes, decoded), publisherFontCache::Result::Invalid);
   EXPECT_EQ(decoded.base(*decoded.face(0)), "OPS/css%20raw/");
+}
+
+TEST(PublisherFontTable, NonAsciiCaseVariantsRemainDistinctWithoutUnicodeCaseFold) {
+  PublisherFontTable table;
+  uint8_t first = 0, second = 0;
+  ASSERT_EQ(table.internFamily("École", first), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(table.findFamily("école"), 0);
+  ASSERT_EQ(table.internFamily("école", second), PublisherFontTable::Result::Ok);
+  EXPECT_NE(first, second);
+  EXPECT_EQ(table.findFamily("ÉCOLE"), first);  // ASCII letters still fold.
+}
+
+TEST(PublisherFontTable, FamilyChoicesRespectOrderAndGenericFallback) {
+  PublisherFontTable table;
+  uint8_t missing = 0, first = 0, second = 0, choice = 0;
+  ASSERT_EQ(table.internFamily("Missing", missing), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("First", first), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Second", second), PublisherFontTable::Result::Ok);
+  const uint8_t choices[] = {missing, first, second, 0};
+  ASSERT_EQ(table.internChoice(choices, 4, choice), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(table.selectChoice(choice), 0);
+  ASSERT_EQ(table.addFace(second, 0, {}, "second.ttf"), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(table.selectChoice(choice), second);
+  ASSERT_EQ(table.addFace(first, 0, {}, "first.ttf"), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(table.selectChoice(choice), first);
+  const uint8_t stopped[] = {missing, 0};
+  ASSERT_EQ(table.internChoice(stopped, 2, choice), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(table.selectChoice(choice), 0);
+}
+
+TEST(PublisherFontTable, FamilyChoiceAllocationFailureCanRetryWithoutChangingEntries) {
+  PublisherFontTable table;
+  uint8_t first = 0, second = 0, choice = 0;
+  ASSERT_EQ(table.internFamily("First", first), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Second", second), PublisherFontTable::Result::Ok);
+  const uint8_t families[] = {first, second};
+  failNextArena = true;
+  EXPECT_EQ(table.internChoice(families, 2, choice), PublisherFontTable::Result::OutOfMemory);
+  EXPECT_EQ(table.choiceCount(), 0);
+  EXPECT_EQ(table.findFamily("first"), first);
+  ASSERT_EQ(table.internChoice(families, 2, choice), PublisherFontTable::Result::Ok);
+  EXPECT_EQ(choice, 1);
+}
+
+TEST(PublisherFontCache, OrderedChoicesSurviveCacheRoundTrip) {
+  PublisherFontTable table;
+  uint8_t first = 0, second = 0, choice = 0;
+  ASSERT_EQ(table.internFamily("First", first), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Second", second), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(first, 0, {}, "missing.ttf"), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(second, 0, {}, "available.ttf"), PublisherFontTable::Result::Ok);
+  const uint8_t alternatives[] = {first, second};
+  ASSERT_EQ(table.internChoice(alternatives, 2, choice), PublisherFontTable::Result::Ok);
+  Buffer bytes;
+  ASSERT_TRUE(publisherFontCache::write(table, Buffer::write, &bytes));
+  bytes.operations = 0;
+  PublisherFontTable decoded;
+  ASSERT_EQ(publisherFontCache::read(Buffer::read, &bytes, decoded), publisherFontCache::Result::Ok);
+  EXPECT_EQ(decoded.choiceSize(choice), 2);
+  EXPECT_EQ(decoded.choiceFamily(choice, 0), first);
+  EXPECT_EQ(decoded.choiceFamily(choice, 1), second);
+}
+
+TEST(PublisherFontSelection, FallsBackOnlyAfterConfirmedMissingOrUnsupportedSources) {
+  PublisherFontTable table;
+  uint8_t first = 0, second = 0, choice = 0;
+  ASSERT_EQ(table.internFamily("First", first), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Second", second), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(first, 0, {}, "missing.ttf"), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(second, 0, {}, "valid.ttf"), PublisherFontTable::Result::Ok);
+  const uint8_t candidates[] = {first, second};
+  ASSERT_EQ(table.internChoice(candidates, 2, choice), PublisherFontTable::Result::Ok);
+  for (auto skipped : {publisherFontSelection::Attempt::Missing, publisherFontSelection::Attempt::Unsupported}) {
+    unsigned attempts = 0;
+    const auto selected = publisherFontSelection::select(table, 0, choice, [&](uint8_t id) {
+      ++attempts;
+      return id == first ? skipped : publisherFontSelection::Attempt::Ready;
+    });
+    EXPECT_EQ(selected.status, publisherFontSelection::Status::Selected);
+    EXPECT_EQ(selected.family, second);
+    EXPECT_EQ(attempts, 2u);
+  }
+  unsigned attempts = 0;
+  const auto unavailable = publisherFontSelection::select(table, 0, choice, [&](uint8_t) {
+    ++attempts;
+    return publisherFontSelection::Attempt::Unavailable;
+  });
+  EXPECT_EQ(unavailable.status, publisherFontSelection::Status::Unavailable);
+  EXPECT_EQ(attempts, 1u);
+}
+
+TEST(PublisherFontSelection, GenericStopsTheListAndInvalidReferencesFail) {
+  PublisherFontTable table;
+  uint8_t first = 0, second = 0, choice = 0;
+  ASSERT_EQ(table.internFamily("First", first), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.internFamily("Second", second), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(first, 0, {}, "first.ttf"), PublisherFontTable::Result::Ok);
+  ASSERT_EQ(table.addFace(second, 0, {}, "second.ttf"), PublisherFontTable::Result::Ok);
+  const uint8_t candidates[] = {first, 0};
+  ASSERT_EQ(table.internChoice(candidates, 2, choice), PublisherFontTable::Result::Ok);
+  unsigned attempts = 0;
+  const auto result = publisherFontSelection::select(table, 0, choice, [&](uint8_t id) {
+    EXPECT_EQ(id, first);
+    ++attempts;
+    return publisherFontSelection::Attempt::Missing;
+  });
+  EXPECT_EQ(result.status, publisherFontSelection::Status::ReaderDefault);
+  EXPECT_EQ(attempts, 1u);
+  EXPECT_EQ(publisherFontSelection::select(table, 0, 63, [](uint8_t) { return publisherFontSelection::Attempt::Ready; })
+                .status,
+            publisherFontSelection::Status::Invalid);
 }

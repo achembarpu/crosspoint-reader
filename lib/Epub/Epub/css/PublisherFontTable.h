@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,8 @@ class PublisherFontTable {
  public:
   static constexpr size_t MAX_FAMILIES = 64;
   static constexpr size_t MAX_FACES = 32;
+  static constexpr size_t MAX_CHOICES = 63;
+  static constexpr size_t MAX_ALTERNATIVES = 8;
   static constexpr size_t MAX_NAME = 255;
   static constexpr size_t MAX_PATH = 255;
   static constexpr size_t MAX_BYTES = 12 * 1024;
@@ -29,6 +32,7 @@ class PublisherFontTable {
 
   uint8_t familyCount() const { return familyCount_; }
   uint8_t faceCount() const { return faceCount_; }
+  uint8_t choiceCount() const { return choiceCount_; }
   size_t usedBytes() const { return used_; }
   size_t capacityBytes() const { return capacity_; }
   std::string_view family(uint8_t id) const {
@@ -80,6 +84,51 @@ class PublisherFontTable {
     id = ++familyCount_;
     return Result::Ok;
   }
+  Result internChoice(const uint8_t* families, uint8_t count, uint8_t& id) {
+    id = 0;
+    if (!families || count < 2 || count > MAX_ALTERNATIVES) return Result::Invalid;
+    for (uint8_t i = 0; i < count; ++i)
+      if (families[i] > familyCount_ || (!families[i] && i + 1 != count)) return Result::Invalid;
+    for (uint8_t i = 0; i < choiceCount_; ++i) {
+      if (choices_[i].count == count && memcmp(choices_[i].families.data(), families, count) == 0) {
+        id = i + 1;
+        return Result::Ok;
+      }
+    }
+    if (choiceCount_ == MAX_CHOICES) return Result::Limit;
+    if (choiceCount_ == choiceCapacity_) {
+      const uint8_t capacity = choiceCapacity_ ? static_cast<uint8_t>(
+          std::min<size_t>(MAX_CHOICES, static_cast<size_t>(choiceCapacity_) * 2)) : 4;
+      auto next = std::unique_ptr<Choice[]>(new (std::nothrow) Choice[capacity]);
+      if (!next) return Result::OutOfMemory;
+      for (uint8_t i = 0; i < choiceCount_; ++i) next[i] = choices_[i];
+      choices_ = std::move(next);
+      choiceCapacity_ = capacity;
+    }
+    choices_[choiceCount_].count = count;
+    memcpy(choices_[choiceCount_].families.data(), families, count);
+    id = ++choiceCount_;
+    return Result::Ok;
+  }
+  uint8_t choiceSize(uint8_t id) const { return id && id <= choiceCount_ ? choices_[id - 1].count : 0; }
+  uint8_t choiceFamily(uint8_t id, uint8_t index) const {
+    return id && id <= choiceCount_ && index < choices_[id - 1].count ? choices_[id - 1].families[index] : 0;
+  }
+  uint8_t selectFamily(uint8_t id) const {
+    if (!id || id > familyCount_) return 0;
+    for (uint8_t i = 0; i < faceCount_; ++i)
+      if (faces_[i].family == id) return id;
+    return 0;
+  }
+  uint8_t selectChoice(uint8_t id) const {
+    if (!id || id > choiceCount_) return 0;
+    const auto& choice = choices_[id - 1];
+    for (uint8_t i = 0; i < choice.count; ++i) {
+      if (!choice.families[i]) return 0;
+      if (const auto family = selectFamily(choice.families[i])) return family;
+    }
+    return 0;
+  }
   Result addFace(uint8_t familyId, uint8_t style, std::string_view base, std::string_view source) {
     if (!familyId || familyId > familyCount_ || style > 3 || source.empty() ||
         base.find('\0') != std::string_view::npos || source.find('\0') != std::string_view::npos)
@@ -101,6 +150,10 @@ class PublisherFontTable {
   }
 
  private:
+  struct Choice {
+    std::array<uint8_t, MAX_ALTERNATIVES> families{};
+    uint8_t count = 0;
+  };
   static char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; }
   Result reserve(size_t additional) {
     if (additional > MAX_BYTES - used_) return Result::Limit;
@@ -129,10 +182,13 @@ class PublisherFontTable {
 
   std::array<uint16_t, MAX_FAMILIES> families_{};
   std::unique_ptr<Face[]> faces_;
+  std::unique_ptr<Choice[]> choices_;
   std::unique_ptr<char[]> bytes_;
   size_t used_ = 0;
   size_t capacity_ = 0;
   uint8_t familyCount_ = 0;
   uint8_t faceCount_ = 0;
   uint8_t faceCapacity_ = 0;
+  uint8_t choiceCount_ = 0;
+  uint8_t choiceCapacity_ = 0;
 };

@@ -6,14 +6,18 @@ opening does not call the opt-in collector, and the renderer does not use this
 metadata yet.
 
 The candidate extends the fork's CSS v23 payload under the existing checked
-receipt, full 128-bit generation and CRC. Flag `0x04` identifies the publisher-aware
-source-scan format; the existing partial and pending flags still control completeness. Flag `0x08` additionally indicates a nonempty face
-table. With faces, the table precedes the compact style pool: two counts,
-length-prefixed exact family names, then family/style/base-length/length/path face records.
-Each style has one additional byte: bit 7 means the family property is defined,
-and bits 0–6 contain the generation-local family index, or zero for a generic
-family. Rules and the face table are published together. A reader must validate
-the entire payload and generation before trusting these indices.
+receipt, full 128-bit generation and CRC. Flag `0x04` identifies the
+publisher-aware source-scan format; the existing partial and pending flags
+still control completeness. Flag `0x08` additionally indicates a nonempty face
+table. With faces, the table precedes the compact style pool: three counts,
+length-prefixed exact family names, family/style/base-length/length/path face
+records, then bounded ordered family choices. Each style has one additional
+byte: bit 7 means the family property is defined; bits 0–6 contain zero for a
+generic family, 1–64 for a generation-local family, or 65–127 for an ordered
+choice. Generic families stop the list. Rules, choices and faces are published
+together, and the loader must resolve choices against actual source
+availability. A reader must validate the entire payload and generation before
+trusting these indices.
 
 A scan with no supported faces sets only `0x04`. A temporary bounded plan omits
 family-only rules and deduplicates equivalent styles when serializing, so the
@@ -28,13 +32,19 @@ that status, preserve the previous generation on failed scans, and pass each
 stylesheet's base directory to the streaming collector.
 
 Family and path storage is bounded and fallible. Family indices compare complete
-ASCII-case-folded names rather than hashes. The literal stylesheet base and raw CSS URL retain their boundary in each face
+ASCII-case-folded names rather than hashes. Non-ASCII family bytes remain
+case-sensitive: differently cased non-ASCII references can fall back to the
+reader font because the existing codebase has no complete Unicode case folder.
+The literal stylesheet base and raw CSS URL retain their boundary in each face
 record. Decode the URL only, then join, normalize and validate the resulting
-EPUB-relative ZIP member before lookup; the table does not authorize an SD filesystem path. Future reader work
+EPUB-relative ZIP member before lookup; the table does not authorize an SD
+filesystem path. Future reader work
 must prevent identity collisions with installed fonts, limit resident font data,
-handle protected-entry plaintext sizes and retry memory/I/O failures. Section
-and clipping layout identities must include the publisher-font mode and the CSS
-generation. Old v78/v79 and previous v80 layouts are retained for saved-position
+handle protected-entry plaintext sizes and retry memory/I/O failures. A declared
+but missing or unsupported face must allow the next choice; transient ZIP, decrypt
+or allocation failure must not be cached as a fallback. Section and clipping
+layout identities must include the publisher-font mode, CSS generation and the
+actual selected source. Old v78/v79 and previous v80 layouts are retained for saved-position
 recovery. Future Indic shaping must not accept cached publisher glyphs until its
 cold resolver verifies and pins the exact generation-bound source face.
 

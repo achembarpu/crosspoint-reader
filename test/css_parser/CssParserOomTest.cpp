@@ -66,7 +66,8 @@ TEST(CssParserStream, NoFaceCompactionFailureKeepsTheCollectedRules) {
   EXPECT_FALSE(failNextNothrow);
   EXPECT_EQ(parser.ruleCount(), 1);
   ASSERT_NE(parser.publisherFonts(), nullptr);
-  EXPECT_NE(parser.resolveStyle("p", "a").fontFamily, 0);
+  EXPECT_NE(parser.publisherFonts()->findFamily("Named"), 0);
+  EXPECT_TRUE(parser.resolveStyle("p", "a").hasFontFamily());
 }
 
 TEST(CssParserStream, PublisherScratchFailureCannotPublishACompleteScan) {

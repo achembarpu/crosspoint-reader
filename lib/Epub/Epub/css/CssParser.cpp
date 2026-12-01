@@ -706,7 +706,8 @@ CssParser::PoolResult CssParser::internStyle(const CssStyle& style, uint16_t& in
   encodeStyleWire(style, wire);
   for (uint16_t i = 0; i < styleCount_; ++i) {
     const CssStyle& candidate = stylePool_[i];
-    if (candidate.defined.fontFamily != style.defined.fontFamily || candidate.fontFamily != style.fontFamily) continue;
+    if (candidate.defined.fontFamily != style.defined.fontFamily || candidate.fontFamily != style.fontFamily ||
+        candidate.fontFamilyChoice != style.fontFamilyChoice) continue;
     // Reject differing length fields before serializing the entire candidate.
     // Compare float representations to preserve the cache wire equality contract.
     bool lengthsEqual = true;
@@ -1311,6 +1312,10 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   size_t atKeywordLen = 0;
   bool atKeywordDone = false;
   bool inFontFace = false;
+  char faceQuote = 0;
+  bool faceEscape = false;
+  char cssQuote = 0;
+  bool cssEscape = false;
 
   int bodyDepth = 0;
   bool skippingRule = false;
@@ -1331,10 +1336,20 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
           inAtRule = false;
         return;
       }
+      if (inFontFace && atDepth == 1 && (faceQuote || c == '\"' || c == '\'')) {
+        if (!declBuffer.push_back(c)) { declarationTruncated = true; inputTruncated = true; }
+        if (faceEscape) faceEscape = false;
+        else if (faceQuote && c == '\\') faceEscape = true;
+        else if (faceQuote && c == faceQuote) faceQuote = 0;
+        else if (!faceQuote) faceQuote = c;
+        return;
+      }
       if (c == '{') {
         ++atDepth;
         if (collectPublisherFonts_ && atDepth == 1 && std::string_view(atKeyword, atKeywordLen) == "font-face") {
           inFontFace = true;
+          faceQuote = 0;
+          faceEscape = false;
           declBuffer.clear();
           declarationTruncated = false;
         }
@@ -1434,6 +1449,13 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
     totalRead += size;
     for (size_t i = 0; i < size; ++i) {
       const char c = static_cast<char>(buffer[i]);
+      if (collectPublisherFonts_ && cssQuote) {
+        handleChar(c);
+        if (cssEscape) cssEscape = false;
+        else if (c == '\\') cssEscape = true;
+        else if (c == cssQuote) cssQuote = 0;
+        continue;
+      }
       if (inComment) {
         if (prevStar && c == '/') {
           inComment = false;
@@ -1457,6 +1479,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
         maybeSlash = true;
         continue;
       }
+      if (collectPublisherFonts_ && (c == '\"' || c == '\'')) cssQuote = c;
       handleChar(c);
     }
   };
@@ -1477,7 +1500,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   if (inputTruncated) {
     LOG_ERR("CSS", "CSS input exceeded parser buffer; cache will remain partial");
   }
-  const bool incompleteInput = bodyDepth > 0 || inAtRule || inComment || !selector.empty();
+  const bool incompleteInput = bodyDepth > 0 || inAtRule || inComment || cssQuote || !selector.empty();
   LOG_DBG("CSS", "Parsed %zu rules from %zu bytes", ruleCount(), totalRead);
   const bool incomplete = ruleGrowthStopped_ || inputTruncated || incompleteInput;
   if (collectPublisherFonts_ && incomplete) publisherCollectionIncomplete_ = true;
@@ -1488,32 +1511,166 @@ namespace {
 std::string_view publisherUnquote(std::string_view value) {
   value = trimAsciiWhitespace(value);
   if (value.size() >= 2 && (value.front() == '\"' || value.front() == '\'') && value.back() == value.front())
-    value = trimAsciiWhitespace(value.substr(1, value.size() - 2));
+    value = value.substr(1, value.size() - 2);
   return value;
 }
 
-std::string_view publisherFirstFamily(std::string_view value) {
+// Normalize one CSS family token into bounded UTF-8. Quoted spaces remain
+// exact; unquoted whitespace separates identifiers and is collapsed.
+bool normalizePublisherFamily(std::string_view raw, char* output, size_t& length, bool& quoted) {
+  raw = trimAsciiWhitespace(raw);
+  quoted = raw.size() >= 2 && (raw.front() == '\"' || raw.front() == '\'') && raw.back() == raw.front();
+  if (quoted) raw = raw.substr(1, raw.size() - 2);
+  else if (!raw.empty() && (raw.front() == '\"' || raw.front() == '\'')) return false;
+  length = 0;
+  bool pendingSpace = false;
+  const auto append = [&](uint32_t cp) {
+    if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+    uint8_t bytes[4];
+    size_t count = 0;
+    if (cp < 0x80) bytes[count++] = static_cast<uint8_t>(cp);
+    else if (cp < 0x800) {
+      bytes[count++] = 0xc0 | (cp >> 6); bytes[count++] = 0x80 | (cp & 0x3f);
+    } else if (cp < 0x10000) {
+      bytes[count++] = 0xe0 | (cp >> 12); bytes[count++] = 0x80 | ((cp >> 6) & 0x3f); bytes[count++] = 0x80 | (cp & 0x3f);
+    } else {
+      bytes[count++] = 0xf0 | (cp >> 18); bytes[count++] = 0x80 | ((cp >> 12) & 0x3f);
+      bytes[count++] = 0x80 | ((cp >> 6) & 0x3f); bytes[count++] = 0x80 | (cp & 0x3f);
+    }
+    if (pendingSpace && length) {
+      if (length == PublisherFontTable::MAX_NAME) return false;
+      output[length++] = ' ';
+    }
+    pendingSpace = false;
+    if (count > PublisherFontTable::MAX_NAME - length) return false;
+    for (size_t j = 0; j < count; ++j) output[length++] = static_cast<char>(bytes[j]);
+    return true;
+  };
+  for (size_t i = 0; i < raw.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c == '\\') {
+      if (++i == raw.size()) return false;
+      if (raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\f') {
+        if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+        continue;
+      }
+      auto hexValue = [](char h) -> int {
+        if (h >= '0' && h <= '9') return h - '0';
+        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+        return -1;
+      };
+      int digit = hexValue(raw[i]);
+      if (digit < 0) {
+        // A non-ASCII escaped character requires decoding a full UTF-8 scalar.
+        // Refuse the unsupported form rather than corrupting its identity.
+        if (static_cast<unsigned char>(raw[i]) >= 0x80) return false;
+        if (!append(static_cast<unsigned char>(raw[i]))) return false;
+        continue;
+      }
+      uint32_t cp = 0;
+      unsigned digits = 0;
+      do {
+        cp = (cp << 4) | static_cast<uint32_t>(digit);
+        ++digits;
+        if (digits == 6 || i + 1 == raw.size() || (digit = hexValue(raw[i + 1])) < 0) break;
+        ++i;
+      } while (true);
+      if (i + 1 < raw.size() && isAsciiWhitespace(raw[i + 1])) {
+        ++i;
+        if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+      }
+      if (!append(cp)) return false;
+    } else if (!quoted && isAsciiWhitespace(c)) {
+      pendingSpace = true;
+    } else {
+      if (!quoted && c == ',') return false;
+      // Preserve non-ASCII UTF-8 bytes verbatim; full Unicode case folding is
+      // deliberately not approximated by the family table.
+      if (pendingSpace && length) {
+        if (length == PublisherFontTable::MAX_NAME) return false;
+        output[length++] = ' ';
+      }
+      pendingSpace = false;
+      if (length == PublisherFontTable::MAX_NAME) return false;
+      output[length++] = static_cast<char>(c);
+    }
+  }
+  return length != 0;
+}
+
+template <typename Callback>
+bool forEachPublisherFamily(std::string_view value, Callback callback) {
+  size_t start = 0;
   char quote = 0;
-  size_t end = 0;
-  for (; end < value.size(); ++end) {
-    const char c = value[end];
-    if (quote && c == quote)
-      quote = 0;
-    else if (!quote && (c == '\"' || c == '\''))
-      quote = c;
-    else if (!quote && c == ',')
-      break;
+  bool escaped = false;
+  for (size_t i = 0; i <= value.size(); ++i) {
+    if (i < value.size()) {
+      const char c = value[i];
+      if (escaped) { escaped = false; continue; }
+      if (c == '\\') { escaped = true; continue; }
+      if (quote) { if (c == quote) quote = 0; continue; }
+      if (c == '\"' || c == '\'') { quote = c; continue; }
+      if (c != ',') continue;
+    } else if (quote || escaped) return false;
+    char name[PublisherFontTable::MAX_NAME];
+    size_t length = 0;
+    bool quoted = false;
+    if (!normalizePublisherFamily(value.substr(start, i - start), name, length, quoted) ||
+        !callback(std::string_view(name, length), quoted, i == value.size())) return false;
+    start = i + 1;
   }
-  const auto raw = trimAsciiWhitespace(value.substr(0, end));
-  const bool quoted = raw.size() >= 2 && (raw.front() == '\"' || raw.front() == '\'') && raw.back() == raw.front();
-  const auto name = publisherUnquote(raw);
-  constexpr std::string_view generic[] = {"serif",   "sans-serif", "monospace", "cursive",  "fantasy",
-                                          "inherit", "initial",    "unset",     "system-ui"};
-  if (!quoted) {
-    for (const auto keyword : generic)
-      if (iequalsAscii(name, keyword)) return {};
+  return true;
+}
+
+bool isPublisherGeneric(std::string_view name) {
+  constexpr std::string_view generic[] = {"serif", "sans-serif", "monospace", "cursive", "fantasy",
+                                          "initial", "system-ui"};
+  for (const auto keyword : generic) if (iequalsAscii(name, keyword)) return true;
+  return false;
+}
+
+template <typename Callback>
+bool forEachPublisherDeclaration(std::string_view text, Callback callback) {
+  size_t start = 0;
+  unsigned depth = 0;
+  char quote = 0;
+  bool escaped = false;
+  for (size_t i = 0; i <= text.size(); ++i) {
+    if (i == text.size()) {
+      if (quote || escaped || depth) return false;
+      callback(trimAsciiWhitespace(text.substr(start, i - start)));
+      return true;
+    }
+    const char c = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (c == '\\') { escaped = true; continue; }
+    if (quote) { if (c == quote) quote = 0; continue; }
+    if (c == '\"' || c == '\'') { quote = c; continue; }
+    if (c == '(') ++depth;
+    else if (c == ')') { if (!depth) return false; --depth; }
+    else if (c == ';' && !depth) {
+      callback(trimAsciiWhitespace(text.substr(start, i - start)));
+      start = i + 1;
+    }
   }
-  return name;
+  return false;
+}
+
+size_t publisherUrlClose(std::string_view text, size_t start) {
+  unsigned depth = 1;
+  char quote = 0;
+  bool escaped = false;
+  for (size_t i = start; i < text.size(); ++i) {
+    const char c = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (c == '\\') { escaped = true; continue; }
+    if (quote) { if (c == quote) quote = 0; continue; }
+    if (c == '\"' || c == '\'') quote = c;
+    else if (c == '(') ++depth;
+    else if (c == ')' && --depth == 0) return i;
+  }
+  return std::string_view::npos;
 }
 }  // namespace
 
@@ -1525,25 +1682,42 @@ void CssParser::parsePublisherDeclaration(const std::string_view decl, CssStyle&
   if (value.empty()) return;
   style.defined.fontFamily = 1;
   style.fontFamily = 0;
-  const auto name = publisherFirstFamily(value);
-  if (name.empty()) return;
-  if (!publisherFonts_) publisherFonts_ = makeUniqueNoThrow<PublisherFontTable>();
-  if (!publisherFonts_ || publisherFonts_->internFamily(name, style.fontFamily) != PublisherFontTable::Result::Ok)
+  style.fontFamilyChoice = 0;
+  uint8_t families[PublisherFontTable::MAX_ALTERNATIVES]{};
+  uint8_t count = 0;
+  bool stopped = false;
+  const bool valid = forEachPublisherFamily(value, [&](std::string_view family, bool quoted, bool last) {
+    if (stopped) return true;
+    if (!quoted && (iequalsAscii(family, "inherit") || iequalsAscii(family, "unset"))) {
+      if (count == 0 && last) style.defined.fontFamily = 0;
+      stopped = true;
+      return true;
+    }
+    if (!quoted && isPublisherGeneric(family)) { stopped = true; return true; }
+    if (count == PublisherFontTable::MAX_ALTERNATIVES) return false;
+    if (!publisherFonts_) publisherFonts_ = makeUniqueNoThrow<PublisherFontTable>();
+    if (!publisherFonts_ || publisherFonts_->internFamily(family, families[count]) != PublisherFontTable::Result::Ok)
+      return false;
+    ++count;
+    return true;
+  });
+  if (!valid) { ruleGrowthStopped_ = true; return; }
+  if (!count) return;
+  style.fontFamily = families[0];
+  if (count > 1 && publisherFonts_->internChoice(families, count, style.fontFamilyChoice) != PublisherFontTable::Result::Ok)
     ruleGrowthStopped_ = true;
 }
 
 void CssParser::parsePublisherFace(const std::string_view declarations, const std::string_view baseDir) {
-  std::string_view name, src;
+  std::string_view rawName, src;
   uint8_t style = 0;
-  forEachDelimitedToken(
-      declarations, [](char c) { return c == ';'; },
-      [&](std::string_view decl) {
+  if (!forEachPublisherDeclaration(declarations, [&](std::string_view decl) {
         const auto colon = decl.find(':');
         if (colon == std::string_view::npos) return;
         const auto property = trimAsciiWhitespace(decl.substr(0, colon));
         const auto value = trimAsciiWhitespace(decl.substr(colon + 1));
         if (iequalsAscii(property, "font-family"))
-          name = publisherUnquote(value);
+          rawName = value;
         else if (iequalsAscii(property, "font-weight")) {
           if (interpretFontWeight(value) == CssFontWeight::Bold)
             style |= 1;
@@ -1556,15 +1730,19 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
             style &= ~2;
         } else if (iequalsAscii(property, "src"))
           src = value;
-      });
-  if (name.empty()) return;
+      })) { ruleGrowthStopped_ = true; return; }
+  if (rawName.empty()) return;
+  char name[PublisherFontTable::MAX_NAME];
+  size_t nameLength = 0;
+  bool quoted = false;
+  if (!normalizePublisherFamily(rawName, name, nameLength, quoted)) { ruleGrowthStopped_ = true; return; }
   for (size_t pos = 0; pos + 4 <= src.size();) {
     if (asciiToLower(src[pos]) != 'u' || asciiToLower(src[pos + 1]) != 'r' || asciiToLower(src[pos + 2]) != 'l' ||
         src[pos + 3] != '(') {
       ++pos;
       continue;
     }
-    const size_t close = src.find(')', pos + 4);
+    const size_t close = publisherUrlClose(src, pos + 4);
     if (close == std::string_view::npos) break;
     const auto url = publisherUnquote(src.substr(pos + 4, close - pos - 4));
     const auto dot = url.find_last_of('.');
@@ -1575,7 +1753,7 @@ void CssParser::parsePublisherFace(const std::string_view declarations, const st
     if (!unsupported) {
       if (!publisherFonts_) publisherFonts_ = makeUniqueNoThrow<PublisherFontTable>();
       uint8_t id = 0;
-      if (!publisherFonts_ || publisherFonts_->internFamily(name, id) != PublisherFontTable::Result::Ok ||
+      if (!publisherFonts_ || publisherFonts_->internFamily({name, nameLength}, id) != PublisherFontTable::Result::Ok ||
           publisherFonts_->addFace(id, style, baseDir, url) != PublisherFontTable::Result::Ok)
         ruleGrowthStopped_ = true;
       return;
@@ -1715,12 +1893,59 @@ CssStyle CssParser::resolveStyle(const std::string_view tagName, const std::stri
       hasLastApplied = true;
     }
   } while (matchCount == MAX_STYLE_MATCHES);
+  if (collectPublisherFonts_ && result.defined.fontFamily) {
+    result.fontFamily = !publisherFonts_ ? 0 : result.fontFamilyChoice
+        ? publisherFonts_->selectChoice(result.fontFamilyChoice) : publisherFonts_->selectFamily(result.fontFamily);
+  }
   return result;
 }
 
 // Inline style parsing (static - doesn't need rule database)
 
-CssStyle CssParser::parseInlineStyle(std::string_view styleValue) { return parseDeclarations(styleValue); }
+CssStyle CssParser::parseInlineStyle(std::string_view styleValue, CssParser* families, bool* complete) {
+  if (complete) *complete = true;
+  if (!families || !families->publisherFonts_ || !families->publisherFonts_->faceCount())
+    return parseDeclarations(styleValue);
+  CssStyle style;
+  bool valid = true;
+  const bool declarationsValid = forEachPublisherDeclaration(styleValue, [&](std::string_view decl) {
+    if (!valid) return;
+    parseDeclarationIntoStyle(decl, style);
+    const auto colon = decl.find(':');
+    if (colon == std::string_view::npos || !iequalsAscii(trimAsciiWhitespace(decl.substr(0, colon)), "font-family"))
+      return;
+    const auto value = stripTrailingImportant(trimAsciiWhitespace(decl.substr(colon + 1)));
+    if (value.empty()) return;
+    style.defined.fontFamily = 1;
+    style.fontFamily = 0;
+    style.fontFamilyChoice = 0;
+    bool stopped = false;
+    uint8_t count = 0, seen = 0;
+    uint8_t alternatives[PublisherFontTable::MAX_ALTERNATIVES]{};
+    valid = forEachPublisherFamily(value, [&](std::string_view name, bool quoted, bool last) {
+      if (stopped) return true;
+      if (!quoted && (iequalsAscii(name, "inherit") || iequalsAscii(name, "unset"))) {
+        if (!seen && last) style.defined.fontFamily = 0;
+        stopped = true;
+        return true;
+      }
+      if (!quoted && isPublisherGeneric(name)) { stopped = true; return true; }
+      if (++seen > PublisherFontTable::MAX_ALTERNATIVES) return false;
+      const auto id = families->publisherFonts_->findFamily(name);
+      if (families->publisherFonts_->selectFamily(id)) alternatives[count++] = id;
+      return true;
+    });
+    if (!valid || !count) return;
+    style.fontFamily = alternatives[0];
+    if (count > 1 && families->publisherFonts_->internChoice(alternatives, count, style.fontFamilyChoice) !=
+                         PublisherFontTable::Result::Ok) valid = false;
+  });
+  if (!declarationsValid || !valid) {
+    if (complete) *complete = false;
+    return CssStyle{};
+  }
+  return style;
+}
 
 // Cache serialization
 
@@ -1734,6 +1959,23 @@ constexpr uint8_t CSS_CACHE_FLAG_PUBLISHER = 1 << 2;
 constexpr uint8_t CSS_CACHE_FLAG_PUBLISHER_FACES = 1 << 3;
 constexpr uint8_t CSS_CACHE_KNOWN_FLAGS =
     CSS_CACHE_FLAG_PARTIAL | CSS_CACHE_FLAG_PENDING | CSS_CACHE_FLAG_PUBLISHER | CSS_CACHE_FLAG_PUBLISHER_FACES;
+
+// Bit 7 means the property is defined. Values 1..64 name exact families;
+// 65..127 name ordered choices that the source loader must resolve at layout.
+bool decodePublisherReference(uint8_t encoded, const PublisherFontTable* table, uint8_t& family, uint8_t& choice) {
+  family = choice = 0;
+  if (!(encoded & 0x80)) return encoded == 0;
+  const uint8_t reference = encoded & 0x7f;
+  if (!reference) return true;
+  if (!table) return false;
+  if (reference <= PublisherFontTable::MAX_FAMILIES) {
+    if (reference > table->familyCount()) return false;
+    family = reference;
+    return true;
+  }
+  choice = static_cast<uint8_t>(reference - PublisherFontTable::MAX_FAMILIES);
+  return choice <= table->choiceCount();
+}
 
 // Current CSS caches bind their complete payload to a fresh 128-bit layout
 // generation. CRC catches torn or altered payload/header bytes; the random
@@ -1872,7 +2114,6 @@ CssParser::CacheStatus CssParser::inspectCache() const {
       return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
     if (!inspectedFonts || !inspectedFonts->faceCount()) return CacheStatus::Invalid;
   }
-  const uint8_t familyCount = inspectedFonts ? inspectedFonts->familyCount() : 0;
   uint16_t styleCount = 0;
   if (!read(&styleCount, sizeof(styleCount))) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
   if (styleCount > MAX_UNIQUE_STYLES || (ruleCount && !styleCount)) return CacheStatus::Invalid;
@@ -1882,7 +2123,8 @@ CssParser::CacheStatus CssParser::inspectCache() const {
     if (hasFaces) {
       uint8_t family = 0;
       if (!read(&family, 1)) return truncated ? CacheStatus::Invalid : CacheStatus::Unavailable;
-      if ((family & 0x7f) > familyCount || (!(family & 0x80) && family)) return CacheStatus::Invalid;
+      uint8_t familyId = 0, choiceId = 0;
+      if (!decodePublisherReference(family, inspectedFonts.get(), familyId, choiceId)) return CacheStatus::Invalid;
     }
   }
   size_t selectorBytes = 0;
@@ -2022,8 +2264,11 @@ bool CssParser::saveToCache(const bool complete, const bool pending) const {
     encodeStyleWire(style, payload.wire);
     if (hasFaces) {
       const uint8_t count = publisherFonts_->familyCount();
-      if (style.fontFamily > count || (!style.defined.fontFamily && style.fontFamily)) writeOk = false;
-      payload.family = style.defined.fontFamily ? static_cast<uint8_t>(0x80 | style.fontFamily) : 0;
+      if (style.fontFamily > count || style.fontFamilyChoice > publisherFonts_->choiceCount() ||
+          (!style.defined.fontFamily && (style.fontFamily || style.fontFamilyChoice))) writeOk = false;
+      const uint8_t reference = style.fontFamilyChoice
+          ? static_cast<uint8_t>(PublisherFontTable::MAX_FAMILIES + style.fontFamilyChoice) : style.fontFamily;
+      payload.family = style.defined.fontFamily ? static_cast<uint8_t>(0x80 | reference) : 0;
     }
     writeBytes(&payload, hasFaces ? sizeof(payload) : sizeof(payload.wire));
   }
@@ -2086,7 +2331,7 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
   const bool publisher = (flags & CSS_CACHE_FLAG_PUBLISHER) != 0;
   const bool hasFaces = (flags & CSS_CACHE_FLAG_PUBLISHER_FACES) != 0;
   if ((hasFaces && !publisher) || (publisher && version != CSS_CACHE_VERSION) ||
-      (collectPublisherFonts_ && !publisher))
+      (collectPublisherFonts_ && (!publisher || (flags & CSS_CACHE_FLAG_PARTIAL))))
     return CacheLoadResult::Invalid;
 
   // Read rule count
@@ -2222,14 +2467,15 @@ CssParser::CacheLoadResult CssParser::loadFromCache() {
         return CacheLoadResult::Invalid;
       }
       if (hasFaces) {
-        const uint8_t family = payload.family;
-        const uint8_t count = loadedFonts ? loadedFonts->familyCount() : 0;
-        if ((family & 0x7f) > count || (!(family & 0x80) && family)) {
+        const uint8_t reference = payload.family;
+        uint8_t family = 0, choice = 0;
+        if (!decodePublisherReference(reference, loadedFonts.get(), family, choice)) {
           clear();
           return CacheLoadResult::Invalid;
         }
-        stylePool_[i].defined.fontFamily = (family & 0x80) != 0;
-        stylePool_[i].fontFamily = family & 0x7f;
+        stylePool_[i].defined.fontFamily = (reference & 0x80) != 0;
+        stylePool_[i].fontFamily = family;
+        stylePool_[i].fontFamilyChoice = choice;
       }
     }
     styleCount_ = styleCount;
