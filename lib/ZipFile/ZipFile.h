@@ -118,7 +118,8 @@ class ZipFile {
 
   bool loadFileStatSlim(const char* filename, FileStatSlim* fileStat);
   bool readStatToStream(const FileStatSlim& stat, Print& output, size_t chunkSize, bool allowEarlyStop,
-                        bool requireExactCompressedBytes = false);
+                        bool requireExactCompressedBytes = false, void (*yield)(void*) = nullptr,
+                        void* yieldContext = nullptr);
   long getDataOffset(const FileStatSlim& fileStat);
   bool loadZipDetails();
   bool scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t));
@@ -173,8 +174,9 @@ class ZipFile {
                            void (*yield)(void*) = nullptr, void* yieldContext = nullptr);
   // The callback must stage all effects until this call returns Complete. The
   // archive and storage lock remain owned across the scan and each read; the
-  // session must never escape the callback. Offsets in results are not valid
-  // outside this session and cannot authorize a later extraction.
+  // session must never escape the callback. The yield callback may service
+  // the watchdog but must not mutate storage or re-enter this session. Offsets
+  // in results cannot authorize a later extraction.
   static constexpr size_t MAX_PROBED_OUTPUT_BYTES = 2 * 1024 * 1024;
   static constexpr size_t MAX_PROBED_INPUT_BYTES = 4 * 1024 * 1024;
   static constexpr size_t MAX_PROBED_CHUNK_BYTES = 4096;
@@ -185,12 +187,15 @@ class ZipFile {
     bool read(size_t index, Print& output, size_t chunkSize = 4096);
    private:
     friend class ZipFile;
-    MemberSession(ZipFile& zip, const std::string_view* names, const MemberResult* results, size_t count)
-        : zip_(zip), names_(names), results_(results), count_(count) {}
+    MemberSession(ZipFile& zip, const std::string_view* names, const MemberResult* results, size_t count,
+                  void (*yield)(void*), void* yieldContext)
+        : zip_(zip), names_(names), results_(results), count_(count), yield_(yield), yieldContext_(yieldContext) {}
     ZipFile& zip_;
     const std::string_view* names_;
     const MemberResult* results_;
     size_t count_;
+    void (*yield_)(void*) = nullptr;
+    void* yieldContext_ = nullptr;
     uint64_t bytesRead_ = 0;
     uint64_t compressedBytesRead_ = 0;
     bool healthy_ = true;
@@ -199,7 +204,8 @@ class ZipFile {
                                 bool (*visit)(void*, MemberSession&), void* context,
                                 void (*yield)(void*) = nullptr, void* yieldContext = nullptr);
  private:
-  bool readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize);
+  bool readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize,
+                        void (*yield)(void*), void* yieldContext);
 
  public:
   // Checked central-directory identity for a unique entry. Used to avoid

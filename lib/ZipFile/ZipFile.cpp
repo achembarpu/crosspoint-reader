@@ -998,7 +998,7 @@ ZipFile::ProbeStatus ZipFile::withProbedMembers(const std::string_view* names, s
   bool complete = scanProbedMembers(file, names, count, scratch.get(), yield, yieldContext);
   if (complete) {
     for (size_t i = 0; i < count; ++i) staged[i] = scratch->requests[i].result;
-    MemberSession session(*this, names, staged.get(), count);
+    MemberSession session(*this, names, staged.get(), count, yield, yieldContext);
     complete = visit(context, session) && session.healthy_;
   }
   const bool closed = close();
@@ -1012,7 +1012,7 @@ bool ZipFile::MemberSession::read(size_t index, Print& output, size_t chunkSize)
     healthy_ = false;
     return false;
   }
-  healthy_ = zip_.readProbedMember(names_[index], results_[index], output, chunkSize);
+  healthy_ = zip_.readProbedMember(names_[index], results_[index], output, chunkSize, yield_, yieldContext_);
   if (healthy_) {
     bytesRead_ += results_[index].uncompressedSize;
     compressedBytesRead_ += results_[index].compressedSize;
@@ -1020,7 +1020,8 @@ bool ZipFile::MemberSession::read(size_t index, Print& output, size_t chunkSize)
   return healthy_;
 }
 
-bool ZipFile::readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize) {
+bool ZipFile::readProbedMember(std::string_view name, const MemberResult& result, Print& output, size_t chunkSize,
+                               void (*yield)(void*), void* yieldContext) {
   if (!file || result.state != MemberState::Found || !chunkSize || name.empty() || name.size() > 255 ||
       result.centralOffset < result.centralStart || result.centralOffset > result.centralEnd ||
       result.centralEnd - result.centralOffset < 46 || result.localOffset >= result.centralStart ||
@@ -1081,7 +1082,8 @@ bool ZipFile::readProbedMember(std::string_view name, const MemberResult& result
   const FileStatSlim stat{result.method, static_cast<uint32_t>(compressed), static_cast<uint32_t>(uncompressed),
                           static_cast<uint32_t>(local)};
   ProbeCrcSink sink(output);
-  return readStatToStream(stat, sink, chunkSize, false, true) && sink.size() == uncompressed && sink.crc() == result.crc32;
+  return readStatToStream(stat, sink, chunkSize, false, true, yield, yieldContext) && sink.size() == uncompressed &&
+         sink.crc() == result.crc32;
 }
 
 bool ZipFile::scanFileEntries(void* context, void (*visit)(void*, std::string_view, uint32_t, uint32_t)) {
@@ -1369,7 +1371,8 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 }
 
 bool ZipFile::readStatToStream(const FileStatSlim& fileStat, Print& out, const size_t chunkSize,
-                               const bool allowEarlyStop, const bool requireExactCompressedBytes) {
+                               const bool allowEarlyStop, const bool requireExactCompressedBytes,
+                               void (*yield)(void*), void* yieldContext) {
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return false;
 
@@ -1396,6 +1399,7 @@ bool ZipFile::readStatToStream(const FileStatSlim& fileStat, Print& out, const s
 
     size_t remaining = inflatedDataSize;
     while (remaining > 0) {
+      if (yield) yield(yieldContext);
       const size_t requested = remaining < chunkSize ? remaining : chunkSize;
       const int result = file.read(buffer, requested);
       if (result <= 0 || static_cast<size_t>(result) > requested) {
@@ -1451,6 +1455,7 @@ bool ZipFile::readStatToStream(const FileStatSlim& fileStat, Print& out, const s
     size_t totalProduced = 0;
 
     while (true) {
+      if (yield) yield(yieldContext);
       size_t produced;
       const InflateStream::Status status = inflate.readAtMost(outputBuffer, chunkSize, &produced);
 

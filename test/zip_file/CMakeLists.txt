@@ -11,10 +11,13 @@ target_include_directories(ZipFileTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs
   ${REPO_ROOT}/lib/ZipFile
   ${REPO_ROOT}/lib/Epub
+  ${REPO_ROOT}/lib/Epub/Epub
+  ${REPO_ROOT}/lib/Epub/Epub/css
   ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/lib/Serialization
   ${REPO_ROOT}/lib/hal
   ${REPO_ROOT}/lib/miniz/src
 )
+target_compile_definitions(ZipFileTest PRIVATE PUBLISHER_TEST_ROOT="${REPO_ROOT}")
 target_link_libraries(ZipFileTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(ZipFileTest)
