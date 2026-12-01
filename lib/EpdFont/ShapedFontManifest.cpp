@@ -57,6 +57,21 @@ bool Collector::contains(const int32_t fontId, const uint8_t style) const {
   return false;
 }
 
+bool Collector::covers(const Collector& required) const {
+  if (failed_ || required.failed_) return false;
+  uint16_t index = 0;
+  for (uint16_t wanted = 0; wanted < required.count_; ++wanted) {
+    const Entry& entry = required.entries_[wanted];
+    while (index < count_ && (entries_[index].fontId < entry.fontId ||
+                              (entries_[index].fontId == entry.fontId && entries_[index].style < entry.style)))
+      ++index;
+    if (index == count_ || entries_[index].fontId != entry.fontId || entries_[index].style != entry.style ||
+        entries_[index].digest != entry.digest)
+      return false;
+  }
+  return true;
+}
+
 bool Collector::refresh(const int32_t fontId, const uint8_t style, Resolve resolve, void* context) {
   if (failed_) return false;
   for (uint16_t i = 0; i < count_; ++i) {

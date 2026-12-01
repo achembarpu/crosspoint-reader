@@ -550,3 +550,20 @@ TEST(ShapedFontManifest, PublicationRechecksIdentityAfterWritingAndReportsFailur
   sink.fail = false; source.failResolve = true;
   EXPECT_EQ(publish(), shapedFontManifest::Result::Unavailable);
 }
+
+TEST(ShapedFontManifest, InProgressSectionCoversOnlyMatchingPreparedFaces) {
+  Manifest source;
+  shapedFontManifest::Entry primary{41, 0, {}}, fallback{42, 1, {}};
+  primary.digest.fill(1); fallback.digest.fill(2);
+  source.current = {primary, fallback};
+  shapedFontManifest::Collector build, page;
+  ASSERT_TRUE(build.record(41, 0, resolveManifest, &source));
+  ASSERT_TRUE(page.record(42, 1, resolveManifest, &source));
+  EXPECT_FALSE(build.covers(page));
+  ASSERT_TRUE(build.record(42, 1, resolveManifest, &source));
+  EXPECT_TRUE(build.covers(page));
+  source.current[1].digest[0] ^= 1;
+  shapedFontManifest::Collector changedPage;
+  ASSERT_TRUE(changedPage.record(42, 1, resolveManifest, &source));
+  EXPECT_FALSE(build.covers(changedPage));
+}
