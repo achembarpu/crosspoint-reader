@@ -224,13 +224,17 @@ bool targetIdentity(const std::string& path, AliasIdentity& identity) {
 bool findKnownNames(const std::string& root, const char* const* names, size_t count, uint8_t& found) {
 #if defined(SIMULATOR)
   found = 0;
-  struct Names { const char* const* names; size_t count; uint8_t& found; size_t entries = 0; } scan{names, count, found};
-  return Storage.visitDirectoryChecked(root.c_str(), [](const char* name, bool, void* raw) {
+  uint8_t matches = 0;
+  struct Names { const char* const* names; size_t count; uint8_t& matches; size_t entries = 0; } scan{names, count, matches};
+  const bool complete = Storage.visitDirectoryChecked(root.c_str(), [](const char* name, bool, void* raw) {
     auto& state = *static_cast<Names*>(raw);
     if (++state.entries > MAX_SCAN_ENTRIES) return false;
-    for (size_t i = 0; i < state.count; ++i) if (!strcasecmp(name, state.names[i])) state.found |= 1u << i;
+    for (size_t i = 0; i < state.count; ++i) if (!strcasecmp(name, state.names[i])) state.matches |= 1u << i;
     return true;
   }, &scan);
+  if (!complete) return false;
+  found = matches;
+  return true;
 #else
   return Storage.findAsciiLongNamesChecked(root.c_str(), names, count, found, MAX_SCAN_ENTRIES);
 #endif

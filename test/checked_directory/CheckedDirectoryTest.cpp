@@ -31,7 +31,8 @@ struct Dir {
   std::vector<Entry> entries;
   size_t position = 0, index = 0;
   unsigned seeks = 0;
-  bool readFails = false, seekFails = false;
+  bool readFails = false, seekFails = false, closeFails = false;
+  bool close() { return !closeFails; }
   int failOnRead = -1;
   int reads = 0;
   bool seekSet(int n) {
@@ -194,16 +195,45 @@ int main() {
   uint8_t matches = 0;
   Dir matchFat{longFat("CSS_rules.cache.intent"), {}};
   assert(checked_directory::findAsciiLongNames(matchFat, 32, wanted, 3, matches) && matches == 1);
+  assert(matchFat.seeks == 1 && matchFat.reads == static_cast<int>(matchFat.blocks.size()) + 1);
   Dir prefixFat{longFat("css_rules.cac"), {}};
   assert(checked_directory::findAsciiLongNames(prefixFat, 32, wanted, 3, matches) && matches == 0);
   Dir shortFat{{fat("SECTIONS", 0x10)}, {}};
   assert(checked_directory::findAsciiLongNames(shortFat, 32, wanted, 3, matches) && matches == 4);
   matchFat.blocks[0][13] ^= 1;
+  matches = 0xff;
   assert(!checked_directory::findAsciiLongNames(matchFat, 32, wanted, 3, matches));
+  assert(matches == 0);
   Dir matchExfat{longExfat("css_rules.cache.stage"), {}};
   assert(checked_directory::findAsciiLongNames(matchExfat, 64, wanted, 3, matches) && matches == 2);
   matchExfat.blocks[2][2] ^= 1;
+  matches = 0xff;
   assert(!checked_directory::findAsciiLongNames(matchExfat, 64, wanted, 3, matches));
+  assert(matches == 0);
+  // Previously matched entries are not returned if a later record is torn,
+  // malformed, or unreadable; neither FAT nor exFAT can publish partial scans.
+  Dir lateFat{longFat("css_rules.cache.intent"), {}};
+  lateFat.blocks.push_back(Block(32));
+  lateFat.blocks.back()[0] = 0x41; lateFat.blocks.back()[11] = 0x0f;
+  matches = 0xff;
+  assert(!checked_directory::findAsciiLongNames(lateFat, 32, wanted, 3, matches) && matches == 0);
+  Dir shortRead{longFat("css_rules.cache.intent"), {}};
+  shortRead.failOnRead = static_cast<int>(shortRead.blocks.size());
+  matches = 0xff;
+  assert(!checked_directory::findAsciiLongNames(shortRead, 32, wanted, 3, matches) && matches == 0);
+  Dir lateEx{longExfat("css_rules.cache.stage"), {}};
+  const auto damagedEx = longExfat("css_rules.cache.intent");
+  lateEx.blocks.insert(lateEx.blocks.end(), damagedEx.begin(), damagedEx.end());
+  lateEx.blocks.back()[2] ^= 1;
+  matches = 0xff;
+  assert(!checked_directory::findAsciiLongNames(lateEx, 64, wanted, 3, matches) && matches == 0);
+  Dir failedClose{longFat("css_rules.cache.intent"), {}};
+  failedClose.closeFails = true;
+  matches = 0xff;
+  assert(!checked_directory::findAsciiLongNamesAndClose(failedClose, 32, wanted, 3, matches) && matches == 0);
+  Dir boundedNames{longFat("css_rules.cache.intent"), {}};
+  matches = 0xff;
+  assert(!checked_directory::findAsciiLongNames(boundedNames, 32, wanted, 3, matches, {}, 0) && matches == 0);
   const auto pattern = (std::filesystem::temp_directory_path() / "css-sim-identity-XXXXXX").string();
   std::vector<char> temporary(pattern.begin(), pattern.end());
   temporary.push_back(0);
