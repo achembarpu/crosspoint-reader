@@ -77,6 +77,11 @@ def main() -> None:
         "0:WAIT:SCREEN:.*An unusually long.*distinctive book title", "600:TAP:150,230",
         "0:WAIT:SCREEN:.*Short Chapter.*1/5", "400:QUIT",
     ], [], [], long_title)
+    run_scenario(root, "file-actions-name", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+        "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "500:TAP:150,140,1300",
+        "0:WAIT:SCREEN:.*sample.epub.*Open.*Delete.*Rename", "500:QUIT",
+    ], [], [])
     run_scenario(root, "reading", [
         "0:WAIT:Entering activity: Home", "200:TAP:180,345",
         "0:WAIT:SCREEN:.*SD card.*books", "200:TAP:150,140",
