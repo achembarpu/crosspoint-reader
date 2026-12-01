@@ -629,6 +629,50 @@ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedString
               targetedAllocations);
 }
 
+TEST(BookMetadataCacheReader, RemovesSoftHyphensFromNewAndExistingTocTitles) {
+  const std::string dir = cacheDir();
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::string legacy =
+      "Ca\xC2\xAD"
+      "fe\xC2\xAD\xCC\x81";
+  const std::string placeholder(legacy.size(), 'X');
+  const std::string expected = "Caf\xC3\xA9";
+  zipEntrySizes.clear();
+  zipEntrySizes[chapterHref(0)] = 1000;
+  BookMetadataCache writer(dir);
+  ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
+  writer.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(writer.endContentOpfPass() && writer.beginTocPass());
+  writer.createTocEntry(legacy, chapterHref(0), "", 1);
+  writer.createTocEntry(placeholder, chapterHref(0), "", 1);
+  ASSERT_TRUE(writer.endTocPass() && writer.endWrite());
+  ASSERT_TRUE(writer.buildBookBin("book.epub", {}));
+
+  // Model a v10 cache written before this fix without changing its offsets.
+  const auto path = std::filesystem::path(dir) / "book.bin";
+  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+  ASSERT_TRUE(file);
+  const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  const auto pos = bytes.find(placeholder);
+  ASSERT_NE(pos, std::string::npos);
+  ASSERT_EQ(bytes.find(placeholder, pos + 1), std::string::npos);
+  file.clear();
+  file.seekp(static_cast<std::streamoff>(pos));
+  file.write(legacy.data(), static_cast<std::streamsize>(legacy.size()));
+  file.close();
+
+  BookMetadataCache cache(dir);
+  ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(cache.getTocTitle(i), expected);
+    EXPECT_EQ(cache.getTocEntry(i).title, expected);
+  }
+  std::ifstream saved(path, std::ios::binary);
+  const std::string after{std::istreambuf_iterator<char>(saved), std::istreambuf_iterator<char>()};
+  EXPECT_NE(after.find(legacy), std::string::npos);  // Reading did not rewrite the v10 cache.
+}
+
 TEST(BookMetadataCacheReader, TargetedReadsRejectTruncatedEntriesAndRetryFailedSeeks) {
   const std::string dir = cacheDir();
   buildBook(dir, 3);

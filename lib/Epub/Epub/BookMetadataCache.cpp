@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <utility>
 
 #include "FsHelpers.h"
 
@@ -23,6 +24,26 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
+
+// Old v10 caches can contain discretionary hyphens in titles. Normalize on
+// read as well as write so existing books do not need to be reindexed.
+std::string normalizeTocTitle(std::string title, bool composeAlways = false) {
+  if (title.find("\xC2\xAD") == std::string::npos) {
+    if (composeAlways) return utf8ComposeNfc(std::move(title));
+    return title;
+  }
+  size_t out = 0;
+  for (size_t in = 0; in < title.size();) {
+    if (static_cast<unsigned char>(title[in]) == 0xC2 && in + 1 < title.size() &&
+        static_cast<unsigned char>(title[in + 1]) == 0xAD) {
+      in += 2;
+    } else {
+      title[out++] = title[in++];
+    }
+  }
+  title.resize(out);
+  return utf8ComposeNfc(std::move(title));
+}
 
 // Chunked so book indexing does not require a single large contiguous block.
 class TocSpineMap {
@@ -82,6 +103,7 @@ template <typename F>
 BookMetadataCache::TocEntry readTocEntryFrom(F& file) {
   BookMetadataCache::TocEntry entry;
   serialization::readString(file, entry.title);
+  entry.title = normalizeTocTitle(std::move(entry.title));
   serialization::readString(file, entry.href);
   serialization::readString(file, entry.anchor);
   serialization::readPod(file, entry.level);
@@ -680,7 +702,7 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
   // Compose the title to NFC at index time so the cache stores precomposed glyphs;
   // device fonts have no combining-mark positioning, so NFD titles render broken.
-  const TocEntry entry(utf8ComposeNfc(title), href, anchor, level, spineIndex);
+  const TocEntry entry(normalizeTocTitle(title, true), href, anchor, level, spineIndex);
   if (passOut) {
     writeTocEntryTo(*passOut, entry);
   } else {
@@ -964,7 +986,7 @@ std::string BookMetadataCache::getTocTitle(const int index) {
     return {};
   title.resize(titleLength);
   if (titleLength && bookFile.read(&title[0], titleLength) != static_cast<int>(titleLength)) return {};
-  return title;
+  return normalizeTocTitle(std::move(title));
 }
 
 BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(HalFile& file) const {
