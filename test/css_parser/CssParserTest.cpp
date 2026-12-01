@@ -1786,3 +1786,28 @@ TEST_F(CssParserTest, PublisherCacheRejectsUnknownOrderedChoiceReference) {
   EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Invalid);
   EXPECT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Invalid);
 }
+
+TEST_F(CssParserTest, PublisherQuotedDeclarationDelimitersStayInTheFamilyAcrossChunks) {
+  CssParser parser(cachePath());
+  parser.enablePublisherFontCollection();
+  const std::string css = ".first { font-family: \"A;{B}/*C\"; font-weight: bold; }"
+                          "@font-face { font-family: \"A;{B}/*C\"; src: url(font.ttf); }";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    for (const char c : *static_cast<const std::string*>(raw))
+      if (!consume(context, reinterpret_cast<const uint8_t*>(&c), 1)) return false;
+    return true;
+  };
+  ASSERT_EQ(parser.loadFromChunks(producer, const_cast<std::string*>(&css)), CssParser::ParseResult::Complete);
+  ASSERT_NE(parser.publisherFonts(), nullptr);
+  const auto family = parser.publisherFonts()->findFamily("A;{B}/*C");
+  ASSERT_NE(family, 0);
+  EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
+  bool complete = false;
+  const auto inlineStyle = CssParser::parseInlineStyle("font-family: \"A;{B}/*C\"; font-style: italic", &parser, &complete);
+  EXPECT_TRUE(complete);
+  EXPECT_EQ(inlineStyle.fontFamily, family);
+  ASSERT_TRUE(parser.saveToCache(true));
+  parser.clear();
+  ASSERT_EQ(parser.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(parser.resolveStyle("p", "first").fontFamily, family);
+}

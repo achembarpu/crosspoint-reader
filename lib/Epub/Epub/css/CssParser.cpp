@@ -1324,7 +1324,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
   bool inputTruncated = false;
   CssStyle currentStyle;
 
-  auto handleChar = [&](const char c) {
+  auto handleChar = [&](const char c, bool quoted = false) {
     if (inAtRule) {
       if (!collectPublisherFonts_) {
         if (c == '{')
@@ -1370,6 +1370,19 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
         else
           atKeywordDone = true;
       } else if (inFontFace && atDepth == 1 && !declBuffer.push_back(c)) {
+        declarationTruncated = true;
+        inputTruncated = true;
+      }
+      return;
+    }
+
+    // Quoted declaration values may contain CSS delimiters. Keep every
+    // byte in the current token rather than changing rule nesting or ending
+    // a declaration; quote/escape state is maintained by handleBytes.
+    if (collectPublisherFonts_ && quoted) {
+      if (bodyDepth == 0) {
+        if (!selector.push_back(c)) { selectorTruncated = true; inputTruncated = true; }
+      } else if (bodyDepth == 1 && !skippingRule && !declBuffer.push_back(c)) {
         declarationTruncated = true;
         inputTruncated = true;
       }
@@ -1450,7 +1463,7 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
     for (size_t i = 0; i < size; ++i) {
       const char c = static_cast<char>(buffer[i]);
       if (collectPublisherFonts_ && cssQuote) {
-        handleChar(c);
+        handleChar(c, true);
         if (cssEscape) cssEscape = false;
         else if (c == '\\') cssEscape = true;
         else if (c == cssQuote) cssQuote = 0;
@@ -1479,8 +1492,9 @@ CssParser::ParseResult CssParser::loadFromChunks(ChunkProducer producer, void* p
         maybeSlash = true;
         continue;
       }
-      if (collectPublisherFonts_ && (c == '\"' || c == '\'')) cssQuote = c;
-      handleChar(c);
+      const bool openingQuote = collectPublisherFonts_ && (c == '\"' || c == '\'');
+      if (openingQuote) cssQuote = c;
+      handleChar(c, openingQuote);
     }
   };
   using Handler = decltype(handleBytes);
