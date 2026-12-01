@@ -98,10 +98,32 @@ visitor counts were 37, 167, 1,337 and 13,037 respectively. The 1,000-each
 case read 16,650 CSS/receipt bytes in 77 file reads and wrote 4,203 bytes in
 695 writes. Warm inspection used one CSS open and one book-root scan regardless
 of N. These are host-level counts, not physical SD transactions or timings.
-The checked FAT/exFAT name and identity traversals validate and then scan the
-raw directory sequentially without reopening each child or resolving every
-long name. The host simulator uses its native checked iterator and exact host
+The checked FAT/exFAT name traversal validates and matches in one sequential
+pass; identity traversals validate and then scan sequentially. Neither reopens
+each child or resolves every long name. The host simulator uses its native checked iterator and exact host
 file identities instead of the simulator's lossy 32-bit cluster mapping.
+
+A separate warm-open comparison used the private English EPUB's actual cache
+root, which contained five entries after first reading. A modeled FAT directory
+for those names had nine records plus its end marker. The single-pass raw
+matcher made ten logical 32-byte directory reads (320 bytes) and one seek. For
+the same root plus 5,000 synthetic image entries, the model had 13,909 records
+and the matcher made 13,910 logical reads (445,120 bytes) and one seek. The
+pre-migration v20 CSS inspection did not traverse the whole root; it made a
+cache existence lookup and a CSS-file open, then 29 CSS reads / 26,310 bytes.
+The candidate makes those lookups plus one directory open, then 31 CSS reads /
+26,330 bytes. Counting the modeled directory reads gives candidate totals of
+41 reads / 26,650 bytes for the real cache and 13,941 reads / 471,450 bytes
+for the synthetic image-heavy root, excluding the existing path-lookup reads
+and the rest of book opening. With styles disabled the baseline skipped CSS
+inspection; the candidate performs the same inspection and directory scan.
+These are logical calls to the actual matcher against generated FAT records,
+not measured device sectors or latency. Actual LFN allocation and the FAT
+sector cache affect physical I/O. The former two-pass matcher used twice as
+many directory reads and two seeks. With host Clang `-O2 -fno-inline`, its
+matcher frame was 480 bytes plus a nested 176-byte validation frame; the
+single-pass matcher frame was 512 bytes, with caller and comparison frames
+additional in both cases. This is a compiler estimate, not device stack usage.
 
 The scan allows 1,052,656 entries, enough for the four section slots, their
 possible interruption artifacts, two HTML files per maximum 16-bit spine, and
