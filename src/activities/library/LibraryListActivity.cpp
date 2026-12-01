@@ -178,7 +178,9 @@ void LibraryListActivity::resolvePinned() {
   const auto& books = RECENT_BOOKS.getBooks();
   pinnedTotal = static_cast<uint8_t>(std::min<size_t>(books.size(), RecentBooksStore::MAX_RECENT_BOOKS));
   for (int i = 0; i < pinnedTotal; i++) pinnedAscRows[i] = 0xFFFF;
-  if (pinnedTotal > 0 && index.isOpen()) {
+  // Opened-only rows use the store directly and never need index overlap reads.
+  pinnedOverlapAvailable = !SETTINGS.libraryRecentOpenedOnly;
+  if (pinnedOverlapAvailable && pinnedTotal > 0 && index.isOpen()) {
     library::BookIdentity identities[RecentBooksStore::MAX_RECENT_BOOKS];
     for (int i = 0; i < pinnedTotal; i++) {
       const std::string& path = books[static_cast<size_t>(i)].path;
@@ -195,7 +197,7 @@ void LibraryListActivity::resolvePinned() {
       // Without the match the overlay would duplicate every pinned book that is
       // also in the index; better to drop the pins than to show doubles.
       LOG_ERR("LIB", "recent-book lookup failed; overlay disabled");
-      pinnedTotal = 0;
+      pinnedOverlapAvailable = false;
     }
   }
   refreshOverlap();
