@@ -41,6 +41,11 @@ class Collector {
   bool failed_ = false;
 };
 
+// Stream a complete non-empty manifest; the caller must discard its output
+// on failure and verify the collected identities again before publication.
+using Write = bool (*)(void* context, const uint8_t* bytes, size_t count);
+bool write(const Collector& entries, Write writeBytes, void* context);
+
 // Entries are sorted by signed font ID, then style, and must be unique. This
 // validates a trailer using one record of scratch; callers must preserve old
 // files on Unavailable and use old pages only for explicit position recovery.

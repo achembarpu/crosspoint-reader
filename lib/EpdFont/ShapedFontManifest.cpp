@@ -69,6 +69,18 @@ bool encode(const Entry& entry, uint8_t (&out)[ENTRY_BYTES]) {
   return true;
 }
 
+bool write(const Collector& entries, Write writeBytes, void* context) {
+  if (entries.failed() || !entries.size() || !writeBytes) return false;
+  const uint8_t header[HEADER_BYTES] = {VERSION, static_cast<uint8_t>(entries.size()),
+                                        static_cast<uint8_t>(entries.size() >> 8)};
+  if (!writeBytes(context, header, sizeof(header))) return false;
+  for (uint16_t i = 0; i < entries.size(); ++i) {
+    uint8_t bytes[ENTRY_BYTES];
+    if (!encode(entries[i], bytes) || !writeBytes(context, bytes, sizeof(bytes))) return false;
+  }
+  return true;
+}
+
 Result validate(Read read, void* readContext, uint64_t offset, uint64_t length, Resolve resolve, void* resolveContext) {
   if (!read || !resolve || length < HEADER_BYTES || offset > UINT64_MAX - length) return Result::Invalid;
   uint8_t header[HEADER_BYTES];

@@ -311,3 +311,37 @@ TEST(ShapedFontManifest, CollectorHasBoundedFaceCount) {
   EXPECT_EQ(collector.size(), shapedFontManifest::MAX_FACES);
   EXPECT_EQ(collector.verify(resolve, nullptr), shapedFontManifest::Result::Unavailable);
 }
+
+TEST(ShapedFontManifest, CollectorWritesAValidatedManifestAndReportsShortWrites) {
+  Manifest source;
+  source.current = {{7, 1, {}}, {-4, 0, {}}};
+  source.current[0].digest[0] = 2;
+  source.current[1].digest[0] = 3;
+  shapedFontManifest::Collector collector;
+  ASSERT_TRUE(collector.record(7, 1, resolveManifest, &source));
+  ASSERT_TRUE(collector.record(-4, 0, resolveManifest, &source));
+  struct Sink {
+    std::vector<uint8_t> bytes;
+    int calls = 0;
+    int failAt = -1;
+  };
+  const auto write = [](void* context, const uint8_t* data, size_t count) {
+    auto& sink = *static_cast<Sink*>(context);
+    if (sink.calls++ == sink.failAt) return false;
+    sink.bytes.insert(sink.bytes.end(), data, data + count);
+    return true;
+  };
+  Sink sink;
+  ASSERT_TRUE(shapedFontManifest::write(collector, write, &sink));
+  source.bytes = sink.bytes;
+  EXPECT_EQ(validateManifest(source), shapedFontManifest::Result::Valid);
+  for (int i = 0; i < 3; ++i) {
+    Sink partial;
+    partial.failAt = i;
+    EXPECT_FALSE(shapedFontManifest::write(collector, write, &partial));
+  }
+  shapedFontManifest::Collector empty;
+  Sink untouched;
+  EXPECT_FALSE(shapedFontManifest::write(empty, write, &untouched));
+  EXPECT_TRUE(untouched.bytes.empty());
+}
