@@ -715,6 +715,10 @@ void WebDAVHandler::copyOrMove(WebServer& s, bool move) {
     s.send(409, "text/plain", "Destination cannot be checked");
     return;
   }
+  if (move && !invalidateSleepImageCache(srcPath.c_str())) {
+    s.send(500, "text/plain", "Cannot clear sleep image cache");
+    return;
+  }
   if (!transferadmission::tryBegin(false)) {
     s.send(503, "text/plain", "Transfer busy or recovery required");
     return;
