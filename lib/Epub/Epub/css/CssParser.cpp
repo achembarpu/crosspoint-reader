@@ -1866,7 +1866,9 @@ bool CssParser::saveToCache(const bool complete) const {
     if (!writeOk) break;
   }
 
-  if (!writeOk || !file.close()) {
+  // Publish only after the temporary cache is on storage. A failed sync
+  // leaves the previous CSS cache and its associated layouts untouched.
+  if (!writeOk || !file.sync() || !file.close()) {
     LOG_ERR("CSS", "Failed to write temporary CSS cache");
     file.close();
     Storage.remove(tmpPath.c_str());
