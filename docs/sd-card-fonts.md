@@ -235,4 +235,6 @@ To list all presets with codepoint counts:
 
 `--fallback-regular`, `--fallback-bold`, `--fallback-italic`, `--fallback-bolditalic` — a second font that fills the code points the style's font lacks. In `sd-fonts.yaml`, set this per family with `fallback:`. The device loads at most 4096 intervals per style, and each gap of missing code points between two supported code points adds one interval. A CJK font that covers only part of the kanji block can exceed that limit; a fuller fallback such as Noto Sans/Serif CJK closes the gaps. The converted font includes the fallback's glyphs, so for a catalog font the fallback's license notice must also be in `licenses/fonts.txt`.
 
+Complex-script shaping uses one font face per style. When a fallback supplies an Indic or shared shaping character missing from the primary face, conversion stops with an error so that a fallback glyph is not silently replaced by the primary font's missing-glyph symbol. Use a primary font that covers the script, or pass `--no-shaping` only if unshaped output is intended.
+
 Install custom fonts via the web interface or manual SD card copy.

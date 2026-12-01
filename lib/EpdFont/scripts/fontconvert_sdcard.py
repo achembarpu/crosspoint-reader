@@ -697,6 +697,16 @@ def rasterize_shaping_glyphs(fontfile, size, load_flags, first_offset, scripts):
     return glyphs, glyph_count, shaping_blob.pack_section(ppem26_6, layout_bytes)
 
 
+class UnsupportedShapingFallback(ValueError):
+    """The primary shaping face cannot represent a glyph from its fallback."""
+
+
+def _requires_single_shaping_face(codepoint):
+    return (any(script.first <= codepoint < script.first + 0x80
+                for script in shaping_blob.SCRIPTS.values())
+            or any(start <= codepoint <= end for start, end in shaping_blob.SHARED_INTERVALS))
+
+
 def rasterize_font_style(fontfile, size, intervals, style_id=0, force_autohint=False,
                          fallback_fontfile=None, shaping=True):
     """Rasterize all glyphs for one font style. Returns StyleRasterData."""
@@ -744,8 +754,14 @@ def rasterize_font_style(fontfile, size, intervals, style_id=0, force_autohint=F
     for i_start, i_end in intervals:
         start = i_start
         for code_point in range(i_start, i_end + 1):
-            has_primary = face.get_char_index(code_point) != 0 or code_point in ligature_glyph_indices
+            primary_glyph = face.get_char_index(code_point)
+            has_primary = primary_glyph != 0 or code_point in ligature_glyph_indices
             has_fallback = fallback_face and fallback_face.get_char_index(code_point) != 0
+            if shaping and has_fallback and not primary_glyph and _requires_single_shaping_face(code_point):
+                raise UnsupportedShapingFallback(
+                    f"{style_label}: fallback supplies U+{code_point:04X}, but complex-script shaping "
+                    "uses only the primary font. Choose a primary font covering this character or use "
+                    "--no-shaping to explicitly generate unshaped text.")
             if not has_primary and not has_fallback:
                 if start < code_point:
                     validated_intervals.append((start, code_point - 1))
@@ -1159,11 +1175,14 @@ def main():
             filename = f"{font_name}_{sz}.cpfont"
             output_path = os.path.join(output_dir, filename)
         print(f"Generating {output_path} (size {sz}, {len(style_fonts)} style(s), v{CPFONT_VERSION})...", file=sys.stderr)
-        total_size += generate_cpfont_multistyle(
-            style_fonts, sz, intervals, output_path,
-            force_autohint=args.force_autohint,
-            fallback_style_fonts=fallback_style_fonts,
-            shaping=args.shaping)
+        try:
+            total_size += generate_cpfont_multistyle(
+                style_fonts, sz, intervals, output_path,
+                force_autohint=args.force_autohint,
+                fallback_style_fonts=fallback_style_fonts,
+                shaping=args.shaping)
+        except UnsupportedShapingFallback as error:
+            raise SystemExit(f"Error: {error}") from None
     print(f"\nTotal: {len(sizes)} files, {total_size / 1024 / 1024:.2f} MB", file=sys.stderr)
 
 
