@@ -61,7 +61,7 @@ def main() -> None:
     page = int.from_bytes(restored[2:4], "little")
     current = published_section(cache, 0).read_bytes()
     count = struct.unpack_from("<H", current, 48)[0]
-    table = struct.unpack_from("<I", current, 57)[0]
+    table = struct.unpack_from("<I", current, 66)[0]
     if page >= count or table + count * 4 > len(current):
         raise RuntimeError("cannot inspect recovered section's visible-text table")
     offsets = struct.unpack_from(f"<{count}I", current, table)

@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -27,9 +31,7 @@ inline size_t readBytes = 0;
 inline size_t writeCalls = 0;
 }  // namespace HalFileTest
 
-constexpr int O_WRITE = 1;
-constexpr int O_CREAT = 2;
-constexpr int O_TRUNC = 4;
+constexpr int O_WRITE = O_WRONLY;
 
 class HalFile {
  public:
@@ -38,6 +40,21 @@ class HalFile {
   ~HalFile() { close(); }
   HalFile(const HalFile&) = delete;
   HalFile& operator=(const HalFile&) = delete;
+  HalFile(HalFile&& other) noexcept : file_(std::exchange(other.file_, nullptr)) {}
+  HalFile& operator=(HalFile&& other) noexcept {
+    if (this != &other) { close(); file_ = std::exchange(other.file_, nullptr); }
+    return *this;
+  }
+  bool openExclusive(const char* path) {
+    close();
+    const int fd = ::open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return false;
+    file_ = fdopen(fd, "r+b");
+    if (!file_) { ::close(fd); return false; }
+    return true;
+  }
+  bool isDirectory() const { struct stat st{}; return !file_ || fstat(fileno(file_), &st) || S_ISDIR(st.st_mode); }
+  uint32_t firstCluster() const { struct stat st{}; return file_ && !fstat(fileno(file_), &st) ? static_cast<uint32_t>(st.st_ino) : 0; }
 
   bool open(const char* path, const char* mode) {
     close();
@@ -155,7 +172,13 @@ class HalStorage {
   std::string resolvePath(const std::string& path) const {
     return path == "/.crosspoint/dicthtml.tmp" && !dictionaryTempPath.empty() ? dictionaryTempPath : path;
   }
-  HalFile open(const char* path, int) { return HalFile(resolvePath(path).c_str()); }
+  HalFile open(const char* path, int flags) {
+    HalFile file;
+    const auto resolved = resolvePath(path);
+    if (flags & O_EXCL) file.openExclusive(resolved.c_str());
+    else file.open(resolved.c_str(), flags == O_RDONLY ? "rb" : (flags & O_RDWR) ? "r+b" : "wb");
+    return file;
+  }
   bool openFileForRead(const char*, const std::string& path, HalFile& file) {
     readOpens++;
     if (HalFileTest::failNextOpen || HalFileTest::opensBeforeFailure == 0) {
@@ -165,6 +188,45 @@ class HalStorage {
     }
     if (HalFileTest::opensBeforeFailure > 0) --HalFileTest::opensBeforeFailure;
     return file.open(resolvePath(path).c_str(), "rb");
+  }
+  bool visitDirectoryChecked(const char* path, bool (*visitor)(const char*, bool, void*), void* context) {
+    std::error_code error;
+    std::filesystem::directory_iterator entries(path, error);
+    if (error) return false;
+    for (const auto& entry : entries) {
+      const auto name = entry.path().filename().string();
+      const bool directory = entry.is_directory(error);
+      if (error || !visitor(name.c_str(), directory, context)) return false;
+    }
+    return true;
+  }
+  bool findAsciiLongNamesChecked(const char* path, const char* const* names, size_t count, uint8_t& found, size_t maxEntries) {
+    found = 0;
+    struct Scan { const char* const* names; size_t count; uint8_t& found; size_t maxEntries; size_t entries = 0; } scan{names, count, found, maxEntries};
+    return visitDirectoryChecked(path, [](const char* name, bool, void* raw) {
+      auto& scan = *static_cast<Scan*>(raw);
+      if (++scan.entries > scan.maxEntries) return false;
+      for (size_t i = 0; i < scan.count; ++i) if (!strcasecmp(name, scan.names[i])) scan.found |= 1u << i;
+      return true;
+    }, &scan);
+  }
+  bool visitDirectoryIdentitiesChecked(const char* path,
+      bool (*visitor)(bool, uint32_t, uint64_t, void*), void* context, size_t maxEntries) {
+    std::error_code error;
+    std::filesystem::directory_iterator entries(path, error);
+    if (error) return false;
+    size_t entryCount = 0;
+    for (const auto& entry : entries) {
+      if (++entryCount > maxEntries) return false;
+      const auto name = entry.path().filename().string();
+      struct stat st{};
+      if (::stat(entry.path().c_str(), &st)) return false;
+      const bool directory = S_ISDIR(st.st_mode);
+      uint32_t cluster = static_cast<uint32_t>(st.st_ino);
+
+      if (!visitor(directory, cluster, directory ? 0 : st.st_size, context)) return false;
+    }
+    return true;
   }
   bool isPathDefinitelyAbsent(const std::string& path) {
     if (HalFileTest::failAbsenceChecks) return false;

@@ -137,6 +137,17 @@ TEST(SectionCacheHeader, RendererRevisionMustMatchEvenForLookup) {
   EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true), sectionCache::LoadResult::Rebuild);
 }
 
+TEST(SectionCacheHeader, UnknownShapingExtensionIsUnavailableEvenForRecoveryInspection) {
+  ReaderRenderSpec spec;
+  for (size_t field : {39u, 40u, 44u}) {
+    auto file = fixture(spec, false);
+    file.data[field] = 1;
+    sectionCache::Header header;
+    EXPECT_EQ(sectionCache::readHeader(file, spec, 80, 202, header, true, true),
+              sectionCache::LoadResult::Unavailable) << field;
+  }
+}
+
 TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {
   ReaderRenderSpec spec;
   auto file = fixture(spec, false);
@@ -207,14 +218,14 @@ TEST(SectionCachePageLookup, ReadsBothHeaderOffsetsTogetherAndPositionsAtPage) {
   File file;
   file.data.resize(128);
   const uint32_t offsets[5] = {80, 88, 96, 104, 112};
-  const uint32_t pagePositions[2] = {70, 71};
+  const uint32_t pagePositions[2] = {70, 72};
   const uint32_t visibleOffsets[2] = {10, 42};
   std::memcpy(file.data.data() + sectionCache::HEADER_SIZE - sizeof(offsets), offsets, sizeof(offsets));
   std::memcpy(file.data.data() + offsets[0], pagePositions, sizeof(pagePositions));
   std::memcpy(file.data.data() + offsets[4], visibleOffsets, sizeof(visibleOffsets));
   uint32_t visible = 0;
   EXPECT_TRUE(sectionCache::seekToPage(file, 1, visible));
-  EXPECT_EQ(file.pos, 71u);
+  EXPECT_EQ(file.pos, 72u);
   EXPECT_EQ(visible, 42u);
   EXPECT_EQ(file.seeks, 4u);
   EXPECT_EQ(file.reads, 3u);
