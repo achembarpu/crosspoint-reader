@@ -600,3 +600,26 @@ TEST_F(ComplexShaperTest, PrivateSourcesNeverReuseAFaceByAnUntrustedShortKey) {
   EXPECT_EQ(firstOut, secondOut);
   EXPECT_EQ(gLoads, 2);
 }
+
+TEST_F(ComplexShaperTest, PrivateTableSourcesDoNotReuseAHeadHash) {
+  struct CountedSource {
+    FlakySource fixture{0, false};
+    int reads = 0;
+  } first, second;
+  const auto loader = [](void* context, uint32_t tag, uint32_t* length) {
+    auto& source = *static_cast<CountedSource*>(context);
+    ++source.reads;
+    return loadFlakyTable(&source.fixture, tag, length);
+  };
+  ComplexShaper firstShaper, secondShaper;
+  firstShaper.setTableSource(loader, &first, true);
+  secondShaper.setTableSource(loader, &second, true);
+  firstShaper.setScale(kFixturePpem26_6);
+  secondShaper.setScale(kFixturePpem26_6);
+  std::string firstOut, secondOut;
+  ASSERT_TRUE(shapeToString(firstShaper, kBengaliShaping[0].utf8, firstOut));
+  ASSERT_TRUE(shapeToString(secondShaper, kBengaliShaping[0].utf8, secondOut));
+  EXPECT_EQ(firstOut, secondOut);
+  EXPECT_GT(first.reads, 1);
+  EXPECT_GT(second.reads, 1);
+}

@@ -42,8 +42,6 @@
 
 #if CROSSPOINT_VECTOR_FONTS
 
-#include "ComplexShaper.h"
-#include "ShapedFontIdentity.h"
 #include <FontPsram.h>
 #include <FtFont.h>
 
@@ -51,9 +49,11 @@
 #include <cstdint>
 #include <memory>
 
+#include "ComplexShaper.h"
 #include "EpdFont.h"
 #include "EpdFontData.h"
 #include "EpdFontFamily.h"
+#include "ShapedFontIdentity.h"
 
 class TtfEpdFont {
  public:
@@ -81,6 +81,8 @@ class TtfEpdFont {
   // Called only for a face whose shaped glyph IDs are about to be cached.
   // The caller must also bind the digest to a stable font/style locator.
   bool shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& out) const;
+  // Refreshed faces must not share shaping tables through the short head hash.
+  void usePrivateShapingFaces();
 
   // Drop cached glyphs while keeping their allocations for reuse.
   void clearCache();
@@ -196,6 +198,7 @@ class TtfEpdFont {
   };
 
   std::unique_ptr<ComplexShaper> shapers_[4];
+  bool privateShapingFaces_ = false;
   uint8_t shapingCoverage_[4] = {};
   Source sources_[4];                    // indexed by Style role
   Face faces_[4];                        // 0=regular 1=bold 2=italic 3=bold-italic

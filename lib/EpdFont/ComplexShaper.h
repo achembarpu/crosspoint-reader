@@ -52,7 +52,7 @@ class ComplexShaper {
   // being built. `contentKey` identifies the blob's content (0 = unknown, never
   // shared); table sources are identified by their 'head' table.
   void setBlobSource(BlobLoader loader, void* ctx, uint32_t contentKey);
-  void setTableSource(TableLoader loader, void* ctx);
+  void setTableSource(TableLoader loader, void* ctx, bool privateFace = false);
   // Pixels per em in 26.6 fixed point: the size positions are produced at.
   void setScale(uint32_t ppem26_6);
   // For text drawn from another instance of the source's design (a variable
@@ -151,13 +151,14 @@ class ComplexShaper {
   TableLoader tableLoader_ = nullptr;
   // Set by setTableSource(), so only builds with table sources link the
   // table path and the runtime planner behind it.
-  struct SharedFace* (*buildTableFace_)(TableLoader loader, void* ctx, uint32_t* key) = nullptr;
+  struct SharedFace* (*buildTableFace_)(TableLoader loader, void* ctx, uint32_t* key, bool privateFace) = nullptr;
   void* sourceCtx_ = nullptr;
   AdvanceSource advanceSource_ = nullptr;
   void* advanceCtx_ = nullptr;
   uint32_t scale26_6_ = 0;
 
   uint32_t contentKey_ = 0;
+  bool privateTableFace_ = false;
 
   struct SharedFace* face_ = nullptr;
   // After a failed build, skip this many shape() calls, for at most a

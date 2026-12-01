@@ -490,11 +490,11 @@ bool buildPlan(ot::Plan& plan, const ot::Face& face, const ot::Script script, co
 // Builds a face from a table source. `key` receives the source's identity: a
 // hash of its 'head' table, which carries the whole-file checksum and
 // timestamps; an existing face with that key is returned instead.
-SharedFace* buildTableFace(const ComplexShaper::TableLoader loader, void* ctx, uint32_t* key) {
+SharedFace* buildTableFace(const ComplexShaper::TableLoader loader, void* ctx, uint32_t* key, bool privateFace) {
   uint32_t lengths[kTableCount] = {};
   uint8_t* head = loader(ctx, kShapingTables[0], &lengths[0]);
   if (head == nullptr) return nullptr;
-  *key = fnv1a::hash(head, lengths[0]) | 1u;  // never 0
+  *key = privateFace ? 0 : (fnv1a::hash(head, lengths[0]) | 1u);
   if (SharedFace* existing = findFace(*key)) {
     budgetedFree(head);
     return existing;
@@ -633,11 +633,12 @@ void ComplexShaper::setBlobSource(const BlobLoader loader, void* ctx, const uint
   coverageChecked_ = coverageMask_ = 0;
 }
 
-void ComplexShaper::setTableSource(const TableLoader loader, void* ctx) {
+void ComplexShaper::setTableSource(const TableLoader loader, void* ctx, bool privateFace) {
   std::lock_guard<std::recursive_mutex> lock(shaperMutex());
   releaseLocked();
   cacheForget(this);
   tableLoader_ = loader;
+  privateTableFace_ = privateFace;
   buildTableFace_ = &buildTableFace;
   blobLoader_ = nullptr;
   sourceCtx_ = ctx;
@@ -685,7 +686,7 @@ bool ComplexShaper::ensureFace() {
     const uint32_t failuresBefore = transientFailures();
     uint32_t key = contentKey_;
     SharedFace* built = blobLoader_ != nullptr ? buildBlobFace(blobLoader_, sourceCtx_, key)
-                                               : buildTableFace_(tableLoader_, sourceCtx_, &key);
+                                               : buildTableFace_(tableLoader_, sourceCtx_, &key, privateTableFace_);
     if (built == nullptr) {
       if (transientFailures() == failuresBefore) {
         LOG_ERR("SHAPE", "Shaping source unusable; shaping disabled for this face");

@@ -1,14 +1,14 @@
 #include "TtfEpdFont.h"
 
-#include "TtfCoverage.h"
 #include "ShapingTokens.h"
+#include "TtfCoverage.h"
 
 #if CROSSPOINT_VECTOR_FONTS
 
 #include <IndicScripts.h>
 #include <Logging.h>
-#include <OtTable.h>
 #include <MemoryManager.h>
+#include <OtTable.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
 
@@ -482,8 +482,7 @@ const EpdGlyph* TtfEpdFont::faultGlyph(Face& f, const uint32_t cp) {
   TtfEpdFont* const sourceOwner = master_ ? master_ : this;
   Source& source = sourceOwner->sources_[f.srcIndex];
   source.readFailed = false;
-  freeink::font::FtFont::GlyphId gid =
-      shaping::isGlyphKey(cp) ? shaping::glyphIdForKey(cp) : f.ft->glyphId(cp);
+  freeink::font::FtFont::GlyphId gid = shaping::isGlyphKey(cp) ? shaping::glyphIdForKey(cp) : f.ft->glyphId(cp);
   if (source.readFailed) {
     f.incomplete = true;
     pendingFrameRetry_ = true;
@@ -665,8 +664,9 @@ bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, TextBuffer* out) {
       return false;
     }
     source.readFailed = false;
-    const bool drawsIndic = std::any_of(std::begin(indic::SCRIPTS), std::end(indic::SCRIPTS),
-                                        [probe](const indic::ScriptInfo& script) { return probe->ft->hasGlyph(script.probe); });
+    const bool drawsIndic =
+        std::any_of(std::begin(indic::SCRIPTS), std::end(indic::SCRIPTS),
+                    [probe](const indic::ScriptInfo& script) { return probe->ft->hasGlyph(script.probe); });
     if (source.readFailed) {
       ComplexShaper::noteLayoutFailure();
       owner->pendingFrameRetry_ = true;
@@ -687,7 +687,7 @@ bool TtfEpdFont::shapeThunk(void* ctx, const char* utf8, TextBuffer* out) {
       ComplexShaper::noteLayoutFailure();
       return false;
     }
-    shaper->setTableSource(&TtfEpdFont::loadShapeTable, &source);
+    shaper->setTableSource(&TtfEpdFont::loadShapeTable, &source, owner->privateShapingFaces_);
     shaper->setAdvanceSource(face->weight != 400 ? &TtfEpdFont::shapeAdvance : nullptr, face);
     shaper->setScale(owner->size26_6_);
   }
@@ -785,6 +785,11 @@ bool TtfEpdFont::coverageThunk(void* ctx, const uint32_t codepoint) {
 
 EpdFontFamily TtfEpdFont::family() const {
   return EpdFontFamily(pointSize_, &faces_[0].font, &faces_[1].font, &faces_[2].font, &faces_[3].font);
+}
+
+void TtfEpdFont::usePrivateShapingFaces() {
+  privateShapingFaces_ = true;
+  for (auto& shaper : shapers_) shaper.reset();
 }
 
 bool TtfEpdFont::shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& out) const {
