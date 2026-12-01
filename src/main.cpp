@@ -1443,6 +1443,9 @@ void loop() {
       delay(10);
       return;
     }
+#if FREEINK_DEVICE_EEGO_A4
+    display.controllerIdle();
+#endif
     skipLoopDelay = activityManager.skipLoopDelay();
   }
 
