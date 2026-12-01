@@ -281,6 +281,25 @@ TEST_F(CssParserTest, CompleteCacheIsValidatedDuringInspection) {
   EXPECT_TRUE(reader.empty());
 }
 
+TEST_F(CssParserTest, FailedSyncKeepsThePublishedCssCache) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(loadCss(writer, ".original { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  const auto original = readCache();
+  ASSERT_EQ(loadCss(writer, ".replacement { font-style: italic; }\n"), CssParser::ParseResult::Complete);
+
+  HalFile::failNextSync = true;
+  EXPECT_FALSE(writer.saveToCache(true));
+  EXPECT_EQ(readCache(), original);
+  EXPECT_FALSE(fs::exists(cacheTempFile()));
+  EXPECT_FALSE(fs::exists(cacheBackupFile()));
+
+  CssParser reader(cachePath());
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(reader.resolveStyle("span", "original").fontWeight, CssFontWeight::Bold);
+  EXPECT_FALSE(reader.resolveStyle("span", "replacement").hasFontStyle());
+}
+
 TEST_F(CssParserTest, FailedPromotionRestoresTheOnlyBackupCache) {
   CssParser writer(cachePath());
   ASSERT_EQ(loadCss(writer, ".original { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
