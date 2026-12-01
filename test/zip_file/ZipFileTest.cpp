@@ -6,10 +6,20 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "Epub/StreamContentIdentity.h"
+
+namespace {
+bool failNextProbeAllocation = false;
+}
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  if (failNextProbeAllocation) { failNextProbeAllocation = false; return nullptr; }
+  return std::malloc(size);
+}
+void operator delete(void* ptr, const std::nothrow_t&) noexcept { std::free(ptr); }
 
 namespace {
 
@@ -1154,4 +1164,229 @@ TEST_F(ZipFileTest, SharedArchiveRestartMatchesFreshDuplicateSelectionAndPropaga
   EXPECT_EQ(size, 5u);
   HalFile::failNextClose = true;
   EXPECT_FALSE(zip.close());
+}
+
+TEST_F(ZipFileTest, ProbeMembersReturnsExactUniqueMissingAndAmbiguousResults) {
+  ZipBuilder builder;
+  builder.addStored("OPS/font.ttf", "font").addStored("OPS/dup.ttf", "one").addStored("OPS/dup.ttf", "two")
+      .withDigitalSignature("signature");
+  install(builder);
+  ZipFile zip(path);
+  const std::string_view names[] = {"OPS/font.ttf", "OPS/missing.ttf", "OPS/dup.ttf", "OPS/font.ttf"};
+  ZipFile::MemberResult results[4]{};
+  ASSERT_EQ(zip.probeMembers(names, 4, results), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(results[0].state, ZipFile::MemberState::Found);
+  EXPECT_EQ(results[0].uncompressedSize, 4u);
+  EXPECT_EQ(results[0].crc32, 0u);
+  EXPECT_EQ(results[1].state, ZipFile::MemberState::Missing);
+  EXPECT_EQ(results[2].state, ZipFile::MemberState::Ambiguous);
+  EXPECT_EQ(results[2].uncompressedSize, 0u);
+  EXPECT_EQ(results[2].crc32, 0u);
+  EXPECT_EQ(results[3].state, ZipFile::MemberState::Found);
+  EXPECT_EQ(Storage.openCount, 1);
+}
+
+TEST_F(ZipFileTest, ProbeMembersZeroAndInvalidRequestsNeverOpenArchiveOrChangeResults) {
+  Storage.setFile(path, {});
+  ZipFile zip(path);
+  ZipFile::MemberResult result{ZipFile::MemberState::Found, 77, 88};
+  EXPECT_EQ(zip.probeMembers(nullptr, 0, nullptr), ZipFile::ProbeStatus::Complete);
+  const std::string_view badNames[] = {"", "/font.ttf", "../font.ttf", "OPS/./font.ttf", "OPS//font.ttf",
+                                       "font\\name.ttf", std::string_view("a\0b", 3)};
+  for (const auto bad : badNames) {
+    EXPECT_EQ(zip.probeMembers(&bad, 1, &result), ZipFile::ProbeStatus::InvalidRequest);
+    EXPECT_EQ(result.state, ZipFile::MemberState::Found);
+    EXPECT_EQ(result.uncompressedSize, 77u);
+    EXPECT_EQ(result.crc32, 88u);
+  }
+  EXPECT_EQ(zip.probeMembers(nullptr, 1, &result), ZipFile::ProbeStatus::InvalidRequest);
+  EXPECT_EQ(zip.probeMembers(nullptr, 33, &result), ZipFile::ProbeStatus::InvalidRequest);
+  EXPECT_EQ(Storage.openCount, 0);
+}
+
+TEST_F(ZipFileTest, ProbeMembersFailsClosedAfterEarlierMatchOnMalformedDirectory) {
+  ZipBuilder builder;
+  builder.addStored("font.ttf", "font").addStored("other", "text");
+  auto bytes = builder.build();
+  const size_t secondHeader = builder.centralDirOffset + 46 + strlen("font.ttf");
+  bytes[secondHeader] ^= 1;
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  const std::string_view name = "font.ttf";
+  ZipFile::MemberResult result{ZipFile::MemberState::Ambiguous, 42, 43};
+  EXPECT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_EQ(result.state, ZipFile::MemberState::Ambiguous);
+  EXPECT_EQ(result.uncompressedSize, 42u);
+  EXPECT_EQ(result.crc32, 43u);
+  bytes = builder.build();
+  bytes[bytes.size() - 12] = 1; bytes[bytes.size() - 11] = 0;
+  Storage.setFile(path, bytes);
+  EXPECT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_EQ(result.uncompressedSize, 42u);
+}
+
+TEST_F(ZipFileTest, ProbeMembersPropagatesEveryReadSeekShortReadAndCloseFailure) {
+  ZipBuilder builder;
+  for (int i = 0; i < 30; ++i) builder.addStored("OPS/chapter" + std::to_string(i), "x");
+  builder.addStored("OPS/font.ttf", "font");
+  const auto bytes = builder.build();
+  const std::string_view names[] = {"OPS/font.ttf", "OPS/missing.ttf"};
+  Storage.setFile(path, bytes);
+  ZipFile baseline(path);
+  ZipFile::MemberResult result[2]{};
+  ASSERT_EQ(baseline.probeMembers(names, 2, result), ZipFile::ProbeStatus::Complete);
+  const size_t reads = HalFile::readCalls, seeks = HalFile::seekCalls;
+  const auto unchanged = [&] {
+    EXPECT_EQ(result[0].state, ZipFile::MemberState::Ambiguous);
+    EXPECT_EQ(result[0].uncompressedSize, 91u);
+    EXPECT_EQ(result[1].crc32, 93u);
+  };
+  const auto seed = [&] {
+    result[0] = {ZipFile::MemberState::Ambiguous, 91, 92};
+    result[1] = {ZipFile::MemberState::Found, 94, 93};
+  };
+  for (size_t i = 1; i <= reads; ++i) {
+    Storage.setFile(path, bytes); seed(); HalFile::failReadCall = i;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.probeMembers(names, 2, result), ZipFile::ProbeStatus::Unavailable) << i;
+    unchanged();
+    Storage.setFile(path, bytes); seed(); HalFile::shortReadCall = i;
+    ZipFile truncated(path);
+    EXPECT_EQ(truncated.probeMembers(names, 2, result), ZipFile::ProbeStatus::Unavailable) << i;
+    unchanged();
+  }
+  for (size_t i = 1; i <= seeks; ++i) {
+    Storage.setFile(path, bytes); seed(); HalFile::failSeekCall = i;
+    ZipFile failed(path);
+    EXPECT_EQ(failed.probeMembers(names, 2, result), ZipFile::ProbeStatus::Unavailable) << i;
+    unchanged();
+  }
+  Storage.setFile(path, bytes); seed(); HalFile::failNextClose = true;
+  ZipFile failedClose(path);
+  EXPECT_EQ(failedClose.probeMembers(names, 2, result), ZipFile::ProbeStatus::Unavailable);
+  unchanged();
+}
+
+TEST_F(ZipFileTest, ProbeMembersHandlesLongArchiveCommentAndZip64EntrySize) {
+  std::string extra;
+  extra.push_back(1); extra.push_back(0); extra.push_back(8); extra.push_back(0);
+  const uint64_t actualSize = uint64_t(UINT32_MAX) + 123;
+  for (unsigned i = 0; i < 8; ++i) extra.push_back(static_cast<char>(actualSize >> (8 * i)));
+  ZipBuilder builder;
+  builder.addStored("OPS/font.ttf", "font", extra);
+  auto bytes = builder.build();
+  std::fill_n(bytes.begin() + builder.centralDirOffset + 24, 4, 0xff);
+  const std::string comment(4096, 'z');
+  bytes[bytes.size() - 2] = 0; bytes[bytes.size() - 1] = 16;
+  bytes.insert(bytes.end(), comment.begin(), comment.end());
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  const std::string_view name = "OPS/font.ttf";
+  ZipFile::MemberResult result;
+  ASSERT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(result.state, ZipFile::MemberState::Found);
+  EXPECT_EQ(result.uncompressedSize, actualSize);
+  // Truncated ZIP64 extra content cannot be treated as an absent face.
+  bytes[builder.centralDirOffset + 46 + strlen("OPS/font.ttf") + 2] = 7;
+  Storage.setFile(path, bytes);
+  EXPECT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Unavailable);
+}
+
+TEST_F(ZipFileTest, ProbeMembersChecksRealZip64DirectoryAndFullCount) {
+  ZipBuilder builder;
+  for (int i = 0; i < 65535; ++i) builder.addStored("x" + std::to_string(i), "");
+  builder.addStored("OPS/font.ttf", "font");
+  auto bytes = builder.build();
+  const size_t oldEnd = bytes.size() - 22;
+  const uint32_t directorySize = static_cast<uint32_t>(oldEnd - builder.centralDirOffset);
+  std::vector<uint8_t> records;
+  const auto put64 = [&](uint64_t value) {
+    putLe32(records, static_cast<uint32_t>(value)); putLe32(records, static_cast<uint32_t>(value >> 32));
+  };
+  putLe32(records, 0x06064b50); put64(44); putLe16(records, 45); putLe16(records, 45);
+  putLe32(records, 0); putLe32(records, 0); put64(65536); put64(65536);
+  put64(directorySize); put64(builder.centralDirOffset);
+  putLe32(records, 0x07064b50); putLe32(records, 0); put64(oldEnd); putLe32(records, 1);
+  bytes.insert(bytes.begin() + oldEnd, records.begin(), records.end());
+  const size_t end = bytes.size() - 22;
+  std::fill_n(bytes.begin() + end + 8, 12, 0xff);  // Counts, directory size and offset use ZIP64.
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  const std::string_view names[] = {"OPS/font.ttf", "OPS/missing.ttf"};
+  ZipFile::MemberResult result[2]{};
+  ASSERT_EQ(zip.probeMembers(names, 2, result), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(result[0].state, ZipFile::MemberState::Found);
+  EXPECT_EQ(result[0].uncompressedSize, 4u);
+  EXPECT_EQ(result[1].state, ZipFile::MemberState::Missing);
+  bytes[oldEnd + 32] = 1;  // A false 64-bit entry count is not evidence of absence.
+  Storage.setFile(path, bytes);
+  result[1] = {ZipFile::MemberState::Found, 91, 92};
+  EXPECT_EQ(zip.probeMembers(names, 2, result), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_EQ(result[1].uncompressedSize, 91u);
+}
+
+TEST_F(ZipFileTest, ProbeMembersAcceptsExactZip32EntryCountLimit) {
+  ZipBuilder builder;
+  for (int i = 0; i < 65534; ++i) builder.addStored("x" + std::to_string(i), "");
+  builder.addStored("OPS/font.ttf", "font");
+  install(builder);
+  ZipFile zip(path);
+  const std::string_view names[] = {"OPS/font.ttf", "OPS/missing.ttf"};
+  ZipFile::MemberResult result[2]{};
+  ASSERT_EQ(zip.probeMembers(names, 2, result), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(result[0].state, ZipFile::MemberState::Found);
+  EXPECT_EQ(result[1].state, ZipFile::MemberState::Missing);
+}
+
+TEST_F(ZipFileTest, ProbeMembersHandlesMaximumRequestsAndYieldsForEachEntry) {
+  ZipBuilder builder;
+  for (int i = 0; i < 50; ++i) builder.addStored("f" + std::to_string(i), "x");
+  install(builder);
+  std::string owned[ZipFile::MAX_PROBE_MEMBERS];
+  std::string_view names[ZipFile::MAX_PROBE_MEMBERS];
+  ZipFile::MemberResult results[ZipFile::MAX_PROBE_MEMBERS];
+  for (size_t i = 0; i < ZipFile::MAX_PROBE_MEMBERS; ++i) {
+    owned[i] = "f" + std::to_string(i);
+    names[i] = owned[i];
+  }
+  size_t yields = 0;
+  ZipFile zip(path);
+  ASSERT_EQ(zip.probeMembers(names, ZipFile::MAX_PROBE_MEMBERS, results,
+                             [](void* context) { ++*static_cast<size_t*>(context); }, &yields),
+            ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(yields, 50u);
+  for (const auto& result : results) EXPECT_EQ(result.state, ZipFile::MemberState::Found);
+}
+
+TEST_F(ZipFileTest, ProbeMembersRejectsMalformedExtraOnlyForRequestedName) {
+  const std::string extra("\x34\x12\x03\0abc", 7);
+  ZipBuilder builder;
+  builder.addStored("font.ttf", "font").addStored("other", "other", extra);
+  auto bytes = builder.build();
+  const size_t secondExtra = builder.centralDirOffset + 46 + strlen("font.ttf") + 46 + strlen("other");
+  bytes[secondExtra + 2] = 4;  // The field's declared payload extends beyond its containing record.
+  Storage.setFile(path, bytes);
+  ZipFile zip(path);
+  const std::string_view name = "font.ttf";
+  ZipFile::MemberResult result{ZipFile::MemberState::Ambiguous, 77, 88};
+  EXPECT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Complete);
+  EXPECT_EQ(result.state, ZipFile::MemberState::Found);
+  const std::string_view malformed = "other";
+  result = {ZipFile::MemberState::Ambiguous, 77, 88};
+  EXPECT_EQ(zip.probeMembers(&malformed, 1, &result), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_EQ(result.uncompressedSize, 77u);
+}
+
+TEST_F(ZipFileTest, ProbeMembersAllocationFailurePreservesResultsWithoutOpeningArchive) {
+  Storage.setFile(path, {});
+  ZipFile zip(path);
+  const std::string_view name = "OPS/font.ttf";
+  ZipFile::MemberResult result{ZipFile::MemberState::Found, 77, 88};
+  failNextProbeAllocation = true;
+  EXPECT_EQ(zip.probeMembers(&name, 1, &result), ZipFile::ProbeStatus::Unavailable);
+  EXPECT_FALSE(failNextProbeAllocation);
+  EXPECT_EQ(Storage.openCount, 0);
+  EXPECT_EQ(result.state, ZipFile::MemberState::Found);
+  EXPECT_EQ(result.uncompressedSize, 77u);
+  EXPECT_EQ(result.crc32, 88u);
 }
