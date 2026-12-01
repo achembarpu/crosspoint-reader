@@ -46,6 +46,11 @@ description = "Exercise OPDS download authentication and destination protection"
 depends = ["build-sim"]
 run = "python3 tools/picco/test_opds_download_auth.py"
 
+[tasks.test-opds-feed-redirect]
+description = "Exercise OPDS feed authentication errors and redirects"
+depends = ["build-sim"]
+run = "python3 tools/picco/test_opds_feed_redirect.py"
+
 [tasks.test-book-move]
 description = "Exercise reading state during interrupted book moves in the Picco simulator"
 depends = ["build-sim"]

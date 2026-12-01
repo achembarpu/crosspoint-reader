@@ -28,6 +28,7 @@ class HttpDownloaderSafetyTest : public ::testing::Test {
     fake_nvs::reset();
     transferadmission::clearAfterRecovery();
     fake_http::status = 200;
+    fake_http::authChallenge.clear();
     fake_http::restart = false;
     bookGuardChecks = 0;
     fake::add(BOOK, "original book");
@@ -39,6 +40,20 @@ class HttpDownloaderSafetyTest : public ::testing::Test {
     EXPECT_FALSE(transferadmission::isBusy());
   }
 };
+
+TEST_F(HttpDownloaderSafetyTest, ReportsFinalAuthenticationChallengeAndClearsItOnSuccess) {
+  HttpDownloader::FetchOptions options;
+  std::string challenge = "stale";
+  options.authChallengeOut = &challenge;
+  fake_http::status = 401;
+  fake_http::authChallenge = "Bearer realm=books, Basic realm=books";
+  const auto accept = [](const uint8_t*, size_t) { return true; };
+  EXPECT_FALSE(HttpDownloader::fetchUrl("https://example.test/feed", accept, options));
+  EXPECT_EQ(challenge, fake_http::authChallenge);
+  fake_http::status = 200;
+  EXPECT_TRUE(HttpDownloader::fetchUrl("https://example.test/feed", accept, options));
+  EXPECT_TRUE(challenge.empty());
+}
 
 TEST_F(HttpDownloaderSafetyTest, RejectsHtmlBeforePublishingBothGetAndPost) {
   fake_http::body = "<html>Server error</html>";
