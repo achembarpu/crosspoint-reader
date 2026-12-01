@@ -18,7 +18,8 @@
 namespace {
 constexpr uint8_t LEGACY_VERSION = 1;
 constexpr uint8_t LAYOUT_VERSION = 3;
-constexpr uint8_t VERSION = 4;
+constexpr uint8_t SYNC_VERSION = 4;
+constexpr uint8_t LONG_TEXT_VERSION = 5;
 constexpr char CLIPPINGS_DIR[] = "/.crosspoint/clippings";
 constexpr size_t TEXT_COPY_BUFFER_SIZE = 128;
 constexpr size_t HEADER_STRING_MAX = CLIPPING_TEXT_MAX;
@@ -46,7 +47,7 @@ void copyBounded(char* dst, const size_t dstSize, const char* src) {
   dst[utf8SafeTruncateBuffer(dst, static_cast<int>(strlen(dst)))] = '\0';
 }
 
-bool copyBytes(HalFile& in, HalFile& out, uint16_t length) {
+bool copyBytes(HalFile& in, HalFile& out, uint32_t length) {
   std::array<uint8_t, TEXT_COPY_BUFFER_SIZE> buffer{};
   while (length > 0) {
     const size_t chunk = std::min<size_t>(length, buffer.size());
@@ -56,7 +57,7 @@ bool copyBytes(HalFile& in, HalFile& out, uint16_t length) {
     if (out.write(buffer.data(), chunk) != chunk) {
       return false;
     }
-    length = static_cast<uint16_t>(length - chunk);
+    length -= static_cast<uint32_t>(chunk);
   }
   return true;
 }
@@ -258,6 +259,13 @@ bool ClippingStore::removeClippingAt(const size_t index) {
   return true;
 }
 
+bool ClippingStore::hasOversizedText() const {
+  for (size_t i = 0; i < clippingSize; ++i) {
+    if (clippingAt(i)->textLength > CLIPPING_TEXT_MAX) return true;
+  }
+  return false;
+}
+
 const Clipping* ClippingStore::clippingAt(const size_t index) const {
   if (index >= clippingSize) return nullptr;
   return &clippingBlocks[index / CLIPPINGS_PER_BLOCK][index % CLIPPINGS_PER_BLOCK];
@@ -293,7 +301,7 @@ bool ClippingStore::readClippingText(const size_t index, std::string& out) const
 bool ClippingStore::readClippingText(const Clipping& clipping, std::string& out) const {
   out.clear();
   if (clipping.textLength == 0) return true;
-  if (storeFilePath.empty()) return false;
+  if (clipping.textLength > CLIPPING_TEXT_MAX || storeFilePath.empty()) return false;
 
   HalFile f;
   if (!Storage.openFileForRead("CLIP", storeFilePath, f)) {
@@ -324,6 +332,7 @@ bool ClippingStore::saveToFile() {
 }
 
 bool ClippingStore::prepareSync() {
+  if (!loaded || hasOversizedText()) return false;
   for (size_t index = 0; index < clippingSize; ++index) {
     Clipping& clipping = clippingRef(index);
     if (clipping.id[0]) continue;
@@ -341,6 +350,7 @@ bool ClippingStore::prepareSync() {
 }
 
 bool ClippingStore::finishUploads() {
+  if (!loaded || hasOversizedText()) return false;
   for (size_t index = 0; index < clippingSize; ++index) {
     Clipping& clipping = clippingRef(index);
     if (!clipping.pendingUpload) continue;
@@ -351,6 +361,7 @@ bool ClippingStore::finishUploads() {
 }
 
 bool ClippingStore::nextDeletion(uint32_t& offset, char (&id)[65]) const {
+  if (!loaded) return false;
   id[0] = '\0';
   const std::string path = storeFilePath + ".deleted";
   if (!Storage.exists(path.c_str())) return true;
@@ -376,6 +387,7 @@ bool ClippingStore::nextDeletion(uint32_t& offset, char (&id)[65]) const {
 }
 
 bool ClippingStore::finishDeletions() {
+  if (!loaded) return false;
   const std::string path = storeFilePath + ".deleted";
   if (!Storage.exists(path.c_str()) || Storage.remove(path.c_str())) return true;
   LOG_ERR("CLIP", "Failed to clear acknowledged deletions");
@@ -383,7 +395,7 @@ bool ClippingStore::finishDeletions() {
 }
 
 bool ClippingStore::applyRemote(const Clipping& clipping, const std::string& text, const bool deleted) {
-  if (!loaded || (!deleted && text.size() > CLIPPING_TEXT_MAX)) return false;
+  if (!loaded || hasOversizedText() || (!deleted && text.size() > CLIPPING_TEXT_MAX)) return false;
   size_t index = 0;
   while (index < clippingSize && strcmp(clippingRef(index).id, clipping.id) != 0) ++index;
   if (index == clippingSize) {
@@ -444,7 +456,7 @@ bool ClippingStore::readFromFile() {
   std::string title;
   std::string author;
   std::string storedPath;
-  if (!serialization::tryReadPod(f, version) || (version < LEGACY_VERSION || version > VERSION) ||
+  if (!serialization::tryReadPod(f, version) || (version < LEGACY_VERSION || version > LONG_TEXT_VERSION) ||
       !serialization::tryReadPod(f, count) || !serialization::tryReadString(f, title, HEADER_STRING_MAX) ||
       !serialization::tryReadString(f, author, HEADER_STRING_MAX) ||
       !serialization::tryReadString(f, storedPath, HEADER_STRING_MAX)) {
@@ -474,7 +486,7 @@ bool ClippingStore::readFromFile() {
       LOG_ERR("CLIP", "Clipping file truncated at layout signature, record %u: %s", i, path.c_str());
       return false;
     }
-    if (version >= VERSION &&
+    if (version >= SYNC_VERSION &&
         (!serialization::tryReadPod(f, clipping.startOffset) || !serialization::tryReadPod(f, clipping.endOffset) ||
          !serialization::tryReadPod(f, clipping.syncRevision) ||
          !serialization::tryReadPod(f, clipping.pendingUpload) ||
@@ -489,32 +501,25 @@ bool ClippingStore::readFromFile() {
       return false;
     }
     clipping.chapterTitle[sizeof(clipping.chapterTitle) - 1] = '\0';
-    if (version == LEGACY_VERSION) {
-      uint32_t textLen = 0;
-      if (!serialization::tryReadPod(f, textLen)) {
-        LOG_ERR("CLIP", "Clipping file truncated at text length, record %u: %s", i, path.c_str());
-        return false;
-      }
-      clipping.textOffset = static_cast<uint32_t>(f.position());
-      clipping.textLength = static_cast<uint16_t>(std::min<uint32_t>(textLen, CLIPPING_TEXT_MAX));
-      if (textLen > static_cast<uint32_t>(f.available()) || (textLen > 0 && !f.seekCur(textLen))) {
-        LOG_ERR("CLIP", "Clipping file truncated at text, record %u: %s", i, path.c_str());
-        return false;
-      }
-    } else {
+    if (version == LEGACY_VERSION || version >= LONG_TEXT_VERSION) {
       if (!serialization::tryReadPod(f, clipping.textLength)) {
         LOG_ERR("CLIP", "Clipping file truncated at text length, record %u: %s", i, path.c_str());
         return false;
       }
-      if (clipping.textLength > CLIPPING_TEXT_MAX) {
-        LOG_ERR("CLIP", "Clipping text length %u exceeds max, record %u: %s", clipping.textLength, i, path.c_str());
+    } else {
+      uint16_t textLength = 0;
+      if (!serialization::tryReadPod(f, textLength) || textLength > CLIPPING_TEXT_MAX) {
+        LOG_ERR("CLIP", "Invalid clipping text length, record %u: %s", i, path.c_str());
         return false;
       }
-      clipping.textOffset = static_cast<uint32_t>(f.position());
-      if (clipping.textLength > f.available() || (clipping.textLength > 0 && !f.seekCur(clipping.textLength))) {
-        LOG_ERR("CLIP", "Clipping file truncated at text, record %u: %s", i, path.c_str());
-        return false;
-      }
+      clipping.textLength = textLength;
+    }
+    clipping.textOffset = static_cast<uint32_t>(f.position());
+    const int available = f.available();
+    if (available < 0 || clipping.textLength > static_cast<uint32_t>(available) ||
+        (clipping.textLength > 0 && !f.seekCur(clipping.textLength))) {
+      LOG_ERR("CLIP", "Clipping file truncated at text, record %u: %s", i, path.c_str());
+      return false;
     }
     clippingRef(clippingSize++) = clipping;
   }
@@ -566,7 +571,7 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
     return false;
   }
 
-  if (!serialization::tryWritePod(f, VERSION) || !serialization::tryWritePod(f, count) ||
+  if (!serialization::tryWritePod(f, LONG_TEXT_VERSION) || !serialization::tryWritePod(f, count) ||
       !serialization::tryWriteString(f, bookTitle) || !serialization::tryWriteString(f, bookAuthor) ||
       !serialization::tryWriteString(f, bookFilePath)) {
     LOG_ERR("CLIP", "Failed to write clipping header: %s", tmpPath.c_str());
@@ -598,9 +603,7 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
     }
 
     const bool useReplacement = replacementText && i == replacementIndex;
-    const uint16_t textLen = useReplacement
-                                 ? static_cast<uint16_t>(std::min(replacementText->size(), CLIPPING_TEXT_MAX))
-                                 : clipping.textLength;
+    const uint32_t textLen = useReplacement ? static_cast<uint32_t>(replacementText->size()) : clipping.textLength;
     if (!serialization::tryWritePod(f, textLen)) {
       LOG_ERR("CLIP", "Failed to write clipping text length %u: %s", i, tmpPath.c_str());
       f.close();
@@ -626,9 +629,14 @@ bool ClippingStore::writeToFile(const std::string* replacementText, const size_t
     newTextOffsets[i] = newTextOffset;
   }
 
-  f.flush();
-  f.close();
-  if (source) source.close();
+  const bool synced = f.sync();
+  const bool closed = f.close();
+  const bool sourceClosed = !source || source.close();
+  if (!synced || !closed || !sourceClosed) {
+    LOG_ERR("CLIP", "Failed to sync or close clipping rewrite: %s", tmpPath.c_str());
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
 
   if (hasDestination && !Storage.rename(storeFilePath.c_str(), backupPath.c_str())) {
     LOG_ERR("CLIP", "Failed to back up clipping file: %s", storeFilePath.c_str());

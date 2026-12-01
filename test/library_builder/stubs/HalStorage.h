@@ -27,6 +27,7 @@ inline int failRename = -1;
 inline int failAlloc = -1;
 inline bool failDirectorySeek = false;
 inline std::string failClosePath;
+inline std::string failSyncPath;
 inline std::string failWritePath;
 inline unsigned parses = 0;
 inline unsigned reads = 0;
@@ -58,6 +59,7 @@ inline void reset() {
   failAlloc = -1;
   failDirectorySeek = false;
   failClosePath.clear();
+  failSyncPath.clear();
   failWritePath.clear();
   parses = 0;
   reads = 0;
@@ -158,6 +160,14 @@ class HalFile {
   int available() const { return node ? static_cast<int>(node->bytes.size() - std::min(pos, node->bytes.size())) : -1; }
   size_t size() const { return fileSize(); }
   void flush() {}
+  bool sync() {
+    if (!fake::failSyncPath.empty() && path == fake::failSyncPath) {
+      fake::failSyncPath.clear();
+      fake::failureTriggered = true;
+      return false;
+    }
+    return bool(node);
+  }
   bool truncate(const size_t size) {
     if (!node || fake::fail(fake::failTruncate) || size > node->bytes.size()) return false;
     node->bytes.resize(size);
