@@ -4621,7 +4621,13 @@ void EpubReaderActivity::addBookmark() {
     currentPage = section->currentPage;
   }
 
-  SavedProgressPosition progress = ProgressMapper::toSavedProgress(epub, getCurrentPosition());
+  const CrossPointPosition position = getCurrentPosition();
+  if (position.mappingUnavailable) {
+    bookmarkUnavailable = true;
+    requestUpdate();
+    return;
+  }
+  SavedProgressPosition progress = ProgressMapper::toSavedProgress(epub, position);
   const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, currentPage, pageCount);
   const auto currentImage = currentImageSpineIndex == currentSpineIndex ? currentPageImagePosition : std::nullopt;
 

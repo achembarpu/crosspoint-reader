@@ -16,6 +16,9 @@ launch_guard = source[launch_start:launch_end]
 popup_start = source.index("    GUI.drawPopup(renderer,", source.index("const auto showPendingSyncSaveError"))
 popup_end = source.index("\n", popup_start)
 popup = source[popup_start:popup_end]
+bookmark_start = source.index("  const CrossPointPosition position = getCurrentPosition();", source.index("void EpubReaderActivity::addBookmark()"))
+bookmark_end = source.index("  SavedProgressPosition progress =", bookmark_start)
+bookmark_guard = source[bookmark_start:bookmark_end]
 harness = r'''
 #include <SyncPositionGuard.h>
 #include <cassert>
@@ -45,13 +48,16 @@ struct Reader {
   int currentImageSpineIndex = -1, cachedSpineIndex = -1;
   bool currentPageUnanchoredImage = false, cachedUnanchoredImage = false;
   std::optional<int> currentPageImagePosition, cachedImagePosition;
-  bool pendingSyncPositionUnavailable = false;
+  bool pendingSyncPositionUnavailable = false, bookmarkUnavailable = false;
   int renderer = 0;
   int updates = 0, writes = 0;
   void requestUpdate() { ++updates; }
   CrossPointPosition getCurrentPosition() const;
   void popup(bool positionUnavailable) {
 ''' + popup + r'''
+  }
+  void toggleBookmark() {
+''' + bookmark_guard + r'''    ++writes;
   }
   bool startSync() {
 ''' + launch_guard + r'''    ++writes;
@@ -75,10 +81,12 @@ int main() {
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Loaded));
   assert(!canUseSyncPosition(position, sectionCache::LoadResult::Rebuild));
   assert(reader.startSync() && reader.pendingSyncPositionUnavailable && reader.updates == 1 && reader.writes == 0);
+  reader.toggleBookmark(); assert(reader.bookmarkUnavailable && reader.writes == 0);
   reader.popup(true); assert(std::string(GUI.message) == "unavailable");
   reader.popup(false); assert(std::string(GUI.message) == "save failed");
   section.offsetFails = false;
   assert(reader.startSync() && reader.writes == 1);
+  reader.toggleBookmark(); assert(reader.writes == 2);
 }
 '''
 with tempfile.TemporaryDirectory(prefix="sync-position-failure-") as directory:
