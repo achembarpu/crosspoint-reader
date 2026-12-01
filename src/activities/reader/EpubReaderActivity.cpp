@@ -1265,6 +1265,11 @@ void EpubReaderActivity::loop() {
     constexpr unsigned long IDLE_PREWARM_DEBOUNCE_MS = 400;
     {
       RenderLock lock(RenderLock::Mode::Try);
+      const int prewarmPage =
+          lock.ownsLock() && section
+              ? section->currentPage +
+                    (section->currentPage > 0 && idlePrewarmBackward.load(std::memory_order_relaxed) ? -1 : 1)
+              : -1;
       // Built-in glyph buffers are freed at the end of the prewarm scope, so
       // loading the next page here only repeats work. SD/TTF fonts may retain
       // useful data across scopes and keep their existing prewarm behavior.
@@ -1273,8 +1278,7 @@ void EpubReaderActivity::loop() {
            !renderer.getTtfFonts().empty()) &&
           section && !section->isBuilding() && renderer.hasFrameBuffer() && lastRenderCompleteMs != 0 &&
 #if FREEINK_DEVICE_PICCO
-          !(rasterPendingEntry && rasterPendingEntry->page == section->currentPage + 1) &&
-          !rasterCache.contains(section->currentPage + 1) &&
+          !(rasterPendingEntry && rasterPendingEntry->page == prewarmPage) && !rasterCache.contains(prewarmPage) &&
 #endif
           millis() - lastRenderCompleteMs > IDLE_PREWARM_DEBOUNCE_MS && ESP.getFreeHeap() > RENDER_MIN_FREE_HEAP &&
           ESP.getMaxAllocHeap() > BACKGROUND_BUILD_MIN_MAX_ALLOC &&
@@ -1282,10 +1286,9 @@ void EpubReaderActivity::loop() {
           !hasPendingReaderInput()) {
         idlePrewarmSpine = currentSpineIndex;
         idlePrewarmPage = section->currentPage;
-        const int nextPage = section->currentPage + 1;
-        if (nextPage < static_cast<int>(section->pageCount)) {
+        if (prewarmPage >= 0 && prewarmPage < static_cast<int>(section->pageCount)) {
           const ReaderIdleSlice slice;
-          const auto page = section->loadPage(nextPage);
+          const auto page = section->loadPage(prewarmPage);
           if (ReaderIdleSlice::shouldYield(&slice)) return;
           if (auto* fcm = renderer.getFontCacheManager(); page && fcm) {
             const auto t0 = millis();
@@ -1295,7 +1298,7 @@ void EpubReaderActivity::loop() {
                 ReaderIdleSlice::shouldYield(&slice)) {
               return;  // Let the next input update run before any more idle work.
             }
-            LOG_DBG("ERS", "Idle prewarm: page %d in %lums", nextPage, millis() - t0);
+            LOG_DBG("ERS", "Idle prewarm: page %d in %lums", prewarmPage, millis() - t0);
           }
         }
       }
@@ -1840,6 +1843,7 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
 bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
   if (!section) return false;
   if (!isForwardTurn && section->currentPage <= 0 && currentSpineIndex <= 0) return false;
+  idlePrewarmBackward.store(!isForwardTurn, std::memory_order_relaxed);
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
   {
@@ -1883,6 +1887,7 @@ bool EpubReaderActivity::pageTurn(bool isForwardTurn) {
 
 bool EpubReaderActivity::skipPages(int amount) {
   if (!section) return false;
+  idlePrewarmBackward.store(amount < 0, std::memory_order_relaxed);
   bleturner::acknowledgeLinkNote();
   if (amount > 0) {
     RenderLock lock;

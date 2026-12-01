@@ -75,6 +75,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool currentPageBookmarked = false;
   int idlePrewarmSpine = -1;
   int idlePrewarmPage = -1;
+  std::atomic<bool> idlePrewarmBackward{false};
   unsigned long lastRenderCompleteMs = 0;
 #if FREEINK_DEVICE_PICCO
   // One in-progress idle render and five PSRAM-only completed pages.

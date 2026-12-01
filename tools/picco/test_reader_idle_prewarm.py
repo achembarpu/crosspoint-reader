@@ -56,6 +56,10 @@ def main() -> None:
     assert "Idle prewarm: page 1" in closed
     idle = run("idle", enter + ["0:WAIT:Idle prewarm: page 1", "400:QUIT"])
     assert "Idle prewarm: page 1" in idle
+    backward = run("backward", enter + ["300:DOWN", "0:WAIT:SCREEN:.*2/[0-9]+", "300:DOWN",
+                                         "0:WAIT:SCREEN:.*3/[0-9]+", "300:UP",
+                                         "0:WAIT:SCREEN:.*2/[0-9]+", "0:WAIT:Idle prewarm: page 0", "400:QUIT"])
+    assert "Idle prewarm: page 0" in backward
     print(f"PASS idle font prewarm waits for the reader panel: {root}")
 
 
