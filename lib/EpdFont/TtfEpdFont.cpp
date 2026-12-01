@@ -806,6 +806,43 @@ bool TtfEpdFont::shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& o
   return shapedFontIdentity::calculate(read, const_cast<Source*>(&source), length, out);
 }
 
+bool TtfEpdFont::prepareShapedReplacement(uint8_t style, std::unique_ptr<TtfEpdFont>& replacement,
+                                          shapedFontIdentity::Digest& regularDigest,
+                                          shapedFontIdentity::Digest& styleDigest) const {
+  if (!loaded_ || master_ || style >= 4) return false;
+  shapedFontIdentity::Digest regularBefore{}, styleBefore{}, regularAfter{}, styleAfter{};
+  const bool sameSource = faces_[Regular].srcIndex == faces_[style].srcIndex;
+  if (!shapedFaceIdentity(Regular, regularBefore)) return false;
+  if (sameSource)
+    styleBefore = regularBefore;
+  else if (!shapedFaceIdentity(style, styleBefore))
+    return false;
+  auto fresh = std::unique_ptr<TtfEpdFont>(new (std::nothrow) TtfEpdFont());
+  if (!fresh) return false;
+  for (uint8_t i = 0; i < 4; ++i) {
+    const Source& source = sources_[i];
+    if (!source.present) continue;
+    if (source.streamed)
+      fresh->addStreamSource(i, source.read, source.ctx, source.fileSize);
+    else
+      fresh->addResidentSource(i, source.data, source.len);
+  }
+  const Face& regular = faces_[Regular];
+  if (!fresh->load(pointSize_, regular.twoBit, regular.cap, regular.maxGlyphs)) return false;
+  if (style != Regular) fresh->initFace(fresh->faces_[style]);
+  if (!fresh->faces_[style].ready || !fresh->shapedFaceIdentity(Regular, regularAfter)) return false;
+  if (sameSource)
+    styleAfter = regularAfter;
+  else if (!fresh->shapedFaceIdentity(style, styleAfter))
+    return false;
+  if (regularBefore != regularAfter || styleBefore != styleAfter) return false;
+  fresh->usePrivateShapingFaces();
+  replacement = std::move(fresh);
+  regularDigest = regularBefore;
+  styleDigest = styleBefore;
+  return true;
+}
+
 bool TtfEpdFont::build(const char* utf8, const uint8_t style, const bool glyphTokens) {
   if (!loaded_ || style >= 4) return false;
   flushFace(faces_[style]);

@@ -6,8 +6,8 @@
 #include <string>
 
 #include "FtFont.h"
-#include "TtfEpdFont.h"
 #include "ShapingTokens.h"
+#include "TtfEpdFont.h"
 #include "Utf8.h"
 #include "esp_heap_caps.h"
 
@@ -642,4 +642,75 @@ TEST_F(TtfCacheTest, ShapedFaceIdentityUsesSelectedStyleSourceAndVariantOwner) {
   ASSERT_TRUE(variant.loadVariantOf(family, 18, true, 8192, 128));
   ASSERT_TRUE(variant.shapedFaceIdentity(TtfEpdFont::Bold, variantId));
   EXPECT_EQ(variantId, boldId);
+}
+
+TEST_F(TtfCacheTest, PreparedShapingMasterReinitializesBeforeReportingIdentity) {
+  std::vector<uint8_t> regular(4097, 0x52), bold(4000, 0x62);
+  TtfEpdFont current;
+  current.addResidentSource(TtfEpdFont::Regular, regular.data(), regular.size());
+  current.addResidentSource(TtfEpdFont::Bold, bold.data(), bold.size());
+  ASSERT_TRUE(current.load(14, true, 8192, 128));
+  const auto* oldData = current.family().getData(EpdFontFamily::REGULAR);
+  regular[2048] ^= 1;
+  const auto attemptsBefore = ttfTest::initAttempts;
+  std::unique_ptr<TtfEpdFont> prepared;
+  shapedFontIdentity::Digest regularId{}, boldId{}, expected{};
+  ASSERT_TRUE(current.prepareShapedReplacement(TtfEpdFont::Bold, prepared, regularId, boldId));
+  ASSERT_NE(prepared, nullptr);
+  EXPECT_GE(ttfTest::initAttempts - attemptsBefore, 2);
+  EXPECT_EQ(current.family().getData(EpdFontFamily::REGULAR), oldData);
+  ASSERT_TRUE(prepared->shapedFaceIdentity(TtfEpdFont::Regular, expected));
+  EXPECT_EQ(regularId, expected);
+  ASSERT_TRUE(prepared->shapedFaceIdentity(TtfEpdFont::Bold, expected));
+  EXPECT_EQ(boldId, expected);
+  EXPECT_NE(regularId, boldId);
+}
+
+TEST_F(TtfCacheTest, FailedShapingMasterPreparationKeepsExistingOutput) {
+  std::vector<uint8_t> source(4097, 0x52);
+  TtfEpdFont current;
+  current.addResidentSource(TtfEpdFont::Regular, source.data(), source.size());
+  ASSERT_TRUE(current.load(14, true, 8192, 128));
+  auto previous = std::make_unique<TtfEpdFont>();
+  TtfEpdFont* previousPointer = previous.get();
+  shapedFontIdentity::Digest regular, style;
+  regular.fill(0xa5);
+  style.fill(0x5a);
+  const auto beforeRegular = regular, beforeStyle = style;
+  ttfTest::initFailures = 10;
+  EXPECT_FALSE(current.prepareShapedReplacement(0, previous, regular, style));
+  EXPECT_EQ(previous.get(), previousPointer);
+  EXPECT_EQ(regular, beforeRegular);
+  EXPECT_EQ(style, beforeStyle);
+  EXPECT_NE(current.family().getData(EpdFontFamily::REGULAR), nullptr);
+}
+
+TEST_F(TtfCacheTest, ShapingMasterPreparationRejectsChangesDuringInitialization) {
+  struct Stream {
+    std::vector<uint8_t> bytes;
+    unsigned reads = 0;
+    unsigned mutateAt = UINT_MAX;
+  };
+  Stream stream{std::vector<uint8_t>(4097, 0x52)};
+  const auto read = [](void* context, unsigned long offset, unsigned char* output, unsigned long count) {
+    auto& source = *static_cast<Stream*>(context);
+    if (source.reads++ == source.mutateAt) source.bytes.back() ^= 1;
+    if (offset > source.bytes.size() || count > source.bytes.size() - offset) return 0ul;
+    if (count) memcpy(output, source.bytes.data() + offset, count);
+    return count;
+  };
+  TtfEpdFont current;
+  current.addStreamSource(TtfEpdFont::Regular, read, &stream, stream.bytes.size());
+  ASSERT_TRUE(current.load(14, true, 8192, 128));
+  stream.reads = 0;
+  stream.mutateAt = 18;  // After first complete digest, during second verification.
+  std::unique_ptr<TtfEpdFont> prepared;
+  shapedFontIdentity::Digest regular, style;
+  regular.fill(0xa5);
+  style.fill(0x5a);
+  const auto beforeRegular = regular, beforeStyle = style;
+  EXPECT_FALSE(current.prepareShapedReplacement(0, prepared, regular, style));
+  EXPECT_EQ(prepared, nullptr);
+  EXPECT_EQ(regular, beforeRegular);
+  EXPECT_EQ(style, beforeStyle);
 }

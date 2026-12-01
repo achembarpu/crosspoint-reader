@@ -81,6 +81,14 @@ class TtfEpdFont {
   // Called only for a face whose shaped glyph IDs are about to be cached.
   // The caller must also bind the digest to a stable font/style locator.
   bool shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& out) const;
+  // Prepare a new master face from the same source generation without changing
+  // this font. The caller must hold the storage lock across preparation and
+  // registration, and rebuild any variants that borrow this master. Hashes
+  // bracket initialization of regular and the requested style. Outputs remain
+  // untouched on failure; source owners must outlive the prepared font.
+  bool prepareShapedReplacement(uint8_t style, std::unique_ptr<TtfEpdFont>& replacement,
+                                shapedFontIdentity::Digest& regularDigest,
+                                shapedFontIdentity::Digest& styleDigest) const;
   // Refreshed faces must not share shaping tables through the short head hash.
   void usePrivateShapingFaces();
 
