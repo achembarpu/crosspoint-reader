@@ -602,3 +602,44 @@ TEST_F(TtfCacheTest, ShapingCoverageReadFailureStopsLayout) {
   ComplexShaper::endMemo();
   ttfTest::probeStreamCmap = false;
 }
+
+TEST_F(TtfCacheTest, ShapedFaceIdentityDetectsSameSizeSourceChange) {
+  std::vector<uint8_t> source(4097, 0x52);
+  TtfEpdFont changing;
+  changing.addResidentSource(TtfEpdFont::Regular, source.data(), source.size());
+  ASSERT_TRUE(changing.load(14, true, 8192, 128));
+  shapedFontIdentity::Digest before{}, after{};
+  ASSERT_TRUE(changing.shapedFaceIdentity(0, before));
+  source[2048] ^= 1;
+  ASSERT_TRUE(changing.shapedFaceIdentity(0, after));
+  EXPECT_NE(before, after);
+}
+
+TEST_F(TtfCacheTest, ShapedFaceIdentityLeavesOutputOnStreamFailure) {
+  int failures = 0;
+  TtfEpdFont streamed;
+  streamed.addStreamSource(TtfEpdFont::Regular, fakeStreamRead, &failures, 4096);
+  ASSERT_TRUE(streamed.load(14, true, 8192, 128));
+  shapedFontIdentity::Digest digest;
+  digest.fill(0xa5);
+  const auto before = digest;
+  failures = 1;
+  EXPECT_FALSE(streamed.shapedFaceIdentity(0, digest));
+  EXPECT_EQ(digest, before);
+}
+
+TEST_F(TtfCacheTest, ShapedFaceIdentityUsesSelectedStyleSourceAndVariantOwner) {
+  std::vector<uint8_t> regular(300, 0x11), bold(300, 0x22);
+  TtfEpdFont family;
+  family.addResidentSource(TtfEpdFont::Regular, regular.data(), regular.size());
+  family.addResidentSource(TtfEpdFont::Bold, bold.data(), bold.size());
+  ASSERT_TRUE(family.load(14, true, 8192, 128));
+  shapedFontIdentity::Digest regularId{}, boldId{}, variantId{};
+  ASSERT_TRUE(family.shapedFaceIdentity(TtfEpdFont::Regular, regularId));
+  ASSERT_TRUE(family.shapedFaceIdentity(TtfEpdFont::Bold, boldId));
+  EXPECT_NE(regularId, boldId);
+  TtfEpdFont variant;
+  ASSERT_TRUE(variant.loadVariantOf(family, 18, true, 8192, 128));
+  ASSERT_TRUE(variant.shapedFaceIdentity(TtfEpdFont::Bold, variantId));
+  EXPECT_EQ(variantId, boldId);
+}

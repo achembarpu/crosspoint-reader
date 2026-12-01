@@ -787,6 +787,20 @@ EpdFontFamily TtfEpdFont::family() const {
   return EpdFontFamily(pointSize_, &faces_[0].font, &faces_[1].font, &faces_[2].font, &faces_[3].font);
 }
 
+bool TtfEpdFont::shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& out) const {
+  if (!loaded_ || style >= 4) return false;
+  const TtfEpdFont* sourceOwner = master_ ? master_ : this;
+  const Source& source = sourceOwner->sources_[faces_[style].srcIndex];
+  const uint64_t length = source.present ? (source.streamed ? source.fileSize : source.len) : 0;
+  if (length > UINT32_MAX) return false;
+  const auto read = [](void* ctx, uint64_t offset, uint8_t* bytes, size_t count) {
+    if (offset > UINT32_MAX || count > UINT32_MAX) return false;
+    return readShapeSource(*static_cast<const Source*>(ctx), static_cast<uint32_t>(offset), bytes,
+                           static_cast<uint32_t>(count));
+  };
+  return shapedFontIdentity::calculate(read, const_cast<Source*>(&source), length, out);
+}
+
 bool TtfEpdFont::build(const char* utf8, const uint8_t style, const bool glyphTokens) {
   if (!loaded_ || style >= 4) return false;
   flushFace(faces_[style]);

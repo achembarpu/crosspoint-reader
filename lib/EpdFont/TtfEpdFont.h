@@ -43,6 +43,7 @@
 #if CROSSPOINT_VECTOR_FONTS
 
 #include "ComplexShaper.h"
+#include "ShapedFontIdentity.h"
 #include <FontPsram.h>
 #include <FtFont.h>
 
@@ -76,6 +77,10 @@ class TtfEpdFont {
                      uint16_t maxGlyphs = 512);
 
   EpdFontFamily family() const;
+
+  // Called only for a face whose shaped glyph IDs are about to be cached.
+  // The caller must also bind the digest to a stable font/style locator.
+  bool shapedFaceIdentity(uint8_t style, shapedFontIdentity::Digest& out) const;
 
   // Drop cached glyphs while keeping their allocations for reuse.
   void clearCache();
