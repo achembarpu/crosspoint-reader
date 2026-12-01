@@ -1,5 +1,6 @@
 add_executable(CssParserTest
   CssParserTest.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/parsers/PublisherFontPrepass.cpp
   ${REPO_ROOT}/lib/Epub/Epub/css/CssParser.cpp
   ${REPO_ROOT}/lib/Epub/Epub/css/CssCacheTransaction.cpp
 )
@@ -7,6 +8,7 @@ add_executable(CssParserTest
 target_include_directories(CssParserTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs
   ${REPO_ROOT}/lib/Epub/Epub/css
+  ${REPO_ROOT}/lib/Epub/Epub/parsers
   ${REPO_ROOT}/lib/AsciiText
   ${REPO_ROOT}/lib/Serialization
   ${REPO_ROOT}/lib/Memory
@@ -15,6 +17,7 @@ target_include_directories(CssParserTest PRIVATE
 target_link_libraries(CssParserTest PRIVATE
   crosspoint_test_common
   GTest::gtest_main
+  expat
 )
 
 gtest_discover_tests(CssParserTest)

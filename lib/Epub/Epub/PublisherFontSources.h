@@ -1,7 +1,7 @@
 #pragma once
 
-#include <PublisherFontPath.h>
-#include <PublisherFontTable.h>
+#include "PublisherFontPath.h"
+#include "css/PublisherFontTable.h"
 
 #include <array>
 #include <cstddef>

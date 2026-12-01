@@ -1987,6 +1987,36 @@ CssStyle CssParser::parseInlineStyle(std::string_view styleValue, CssParser* fam
   return style;
 }
 
+bool CssParser::collectInlinePublisherFamilies(std::string_view value, uint64_t& mask) const {
+  if (!publisherFonts_ || !publisherFonts_->faceCount()) return true;
+  uint64_t collected = mask;
+  bool valid = true;
+  const bool declarationsValid = forEachPublisherDeclaration(value, [&](std::string_view decl) {
+    if (!valid) return;
+    const auto colon = decl.find(':');
+    if (colon == std::string_view::npos || !iequalsAscii(trimAsciiWhitespace(decl.substr(0, colon)), "font-family"))
+      return;
+    const auto familyList = stripTrailingImportant(trimAsciiWhitespace(decl.substr(colon + 1)));
+    if (familyList.empty()) return;
+    bool stopped = false;
+    size_t seen = 0;
+    valid = forEachPublisherFamily(familyList, [&](std::string_view name, bool quoted, bool) {
+      if (stopped) return true;
+      if (!quoted && (isPublisherGeneric(name) || iequalsAscii(name, "inherit") || iequalsAscii(name, "unset"))) {
+        stopped = true;
+        return true;
+      }
+      if (++seen > PublisherFontTable::MAX_ALTERNATIVES) return false;
+      const uint8_t id = publisherFonts_->findFamily(name);
+      if (publisherFonts_->selectFamily(id)) collected |= uint64_t(1) << (id - 1);
+      return true;
+    });
+  });
+  if (!declarationsValid || !valid) return false;
+  mask = collected;
+  return true;
+}
+
 // Cache serialization
 
 // Cache file name (version is CssParser::CSS_CACHE_VERSION)

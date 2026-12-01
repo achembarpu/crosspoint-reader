@@ -134,6 +134,9 @@ class CssParser {
   // complete is false for malformed or unrepresentable family lists.
   [[nodiscard]] static CssStyle parseInlineStyle(std::string_view styleValue, CssParser* families = nullptr,
                                                  bool* complete = nullptr);
+  // Conservatively collect existing embedded-family references without
+  // interning transient inline choices. On malformed input, mask is untouched.
+  [[nodiscard]] bool collectInlinePublisherFamilies(std::string_view styleValue, uint64_t& mask) const;
 
   /**
    * Check if any rules have been loaded

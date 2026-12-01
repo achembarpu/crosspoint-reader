@@ -75,6 +75,26 @@ The reader must retain the saved position and allow embedded styles to be
 disabled, so a failed load cannot strand the user. C3 must compile this path
 out along with the vector renderer.
 
+The isolated chapter-discovery prototype is incremental in at most 1 KiB
+chunks and conservatively collects stylesheet and inline family references,
+including fallback families and first-letter rules. It skips Expat entirely
+when the checked face table is empty. Expat allocations are capped at 64 KiB,
+including allocator metadata and simultaneous old/new blocks during growth;
+its parser and allocations are freed on completion or failure. Calls are
+serialized only around each Expat operation, so a future reader can yield
+between chunks. The prepass does not intern transient inline choices. It may
+collect families from hidden or overridden elements; that over-collection can
+cause a budget failure and must not be mistaken for a missing font.
+
+This discovery code is not connected to the reader. A caller must keep saved
+progress and prior section slots untouched on discovery/read failure, allow
+users to disable embedded styles, select only proven sources, and complete the
+full ordered-source identity and anchored-highlight work before publication.
+Prepass Expat state should be released before ZIP source extraction begins; the
+existing CSS table, any old pinned sources, chapter state, and other font and
+raster caches can coexist and remain outside its 64 KiB budget. Actual device
+heap, stack high-water, responsiveness and accessible recovery are unverified.
+
 Host tests cover exact-name hash collisions, bounded storage and allocation
 failure, source-relative paths, a checked v23 round trip, malformed references,
 old-cache rescan, and receipt rename failures. The scanner remains opt-in: these
