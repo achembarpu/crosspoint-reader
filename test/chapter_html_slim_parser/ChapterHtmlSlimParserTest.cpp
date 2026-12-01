@@ -3191,3 +3191,36 @@ TEST_F(ChapterHtmlSlimParserTest, PublisherExactContextOverflowFailsBeforePublic
   EXPECT_TRUE(parser.hadLayoutOom());  // The caller preserves the previous partial layout.
   EXPECT_FALSE(parser.finishParse());
 }
+
+TEST_F(ChapterHtmlSlimParserTest, PublisherExactContextReleasedBeforeFinalPageAndOnStoppedFinish) {
+  std::string css = "div p{font-weight:bold}";
+  const auto producer = [](void* raw, CssParser::ChunkConsumer consume, void* context) {
+    const auto& text = *static_cast<std::string*>(raw);
+    return consume(context, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  ASSERT_EQ(cssParser.loadFromChunks(producer, &css), CssParser::ParseResult::Complete);
+  parser.enablePublisherExactContext();
+  parser.beginParse();
+  ChapterHtmlSlimParser::startElement(&parser, "div", nullptr);
+  ChapterHtmlSlimParser::startElement(&parser, "p", nullptr);
+  ChapterHtmlSlimParser::characterData(&parser, "Text ", 5);
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  ChapterHtmlSlimParser::endElement(&parser, "div");
+  ASSERT_NE(parser.exactAncestors_, nullptr);
+  EXPECT_GT(parser.exactAncestors_->capacityBytes(), 0u);
+  bool emitted = false;
+  parser.completePageFn = [&](std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t) {
+    emitted = true;
+    EXPECT_EQ(parser.exactAncestors_, nullptr);
+  };
+  ASSERT_TRUE(parser.finishParse());
+  EXPECT_TRUE(emitted);
+  EXPECT_EQ(parser.exactAncestors_, nullptr);
+
+  parser.beginParse();
+  ChapterHtmlSlimParser::startElement(&parser, "div", nullptr);
+  ASSERT_NE(parser.exactAncestors_, nullptr);
+  parser.requestStop();
+  EXPECT_FALSE(parser.finishParse());
+  EXPECT_EQ(parser.exactAncestors_, nullptr);
+}
