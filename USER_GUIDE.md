@@ -777,6 +777,26 @@ Accessible by selecting **Chapters** from the Reader Menu.
 2. Press **Confirm** to jump to that chapter.
 3. *Alternatively, press **Back** to cancel and return to your current page.*
 
+### Finding text and chapters
+
+On Picco, open the reader toolbar and choose **More**. On button-driven readers,
+open the reader menu with **Confirm**.
+
+- **Find chapter** filters the table of contents by title. Select a result to
+  jump to the chapter or section. Title search ignores accents and letter case
+  in Latin text.
+- **Find in book** starts at the beginning of an EPUB, TXT, or Markdown book
+  and opens the first matching page. **Find next page** repeats the search from
+  the page after the one you are viewing. The query stays available until you
+  close the book. Use **Return to previous position** in **More**, or the
+  **Back** button on readers that have one, to return after a jump.
+
+Text search matches phrases across line and page breaks within a chapter. It
+searches rendered text. Text inside images and words split by decorative
+drop caps can be missed. Unread chapters can take longer to search while the
+reader lays them out. Use the back arrow or **Back** button to cancel and keep
+your place.
+
 ---
 
 ### 5.2 Bookmarks

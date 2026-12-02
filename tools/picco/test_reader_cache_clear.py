@@ -42,7 +42,7 @@ def run_case(root: Path, case: str) -> None:
     book = cache / "book.bin"
     original_mode = cache.stat().st_mode & 0o777
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
-                     "0:WAIT:SCREEN:.*More.*1/2"]
+                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     error = "Could not save" if case == "temp" else "Failed to clear cache"
     steps += ["4600:ENTER", f"0:WAIT:SCREEN:.*{error}"]
@@ -125,7 +125,7 @@ def main() -> None:
     assert active_progress_file(progress).exists() and published_section(cache, 0).exists()
     saved = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
-                     "0:WAIT:SCREEN:.*More.*1/2"]
+                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
@@ -197,7 +197,7 @@ def main() -> None:
     progress = cache / "progress.bin"
     saved = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*10/12", "1500:TAP:240,400", "2300:TAP:400,740",
-                     "0:WAIT:SCREEN:.*More.*1/2"]
+                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark"]
     steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
     steps += ["4600:ENTER", "0:WAIT:Entering activity: Home", "1000:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [], fixture)

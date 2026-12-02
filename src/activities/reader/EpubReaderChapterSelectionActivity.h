@@ -2,6 +2,7 @@
 #include <Epub.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "activities/UiListActivity.h"
@@ -9,6 +10,12 @@
 class EpubReaderChapterSelectionActivity final : public UiListActivity {
   std::shared_ptr<Epub> epub;
   int currentTocIndex = 0;
+  std::optional<std::string> filter;
+  std::unique_ptr<uint32_t[]> chapterMatches;
+  int matchCount = 0;
+  int nextChapter = 0;
+  int chapterCount = 0;
+  bool filtering = false;
 
   // Windowed row buffers: TOC entries are SD-backed (BookMetadataCache LUT
   // reads), so only the rows around the viewport are materialized. A
@@ -24,9 +31,10 @@ class EpubReaderChapterSelectionActivity final : public UiListActivity {
   int windowStart = -1;
   int windowCount = 0;
   void refreshTocWindow(int start);
+  int tocIndexForRow(int row) const;
 
   // Total TOC items count
-  int listCount() const override { return epub ? epub->getTocItemsCount() : 0; }
+  int listCount() const override { return filter ? matchCount : chapterCount; }
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
   // Back cancels with a result and Confirm activates on RELEASE here, and a
@@ -37,6 +45,8 @@ class EpubReaderChapterSelectionActivity final : public UiListActivity {
 
  public:
   explicit EpubReaderChapterSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                              const std::shared_ptr<Epub>& epub, int currentTocIndex);
+                                              const std::shared_ptr<Epub>& epub, int currentTocIndex,
+                                              std::optional<std::string> filter = std::nullopt);
   void onEnter() override;
+  void loop() override;
 };

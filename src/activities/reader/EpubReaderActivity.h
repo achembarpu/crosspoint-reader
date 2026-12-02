@@ -166,6 +166,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void settleOverlayRefresh();
   int autoTurnOption = 0;  // current auto page-turn rate index (More panel)
   std::vector<EpubReaderMenuActivity::MenuItem> moreItems;
+  std::string bookSearchQuery;
   EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
 
   // Footnote support
@@ -236,6 +237,10 @@ class EpubReaderActivity final : public ReaderActivity {
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
+  void releaseSectionForChild();  // Caller holds the render lock.
+  void openChapterSelection(std::optional<std::string> filter = std::nullopt);
+  void openSearchKeyboard(bool chapters);
+  void startBookSearch(const std::string& query, bool next);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex(bool* fallbackAnchorAhead = nullptr) const;
   // Live section position, or the values cached before a child screen
@@ -284,6 +289,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void updateBookmarkFlag();
 
   void navigateToHref(const std::string& href, bool savePosition = false);
+  void rememberLinkPosition();  // Caller holds the render lock.
   void restoreSavedPosition();
 
   void renderContents(const Page& page, int orientedMarginTop, int orientedMarginRight, int orientedMarginBottom,
