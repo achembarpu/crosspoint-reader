@@ -23,6 +23,7 @@ constexpr fui::ActionId ACTION_SCRUB = 5;    // progress track: dragPermille alo
 constexpr fui::ActionId ACTION_ROW = 6;      // panel list row, value = row index
 constexpr int16_t PREV_LIST_PAGE = -1;
 constexpr int16_t NEXT_LIST_PAGE = -2;
+constexpr int16_t TOGGLE_TEXT_SCOPE = -3;
 
 // Scrub row: two small round-cornered chapter buttons flanking a thin progress
 // track with a round knob -- the reading page's chrome is light, so the
@@ -84,6 +85,7 @@ void ReaderToolbarUi::onAction(const fui::ActionEvent& event, void* user) {
   if (event.action >= ACTION_DISMISS && event.action <= ACTION_ROW) out.event = static_cast<Event>(event.action);
   if (event.action == ACTION_ROW && event.value == PREV_LIST_PAGE) out.event = Event::PrevListPage;
   if (event.action == ACTION_ROW && event.value == NEXT_LIST_PAGE) out.event = Event::NextListPage;
+  if (event.action == ACTION_ROW && event.value == TOGGLE_TEXT_SCOPE) out.event = Event::ToggleTextScope;
   if (out.event == Event::Scrub && event.dragPermille < 0) out.event = Event::None;
   // A handled action repaints through the reader's own fast path, not through
   // app.invalidate(): the page underneath is the reader's to draw.
@@ -264,7 +266,21 @@ void ReaderToolbarUi::buildPanel(UiScreen& screen) {
     titleStyle.bold = true;
     const fui::Rect line =
         screen.takeTop(titleH, tokens.spaceMd).inset(fui::Insets{0, tokens.spaceLg, 0, tokens.spaceLg});
-    screen.target().text(line, model_.panelTitle, titleStyle);
+    auto titleRect = line;
+    if (model_.textScopeLabel) {
+      const auto pagerWidth = std::min<int16_t>(line.width / 2, 160);
+      const auto labelWidth = std::min<int16_t>(line.width / 3, 144);
+      const fui::Rect scope{static_cast<int16_t>(line.right() - pagerWidth - labelWidth),
+                            static_cast<int16_t>(line.y - tokens.spaceSm / 2), labelWidth,
+                            static_cast<int16_t>(line.height + tokens.spaceSm)};
+      titleRect.width = static_cast<int16_t>(scope.x - titleRect.x - tokens.spaceSm);
+      auto style = tokens.smallText;
+      style.align = fui::TextAlign::Center;
+      screen.target().stroke(scope, fui::Paint::solid(fui::Color::Black), 1, tokens.controlRadius);
+      screen.target().text(scope, model_.textScopeLabel, style);
+      screen.frame().hit(scope, ACTION_ROW, TOGGLE_TEXT_SCOPE, fui::InputTouch);
+    }
+    screen.target().text(titleRect, model_.panelTitle, titleStyle);
     // Filled in below once the viewport is known; reserve the rect now.
     pageIndicatorRect_ = line;
   }

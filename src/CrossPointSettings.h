@@ -10,10 +10,11 @@
 
 #include <cstdint>
 
+#include "ReaderTextSettings.h"
 #include "util/HomeButtonInput.h"
 #include "util/PowerButtonInput.h"
 
-class CrossPointSettings : public PersistableStore<CrossPointSettings> {
+class CrossPointSettings : public PersistableStore<CrossPointSettings>, public ReaderTextSettings {
  private:
   // Private constructor for singleton
   CrossPointSettings() = default;
@@ -109,39 +110,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     NEXT_NEXT = 3,
     PREV_PREV = 4,
     SIDE_BUTTON_LAYOUT_COUNT
-  };
-
-  // Font family options (built-in fonts only; SD card fonts use sdFontFamilyName)
-  enum FONT_FAMILY { NOTOSANS = 0, FONT_FAMILY_COUNT };
-  static constexpr uint8_t LEGACY_NOTOSERIF = 0;
-  // Persisted IDs stay stable even though the built-in menu now starts at zero.
-  static constexpr uint8_t STORED_NOTOSANS = 1;
-  static constexpr uint8_t LEGACY_OPENDYSLEXIC = 2;
-  static constexpr uint8_t BUILTIN_FONT_COUNT = FONT_FAMILY_COUNT;
-  // Reader font size is a point size, not an enum slot — see fontPointSize.
-  // Legacy 1.4-and-earlier files stored a 0..3 SMALL/MEDIUM/LARGE/EXTRA_LARGE
-  // slot; fromJson() folds that range up (see LEGACY_FONT_SIZE_MAX).
-  static constexpr uint8_t LEGACY_FONT_SIZE_MAX = 3;
-  static constexpr uint8_t DEFAULT_FONT_POINT_SIZE = 14;
-  // Line height as a percent of font size.
-  enum LINE_COMPRESSION {
-    LINE_SPACING_100 = 0,
-    LINE_SPACING_110 = 1,
-    LINE_SPACING_120 = 2,
-    LINE_SPACING_130 = 3,
-    LINE_SPACING_145 = 4,
-    LINE_SPACING_160 = 5,
-    LINE_SPACING_175 = 6,
-    LINE_COMPRESSION_COUNT
-  };
-  enum PARAGRAPH_ALIGNMENT {
-    JUSTIFIED = 0,
-    LEFT_ALIGN = 1,
-    CENTER_ALIGN = 2,
-    RIGHT_ALIGN = 3,
-    BOOK_STYLE = 4,
-    BALANCED_JUSTIFIED = 5,
-    PARAGRAPH_ALIGNMENT_COUNT
   };
 
   // Auto-sleep timeout options (in minutes)
@@ -291,17 +259,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Set once an NTP sync succeeds. Used to skip re-syncing on every WiFi connect.
   // Resetting to 0 (e.g. via the web UI) forces a re-sync on next WiFi connect.
   uint8_t clockHasBeenSynced = 0;
-  // Text rendering settings
-  uint8_t extraParagraphSpacing = 1;
-  uint8_t paragraphIndentSpaces = 2;
-  static constexpr uint8_t WORD_SPACING_MIN = 50;
-  static constexpr uint8_t WORD_SPACING_MAX = 200;
-  static constexpr uint8_t WORD_SPACING_STEP = 25;
-  uint8_t wordSpacing = 100;                              // percent of the font's space advance
-  static constexpr uint8_t CHARACTER_SPACING_OFFSET = 2;  // stored 0..4 maps to -2..+2 px
-  uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
-  int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
-  uint8_t textAntiAliasing = 1;
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
@@ -324,25 +281,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonConfirm = FRONT_HW_CONFIRM;
   uint8_t frontButtonLeft = FRONT_HW_LEFT;
   uint8_t frontButtonRight = FRONT_HW_RIGHT;
-  // Reader font settings
-  uint8_t fontFamily = NOTOSANS;
-  // Point size of the reader font. Only sizes the active family actually ships
-  // are selectable; SdCardFontSystem::ensureLoaded() snaps this to the nearest
-  // available size (and persists the snap) whenever the family changes.
-  uint8_t fontPointSize = DEFAULT_FONT_POINT_SIZE;
-  uint8_t lineSpacing = LINE_SPACING_120;
-  uint8_t paragraphAlignment = JUSTIFIED;
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;
   // E-ink refresh frequency (default 15 pages)
   uint8_t refreshFrequency = REFRESH_15;
-  uint8_t hyphenationEnabled = 0;
-
-  // Reader screen margin settings
-  static constexpr uint8_t SCREEN_MARGIN_MIN = 5;
-  static constexpr uint8_t SCREEN_MARGIN_MAX = 40;
-  static constexpr uint8_t SCREEN_MARGIN_STEP = 5;
-  uint8_t screenMargin = SCREEN_MARGIN_MIN;
   // OPDS download destination folder ("" = SD root). Global; edited from the
   // OPDS server list. Persisted via a category-less SettingInfo::String in
   // SettingsList.h, so it stays out of the on-device Settings screen.
@@ -370,15 +312,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     return board == BoardConfig::Board::XteinkX4 || board == BoardConfig::Board::XteinkX3 ||
            board == BoardConfig::Board::XteinkX3Uc8279;
   }
-  // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
-  uint8_t embeddedStyle = 1;
-  // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.
-  uint8_t publisherFonts = 1;
-  // Focus Reading - emphasizes the first part of words with bold
-  uint8_t focusReadingEnabled = 0;
+  // Power button return from footnotes (1 = enabled, 0 = disabled)
+  uint8_t pwrBtnFootnoteBack = 1;
   uint8_t readerMenuStyle = READER_MENU_LIST;
-  // SD card font family name (empty = use built-in fontFamily)
-  char sdFontFamilyName[32] = "";
   // SD card font family to use for the whole UI (menus, home);
   // empty = the built-in UI font. Bound to the UI font slots at boot and on
   // change. Independent of the reader font above.
@@ -481,9 +417,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     // EEGO A4: the hold must last 400 ms longer.
     return PowerButtonInput::LONG_PRESS_MS + (BoardConfig::isEegoA4() ? 400 : 0);
   }
-  int getReaderFontId() const;
-  // The reader font nearest pointSize (an SD family has one size).
-  int getReaderFontId(uint8_t pointSize) const;
 
   // Drop the SD font selection and fall back to the built-in family. The reader
   // point size comes back into BUILTIN_READER_POINT_SIZES with it, since that is
@@ -537,7 +470,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static void validateFrontButtonMapping(CrossPointSettings& settings);
   static uint8_t sleepTimeoutEnumToMinutes(uint8_t legacyValue);
 
-  float getReaderLineCompression() const;
   unsigned long getSleepTimeoutMs() const;
   int getRefreshFrequency() const;
 };

@@ -32,7 +32,8 @@ class ReaderToolbarUi : public UiAppHost {
     Scrub = 5,
     Row = 6,
     PrevListPage = 7,
-    NextListPage = 8
+    NextListPage = 8,
+    ToggleTextScope = 9
   };
 
   struct Model {
@@ -43,6 +44,7 @@ class ReaderToolbarUi : public UiAppHost {
     int progressPermille = 0;        // 0..1000 book progress (scrub handle)
     // Panel
     const char* panelTitle = nullptr;
+    const char* textScopeLabel = nullptr;
     int itemCount = 0;
     int selectedIndex = -1;  // row the buttons' cursor sits on; -1 = none shown
     std::function<std::string(int)> rowText;

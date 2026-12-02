@@ -355,6 +355,11 @@ CrossPointSettings::StatusBarSpec CrossPointSettings::statusBarSpec() const {
 
 ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWidth,
                                                       const uint16_t viewportHeight) const {
+  return ReaderTextSettings::readerRenderSpec(viewportWidth, viewportHeight, imageRendering);
+}
+
+ReaderRenderSpec ReaderTextSettings::readerRenderSpec(const uint16_t viewportWidth, const uint16_t viewportHeight,
+                                                      const uint8_t imageRendering) const {
   ReaderRenderSpec spec;
   spec.fontId = getReaderFontId();
   spec.lineCompression = getReaderLineCompression();
@@ -368,7 +373,9 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   spec.hyphenationEnabled = hyphenationEnabled != 0;
   spec.embeddedStyle = embeddedStyle != 0;
   // Same layout as Display, so switching between them keeps the section cache.
-  spec.imageRendering = imageRendering == IMAGES_DISPLAY_BW ? static_cast<uint8_t>(IMAGES_DISPLAY) : imageRendering;
+  spec.imageRendering = imageRendering == CrossPointSettings::IMAGES_DISPLAY_BW
+                            ? static_cast<uint8_t>(CrossPointSettings::IMAGES_DISPLAY)
+                            : imageRendering;
   spec.focusReadingEnabled = focusReadingEnabled != 0;
 #if CROSSPOINT_VECTOR_FONTS
   if (spec.embeddedStyle && publisherFonts <= static_cast<uint8_t>(PublisherFonts::All)) {
@@ -378,7 +385,7 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   return spec;
 }
 
-float CrossPointSettings::getReaderLineCompression() const {
+float ReaderTextSettings::getReaderLineCompression() const {
   return LINE_SPACING_MULTIPLIERS[lineSpacing < LINE_COMPRESSION_COUNT ? lineSpacing : LINE_SPACING_120];
 }
 
@@ -410,18 +417,22 @@ int CrossPointSettings::getRefreshFrequency() const {
 }
 
 void CrossPointSettings::clearSdFontFamily() {
-  sdFontFamilyName[0] = '\0';
-  fontPointSize =
-      snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), fontPointSize);
+  useBuiltinFont();
   saveToFile();
 }
 
-int CrossPointSettings::getReaderFontId() const { return getReaderFontId(fontPointSize); }
+void ReaderTextSettings::useBuiltinFont() {
+  sdFontFamilyName[0] = '\0';
+  fontPointSize =
+      snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), fontPointSize);
+}
 
-int CrossPointSettings::getReaderFontId(const uint8_t pointSize) const {
+int ReaderTextSettings::getReaderFontId() const { return getReaderFontId(fontPointSize); }
+
+int ReaderTextSettings::getReaderFontId(uint8_t pointSize) const {
   // Check SD card font first
-  if (sdFontFamilyName[0] != '\0' && sdFontIdResolver) {
-    int id = sdFontIdResolver(sdFontResolverCtx, sdFontFamilyName, pointSize);
+  if (sdFontFamilyName[0] != '\0' && SETTINGS.sdFontIdResolver) {
+    int id = SETTINGS.sdFontIdResolver(SETTINGS.sdFontResolverCtx, sdFontFamilyName, pointSize);
     if (id != 0) return id;
     // Fall through to built-in if SD font not found
   }

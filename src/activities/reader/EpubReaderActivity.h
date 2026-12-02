@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "BookTextSettings.h"
 #include "BookmarkEntry.h"
 #include "ChapterPosition.h"
 #include "ClipSelectionActivity.h"
@@ -167,6 +168,8 @@ class EpubReaderActivity final : public ReaderActivity {
   int autoTurnOption = 0;  // current auto page-turn rate index (More panel)
   std::vector<EpubReaderMenuActivity::MenuItem> moreItems;
   std::string bookSearchQuery;
+  BookTextSettings bookText;
+  bool bookTextAvailable = true;
   EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
 
   // Footnote support
@@ -257,15 +260,19 @@ class EpubReaderActivity final : public ReaderActivity {
   void renderOverlay();
   std::string currentChapterTitle() const;
   // Text panel rows (font, size, line spacing, alignment, focus reading).
+  int textRowOffset() const;
   std::string textRowName(int row) const;
   std::string textRowValue(int row) const;
   void showTextRowPopup(int row);
   // Persist + re-paginate + re-render under the open panel (live preview).
-  void applyTextSettingLive();
+  const ReaderTextSettings& textSettings() const;
+  ReaderRenderSpec readerTextRenderSpec(uint16_t width, uint16_t height) const;
+  void toggleBookTextScope();
+  void showTextSaveFailure();  // Caller holds the render lock.
+  void applyTextSettingLive(ReaderTextSettings updated);
   void paintOverlayPopup();
   // Persist the reader text settings, (re)load the selected SD font, and
   // re-paginate the current chapter so changes apply without re-opening the book.
-  void applyReaderTextSettings();
   // More panel rows.
   void buildMoreActions();
   std::string moreRowName(int row) const;

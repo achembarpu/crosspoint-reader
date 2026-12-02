@@ -18,6 +18,7 @@
 
 class GfxRenderer;
 class EpdFontFamily;
+struct ReaderTextSettings;
 class TtfEpdFont;
 
 /// Facade that owns the SD card font registry, manager, and resolver logic.
@@ -40,6 +41,8 @@ class SdCardFontSystem {
   /// Also re-discovers if the registry has been marked dirty (e.g. by web upload).
   /// Settings previews can defer retries so the displayed family list stays stable.
   void ensureLoaded(GfxRenderer& renderer, bool retryUnavailable = true);
+  void ensureLoaded(GfxRenderer& renderer, ReaderTextSettings& text, bool preserveUnavailable = true,
+                    bool retryUnavailable = true);
 
   static bool supportsUiFont(const SdCardFontFamilyInfo& family);
 
@@ -80,7 +83,8 @@ class SdCardFontSystem {
   void restoreBuiltinUiFonts(GfxRenderer& renderer);
   void clearCpfontUiFallbacks(GfxRenderer& renderer);
   void handleMissingFamily() const;
-  void ensureReaderFontLoaded(GfxRenderer& renderer, bool registryWasDirty);
+  void ensureReaderFontLoaded(GfxRenderer& renderer, ReaderTextSettings& text, bool registryWasDirty,
+                              bool preserveUnavailable);
 
   // Load the active SD family at the built-in UI point sizes and register each
   // as a size-matched script fallback for the corresponding UI font, so book
@@ -95,8 +99,8 @@ class SdCardFontSystem {
   // Load/refresh the selected TTF family at the current reader size, register
   // it with the renderer, and track it so ensureSdCardFontReady() rebuilds its
   // glyph set per page. registryWasDirty forces a reload even if unchanged.
-  void loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRenderer& renderer, bool registryWasDirty,
-                     bool setupFallbacks = true);
+  void loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRenderer& renderer, ReaderTextSettings& text,
+                     bool registryWasDirty, bool setupFallbacks = true);
   // Unregister + free the active TTF font (and its UI-size fallbacks), if any.
   void unloadTtf(GfxRenderer& renderer);
   // Register the loaded TTF at each built-in UI size as a script fallback, so UI

@@ -705,6 +705,14 @@ In EPUB books, page-turn presses made while the screen is still refreshing are r
 
 This feature can be disabled in the **[Controls Settings](#363-controls)** to help avoid changing chapters by mistake.
 
+### Text settings for one book
+
+Open the reader toolbar and select **Text**. Tap **Global** in the panel header
+to switch to **This book**. The first switch starts with your global settings.
+Changes to fonts, spacing, margins, and the other controls in this panel then
+apply to this book. Switch back to **Global** to use or edit the defaults.
+Switch to **This book** again to restore the saved choices for this book.
+
 ### Auto Page Turn
 
 Auto Page Turn automatically advances pages at a set interval, useful for hands-free reading. This feature can be enabled and configured from the **[Reader Menu](#5-reader-menu)** while reading an EPUB.
