@@ -139,7 +139,7 @@ void EpubReaderFootnoteSelectActivity::render(RenderLock&&) {
 
   // Render the page underneath
   if (page) {
-    page->render(renderer, SETTINGS.getReaderFontId(), marginLeft, marginTop);
+    page->render(renderer, fontId, marginLeft, marginTop);
   }
 
   if (!footnoteLinks.empty()) {

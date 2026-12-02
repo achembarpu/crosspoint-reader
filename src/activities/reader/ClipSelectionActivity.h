@@ -28,8 +28,8 @@ class ClipSelectionActivity final : public Activity {
   };
 
   ClipSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                        std::vector<std::unique_ptr<Page>> pages, int marginLeft, int marginTop, int initialX = -1,
-                        int initialY = -1, Mode mode = Mode::Clip);
+                        std::vector<std::unique_ptr<Page>> pages, int marginLeft, int marginTop, int fontId,
+                        int initialX = -1, int initialY = -1, Mode mode = Mode::Clip);
 
   // The definition viewer retains these pages until this child exits.
   ClipSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

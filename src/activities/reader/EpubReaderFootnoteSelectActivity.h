@@ -16,11 +16,12 @@
 class EpubReaderFootnoteSelectActivity final : public Activity {
  public:
   explicit EpubReaderFootnoteSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                            std::unique_ptr<Page> page, int marginLeft, int marginTop)
+                                            std::unique_ptr<Page> page, int marginLeft, int marginTop, int fontId)
       : Activity("EpubReaderFootnoteSelect", renderer, mappedInput),
         page(std::move(page)),
         marginLeft(marginLeft),
-        marginTop(marginTop) {}
+        marginTop(marginTop),
+        fontId(fontId) {}
 
  private:
   void onEnter() override;
@@ -36,6 +37,7 @@ class EpubReaderFootnoteSelectActivity final : public Activity {
   std::unique_ptr<Page> page;
   const int marginLeft;
   const int marginTop;
+  const int fontId;
 
   struct FootnoteLink {
     const PageLink* link;

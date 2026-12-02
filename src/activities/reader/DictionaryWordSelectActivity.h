@@ -17,12 +17,13 @@
 class DictionaryWordSelectActivity final : public Activity {
  public:
   explicit DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                        std::unique_ptr<Page> page, int marginLeft, int marginTop,
+                                        std::unique_ptr<Page> page, int marginLeft, int marginTop, int fontId,
                                         std::string lookupText = {}, VocabularyContext vocabulary = {})
       : Activity("DictionaryWordSelect", renderer, mappedInput),
         page(std::move(page)),
         marginLeft(marginLeft),
         marginTop(marginTop),
+        fontId(fontId),
         lookupText(std::move(lookupText)),
         vocabulary(std::move(vocabulary)) {}
 
@@ -38,7 +39,7 @@ class DictionaryWordSelectActivity final : public Activity {
   std::unique_ptr<Page> page;
   const int marginLeft;
   const int marginTop;
-  int fontId = 0;
+  const int fontId;
 
   std::string lookupText;
   VocabularyContext vocabulary;

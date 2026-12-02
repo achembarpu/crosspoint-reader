@@ -20,7 +20,6 @@ void indexBuildYield(void*) { vTaskDelay(1); }
 
 void DictionaryWordSelectActivity::onEnter() {
   Activity::onEnter();
-  fontId = SETTINGS.getReaderFontId();
   lookupPending = true;
   popupMsg = StrId::STR_DICT_LOOKING_UP;
   popup = Popup::Busy;
