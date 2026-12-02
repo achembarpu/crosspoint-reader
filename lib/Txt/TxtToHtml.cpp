@@ -7,8 +7,49 @@
 #include <algorithm>
 #include <cstring>
 
+namespace {
+class BufferedOutput final : public Print {
+ public:
+  BufferedOutput(Print& destination, uint8_t* buffer, const size_t capacity)
+      : destination(destination), buffer(buffer), capacity(capacity) {}
+
+  size_t write(uint8_t value) override {
+    if (!good) return 0;
+    buffer[used++] = value;
+    if (used == capacity) flushOutput();
+    return good ? 1 : 0;
+  }
+  size_t write(const uint8_t* data, const size_t size) override {
+    size_t written = 0;
+    while (written < size && good) {
+      const size_t count = std::min(size - written, capacity - used);
+      std::memcpy(buffer + used, data + written, count);
+      used += count;
+      written += count;
+      if (used == capacity) flushOutput();
+    }
+    return written;
+  }
+  void append(const std::string_view text) { write(reinterpret_cast<const uint8_t*>(text.data()), text.size()); }
+  bool flushOutput() {
+    if (used > 0) {
+      good = destination.write(buffer, used) == used && good;
+      used = 0;
+    }
+    return good;
+  }
+
+ private:
+  Print& destination;
+  uint8_t* buffer;
+  size_t capacity;
+  size_t used = 0;
+  bool good = true;
+};
+}  // namespace
+
 const char* TxtToHtml::cacheVersionTag(std::string_view filename) {
-  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: 2 -->" : "<!-- TXT_CACHE_VERSION: 2 -->";
+  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: 3 -->" : "<!-- TXT_CACHE_VERSION: 2 -->";
 }
 
 size_t TxtToHtml::escapedHtmlSize(const std::string_view text) {
@@ -24,7 +65,7 @@ void TxtToHtml::appendEscapedHtml(std::string& out, const std::string_view text)
 }
 
 bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)(void* ctx, uint8_t* buf, size_t size),
-                       Print& out) {
+                       Print& out, MarkdownToHtml::Heading heading, void* headingContext) {
   constexpr size_t IN_BUF_SIZE = 8192;
   constexpr size_t OUT_BUF_SIZE = 8192;
 
@@ -35,34 +76,32 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
     return false;
   }
 
-  size_t outPos = 0;
-  bool outputOk = true;
-  auto flushOut = [&]() {
-    if (outPos > 0) {
-      const size_t written = out.write(outBuf.get(), outPos);
-      outputOk = outputOk && (written == outPos);
-      outPos = 0;
-    }
-  };
-
-  auto writeByte = [&](uint8_t b) {
-    outBuf[outPos++] = b;
-    if (outPos == OUT_BUF_SIZE) flushOut();
-  };
-
-  auto writeStr = [&](std::string_view s) {
-    for (char c : s) {
-      writeByte(static_cast<uint8_t>(c));
-    }
-  };
-
-  writeStr("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-  writeStr(cacheVersionTag(filename));
-  writeByte('\n');
-  writeStr("<!DOCTYPE html>\n<html>\n<head><title>");
+  BufferedOutput output(out, outBuf.get(), OUT_BUF_SIZE);
+  std::unique_ptr<MarkdownToHtml> markdown;
+  if (FsHelpers::hasMarkdownExtension(filename)) {
+    markdown = makeUniqueNoThrow<MarkdownToHtml>(output, heading, headingContext);
+    if (!markdown) return false;
+  }
+  output.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+  output.append(cacheVersionTag(filename));
+  output.append("\n<!DOCTYPE html>\n<html>\n<head><title>");
   std::string title = FsHelpers::getFileNameWithoutExtension(filename);
-  TxtToHtml::streamEscapedHtml(writeStr, title);
-  writeStr("</title></head>\n<body>\n");
+  TxtToHtml::streamEscapedHtml([&output](std::string_view text) { output.append(text); }, title);
+  output.append("</title></head>\n<body>\n");
+
+  const auto writeByte = [&markdown, &output](uint8_t b) {
+    if (markdown)
+      markdown->append(b);
+    else
+      output.write(b);
+  };
+  const auto writeStr = [&markdown, &output](std::string_view text) {
+    if (markdown) {
+      for (const uint8_t byte : text) markdown->append(byte);
+    } else {
+      output.append(text);
+    }
+  };
 
   bool isStart = true;
   bool atLineStart = true;
@@ -116,7 +155,10 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
 
       if (b == '\n') {
         pendingSpaces = 0;
-        writeStr("<br />");
+        if (markdown)
+          markdown->endLine();
+        else
+          output.append("<br />");
         atLineStart = true;
         continue;
       }
@@ -163,9 +205,9 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
     return false;
   }
 
-  writeStr("\n</body>\n</html>\n");
-  flushOut();
-  if (!outputOk) {
+  if (markdown) markdown->finish();
+  output.append("\n</body>\n</html>\n");
+  if (!output.flushOutput()) {
     LOG_ERR("TXT", "Failed to stream complete HTML (write error or disk full)");
     return false;
   }

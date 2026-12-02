@@ -50,11 +50,34 @@ TEST(TxtToHtmlTest, PreservesCacheVersionTagsForBothFormats) {
   StringPrint out;
   ASSERT_TRUE(TxtToHtml::stream("test.MD", "text", out));
   EXPECT_EQ(out.str,
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- MD_CACHE_VERSION: 2 -->\n"
-            "<!DOCTYPE html>\n<html>\n<head><title>test</title></head>\n<body>\ntext" +
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- MD_CACHE_VERSION: 3 -->\n"
+            "<!DOCTYPE html>\n<html>\n<head><title>test</title></head>\n<body>\n<p>text</p>" +
                 kFooter);
   EXPECT_NE(out.str.find(TxtToHtml::cacheVersionTag("test.MD")), std::string::npos);
   EXPECT_NE(convert("text").find(TxtToHtml::cacheVersionTag("test.txt")), std::string::npos);
+}
+
+TEST(TxtToHtmlTest, MarkdownFormatsBlocksAndRetainsSourcePositionText) {
+  StringPrint out;
+  ASSERT_TRUE(TxtToHtml::stream("test.markdown",
+                                "# Heading\n\n**bold** and *italic*\n\n- first\n- second\n\n> a quote\n\n"
+                                "```\n<unsafe> **literal**\n```\n",
+                                out));
+  EXPECT_NE(out.str.find("<h1 id=\"md-1\"><span hidden=\"hidden\"># </span>Heading</h1>"), std::string::npos);
+  EXPECT_NE(out.str.find("<strong>bold</strong>"), std::string::npos);
+  EXPECT_NE(out.str.find("<em>italic</em>"), std::string::npos);
+  EXPECT_NE(out.str.find("<ul><li><span hidden=\"hidden\">- </span>first</li>"), std::string::npos);
+  EXPECT_NE(out.str.find("<blockquote><span hidden=\"hidden\">&gt; </span>a quote</blockquote>"), std::string::npos);
+  EXPECT_NE(out.str.find("&lt;unsafe&gt; **literal**"), std::string::npos);
+  EXPECT_EQ(out.str.find("<unsafe>"), std::string::npos);
+}
+
+TEST(TxtToHtmlTest, MarkdownOversizedLineRemainsLiteralAcrossTheBufferBoundary) {
+  StringPrint out;
+  const std::string longLine = std::string(2047, 'a') + "€ **literal**";
+  ASSERT_TRUE(TxtToHtml::stream("test.md", longLine + "\n# Next", out));
+  EXPECT_NE(out.str.find("<p>" + longLine + "</p>"), std::string::npos);
+  EXPECT_NE(out.str.find("id=\"md-1\""), std::string::npos);
 }
 
 TEST(TxtToHtmlTest, RepairsEncodingForExpat) {

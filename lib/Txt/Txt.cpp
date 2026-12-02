@@ -1,5 +1,6 @@
 #include "Txt.h"
 
+#include <CheckedImageFile.h>
 #include <Epub/BookMetadataCache.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -9,6 +10,7 @@
 #include <Utf8.h>
 
 #include <cstring>
+#include <optional>
 
 #include "TxtToHtml.h"
 
@@ -38,7 +40,9 @@ std::string Txt::findCompanionCoverImage(const std::string& filepath) {
   return "";
 }
 
-bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) {
+namespace {
+bool streamSource(const std::string& filepath, Print& out, MarkdownToHtml::Heading heading = nullptr,
+                  void* context = nullptr) {
   const uint32_t t0 = millis();
   HalFile src;
   if (!Storage.openFileForRead("TXT", filepath, src)) {
@@ -51,11 +55,14 @@ bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) {
 
   const bool ok = TxtToHtml::stream(
       filepath, &src, [](void* ctx, uint8_t* buf, size_t size) { return static_cast<HalFile*>(ctx)->read(buf, size); },
-      out);
+      out, heading, context);
 
   LOG_DBG("TXT", "Converted TXT/MD to HTML in %lu ms (%zu bytes in)", millis() - t0, srcSize);
-  return ok;
+  return src.close() && ok;
 }
+}  // namespace
+
+bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) { return streamSource(filepath, out); }
 
 bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePath,
                         std::unique_ptr<BookMetadataCache>& bookMetadataCache) {
@@ -96,8 +103,19 @@ bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePat
     return false;
   }
 
-  std::string title = FsHelpers::getFileNameWithoutExtension(filepath);
-  bookMetadataCache->createTocEntry(title, "content.html", "", 0);
+  const std::string title = FsHelpers::getFileNameWithoutExtension(filepath);
+  std::optional<CheckedImageFile> markdown;
+  if (FsHelpers::hasMarkdownExtension(filepath)) {
+    const auto htmlDir = cachePath + "/html";
+    if (!Storage.ensureDirectoryExists(htmlDir.c_str())) return false;
+    markdown.emplace("MD", htmlDir + "/0.html");
+    const auto heading = [](void* context, const std::string& title, const char* anchor, uint8_t level) {
+      static_cast<BookMetadataCache*>(context)->createTocEntry(title, "content.html", anchor, level);
+    };
+    if (!markdown->open() || !streamSource(filepath, *markdown, heading, bookMetadataCache.get()) || !markdown->close())
+      return false;
+  }
+  if (bookMetadataCache->getTocCount() == 0) bookMetadataCache->createTocEntry(title, "content.html", "", 0);
 
   if (!bookMetadataCache->endTocPass()) {
     LOG_ERR("TXT", "Could not end writing toc pass");
@@ -122,6 +140,7 @@ bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePat
     LOG_ERR("TXT", "Could not build book.bin for TXT");
     return false;
   }
+  if (markdown && !markdown->publish()) return false;
 
   bookMetadataCache->cleanupTmpFiles();
 

@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "MarkdownToHtml.h"
+
 class TxtToHtml {
  public:
   template <typename Append>
@@ -32,6 +34,6 @@ class TxtToHtml {
   static size_t escapedHtmlSize(std::string_view text);
   static void appendEscapedHtml(std::string& out, std::string_view text);
   static bool stream(std::string_view filename, void* readerCtx, int (*readFn)(void* ctx, uint8_t* buf, size_t size),
-                     Print& out);
+                     Print& out, MarkdownToHtml::Heading heading = nullptr, void* headingContext = nullptr);
   static bool stream(std::string_view filename, std::string_view content, Print& out);
 };
