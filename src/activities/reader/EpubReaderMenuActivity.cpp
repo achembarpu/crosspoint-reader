@@ -112,7 +112,11 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   items.push_back({MenuAction::DELETE_CACHE, StrId::STR_DELETE_CACHE});
   if (hasChapters) items.push_back({MenuAction::FIND_CHAPTER, StrId::STR_READER_FIND_CHAPTER});
   items.push_back({MenuAction::FIND_IN_BOOK, StrId::STR_READER_FIND_IN_BOOK});
-  if (hasSearchQuery) items.push_back({MenuAction::FIND_NEXT_PAGE, StrId::STR_READER_FIND_NEXT});
+  if (hasSearchQuery) {
+    items.push_back({MenuAction::FIND_NEXT_PAGE, StrId::STR_READER_FIND_NEXT});
+    items.push_back({MenuAction::FIND_PREVIOUS_PAGE, StrId::STR_READER_FIND_PREVIOUS});
+  }
+  items.push_back({MenuAction::FIND_FROM_HERE, StrId::STR_READER_FIND_FROM_HERE});
   items.push_back({MenuAction::TEXT_SETTINGS, StrId::STR_TEXT_SETTINGS});
 }
 

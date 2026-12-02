@@ -15,7 +15,9 @@ class EpubReaderMenuActivity final : public UiListActivity {
     SELECT_CHAPTER,
     FIND_CHAPTER,
     FIND_IN_BOOK,
+    FIND_FROM_HERE,
     FIND_NEXT_PAGE,
+    FIND_PREVIOUS_PAGE,
     FOOTNOTES,
     TEXT_SETTINGS,
     NIGHT_MODE,
@@ -65,7 +67,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
   // fixed-capacity array avoids any heap allocation for the row list. Labels
   // are set once in the constructor (buildMenuRowItems()); buildScreen()
   // only refreshes rows whose values reflect live state.
-  static constexpr size_t MAX_MENU_ITEMS = 25;
+  static constexpr size_t MAX_MENU_ITEMS = 27;
   freeink::ui::ListItem menuRowItems[MAX_MENU_ITEMS]{};
   void buildMenuRowItems();
 

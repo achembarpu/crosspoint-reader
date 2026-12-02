@@ -27,13 +27,20 @@ uint32_t fold(const uint32_t cp) {
 
 EpubReaderSearchActivity::EpubReaderSearchActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                                    std::shared_ptr<Epub> epub, const ReaderRenderSpec& spec,
-                                                   const std::string& query, const int spine, const int page)
+                                                   const std::string& query, const int spine, const int page,
+                                                   const bool backward)
     : Activity("EpubReaderSearch", renderer, mappedInput),
       epub(std::move(epub)),
       spec(spec),
       spine(spine),
       page(page),
-      spineCount(this->epub->getSpineItemsCount()) {
+      spineCount(this->epub->getSpineItemsCount()),
+      backward(backward),
+      windowEnd(backward ? page : -1) {
+  if (backward && page == 0) {
+    --this->spine;
+    windowEnd = -1;
+  }
   const auto composed = utf8ComposeNfc(query);
   auto* cursor = reinterpret_cast<const unsigned char*>(composed.c_str());
   while (*cursor && querySize < pattern.size()) {
@@ -87,7 +94,7 @@ void EpubReaderSearchActivity::stop(const StrId status) {
 }
 
 void EpubReaderSearchActivity::advance() {
-  if (spine >= spineCount) {
+  if (spine < 0 || spine >= spineCount) {
     stop(StrId::STR_READER_SEARCH_NO_MATCH);
     return;
   }
@@ -100,53 +107,91 @@ void EpubReaderSearchActivity::advance() {
     }
     needsBuild = loaded == sectionCache::LoadResult::Rebuild || section->isPartial();
   }
-  if (page < section->pageCount) {
-    const auto decoded = section->loadPage(page);
-    if (!decoded) {
-      section->stopBuildAfterReadFailure();
-      stop(StrId::STR_READER_SEARCH_FAILED);
+  if (backward && windowStart < 0) {
+    if (windowEnd < 0) {
+      if (buildMore()) return;
+      windowEnd = section->pageCount;
+    }
+    beginWindow();
+  }
+  if (!backward || page < windowEnd || matchCanStartInWindow()) {
+    if (page < section->pageCount) {
+      const auto decoded = section->loadPage(page);
+      if (!decoded) {
+        section->stopBuildAfterReadFailure();
+        stop(StrId::STR_READER_SEARCH_FAILED);
+        return;
+      }
+      if (!scanPage(*decoded)) {
+        stop(StrId::STR_READER_SEARCH_FAILED);
+        return;
+      }
+      ++page;
+      if (backward || !resultPage) return;
+    } else if (buildMore()) {
       return;
     }
-    if (!scanPage(*decoded)) {
-      stop(StrId::STR_READER_SEARCH_FAILED);
-      return;
-    }
-    if (resultPage) {
-      ProgressChangeResult location;
-      location.spineIndex = spine;
-      location.page = *resultPage;
-      setResult(std::move(location));
-      finish();
-      return;
-    }
-    ++page;
+  }
+
+  if (resultPage) {
+    ProgressChangeResult location;
+    location.spineIndex = spine;
+    location.page = *resultPage;
+    setResult(std::move(location));
+    finish();
     return;
   }
+  if (backward && windowStart > 0) {
+    windowEnd = windowStart;
+    windowSize *= 2;
+    beginWindow();
+    return;
+  }
+
+  section.reset();
+  spine += backward ? -1 : 1;
+  page = 0;
+  windowSize = FIRST_WINDOW_PAGES;
+  windowStart = windowEnd = -1;
+  resetMatcher();
+}
+
+bool EpubReaderSearchActivity::buildMore() {
   if (section->isBuilding()) {
     const auto started = static_cast<uint32_t>(millis());
     const auto yield = [](const void* started) {
       return static_cast<uint32_t>(millis()) - *static_cast<const uint32_t*>(started) >= 12;
     };
     if (!section->buildSomeMore(1, yield, &started)) stop(StrId::STR_READER_SEARCH_FAILED);
-    return;
+    return true;
   }
-  if (needsBuild) {
-    GfxRenderer::FrameBufferLoan loan(renderer);
-    needsBuild = false;
-    if (!section->startBuild(spec)) {
-      loan.end();
-      stop(StrId::STR_READER_SEARCH_FAILED);
-    }
-    return;
+  if (!needsBuild) return false;
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  needsBuild = false;
+  if (!section->startBuild(spec)) {
+    loan.end();
+    stop(StrId::STR_READER_SEARCH_FAILED);
   }
+  return true;
+}
 
-  section.reset();
-  ++spine;
-  page = 0;
+void EpubReaderSearchActivity::beginWindow() {
+  // Read each window in text order so normalization and page-spanning matches
+  // use the same matcher in both directions. Work outwards from the origin.
+  windowStart = std::max(0, windowEnd - windowSize);
+  page = windowStart;
+  resetMatcher();
+}
+
+void EpubReaderSearchActivity::resetMatcher() {
   matched = 0;
   writeIndex = 0;
   previousEnd = UINT32_MAX;
   previousSpace = true;
+}
+
+bool EpubReaderSearchActivity::matchCanStartInWindow() const {
+  return matched != 0 && pages[(writeIndex + querySize - matched) % querySize] < windowEnd;
 }
 
 bool EpubReaderSearchActivity::accept(const uint32_t codepoint) {
@@ -158,9 +203,13 @@ bool EpubReaderSearchActivity::accept(const uint32_t codepoint) {
   writeIndex = (writeIndex + 1) % querySize;
   while (matched > 0 && pattern[matched] != cp) matched = prefix[matched - 1];
   if (pattern[matched] == cp) ++matched;
-  if (matched < querySize) return false;
-  resultPage = pages[writeIndex];
-  return true;
+  if (matched == querySize) {
+    if (!backward || pages[writeIndex] < windowEnd) resultPage = pages[writeIndex];
+    if (!backward) return true;
+    matched = prefix[matched - 1];
+  }
+  // Only read past the window to finish a phrase that started inside it.
+  return backward && page >= windowEnd && !matchCanStartInWindow();
 }
 
 bool EpubReaderSearchActivity::acceptText(const char* text, const size_t bytes) {

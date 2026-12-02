@@ -243,8 +243,9 @@ class EpubReaderActivity final : public ReaderActivity {
   void openPageSelection();
   void releaseSectionForChild();  // Caller holds the render lock.
   void openChapterSelection(std::optional<std::string> filter = std::nullopt);
-  void openSearchKeyboard(bool chapters, std::string selection = {});
-  void startBookSearch(const std::string& query, bool next);
+  enum class SearchMode { ChapterTitles, BookBeginning, CurrentPage, NextPage, PreviousPage };
+  void openSearchKeyboard(SearchMode mode, std::string selection = {});
+  void startBookSearch(const std::string& query, SearchMode mode);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex(bool* fallbackAnchorAhead = nullptr) const;
   // Live section position, or the values cached before a child screen
