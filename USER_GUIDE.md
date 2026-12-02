@@ -790,11 +790,13 @@ open the reader menu with **Confirm**.
 - **Find chapter** filters the table of contents by title. Select a result to
   jump to the chapter or section. Title search ignores accents and letter case
   in Latin text.
-- **Find in book** starts at the beginning of an EPUB, TXT, or Markdown book
-  and opens the first matching page. **Find next page** repeats the search from
-  the page after the one you are viewing. The query stays available until you
-  close the book. Use **Return to previous position** in **More**, or the
-  **Back** button on readers that have one, to return after a jump.
+- **Find in book** starts at the beginning of an EPUB, TXT, or Markdown book.
+  **Find from here** starts on the page you are viewing. Both open the first
+  matching page in their range.
+- **Find previous page** and **Find next page** reuse the last query and jump
+  to the nearest earlier or later matching page. The query stays available
+  until you close the book. Use **Return to previous position** in **More**,
+  or the **Back** button on readers that have one, to return after a jump.
 - On touch readers, hold a word, adjust the selection handles, then tap **Find**
   to open the book search with the selected phrase. You can edit it before searching.
 

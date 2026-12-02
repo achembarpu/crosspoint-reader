@@ -912,7 +912,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
     if (clipping.action == ClippingResult::Action::Find) {
       auto query = clipping.text;
       std::replace(query.begin(), query.end(), '\n', ' ');
-      openSearchKeyboard(false, std::move(query));
+      openSearchKeyboard(SearchMode::BookBeginning, std::move(query));
       return;
     }
     const uint16_t startPage = static_cast<uint16_t>(pageNumber + clipping.startPageOffset);
@@ -1753,12 +1753,15 @@ void EpubReaderActivity::openChapterSelection(std::optional<std::string> filter)
   });
 }
 
-void EpubReaderActivity::openSearchKeyboard(const bool chapters, std::string selection) {
+void EpubReaderActivity::openSearchKeyboard(const SearchMode mode, std::string selection) {
   {
     RenderLock lock;
     releaseSectionForChild();
   }
-  const auto title = chapters ? StrId::STR_READER_FIND_CHAPTER : StrId::STR_READER_FIND_IN_BOOK;
+  const bool chapters = mode == SearchMode::ChapterTitles;
+  const auto title = chapters                          ? StrId::STR_READER_FIND_CHAPTER
+                     : mode == SearchMode::CurrentPage ? StrId::STR_READER_FIND_FROM_HERE
+                                                       : StrId::STR_READER_FIND_IN_BOOK;
   const bool fromSelection = !selection.empty();
   auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(title),
                                                            fromSelection ? std::move(selection)
@@ -1770,7 +1773,7 @@ void EpubReaderActivity::openSearchKeyboard(const bool chapters, std::string sel
     requestUpdate();
     return;
   }
-  startActivityForResult(std::move(keyboard), [this, chapters, fromSelection](const ActivityResult& result) {
+  startActivityForResult(std::move(keyboard), [this, mode, chapters, fromSelection](const ActivityResult& result) {
     if (result.isCancelled) {
       if (!fromSelection) openReaderMenu();
       return;
@@ -1779,7 +1782,7 @@ void EpubReaderActivity::openSearchKeyboard(const bool chapters, std::string sel
     if (chapters) {
       openChapterSelection(query);
     } else {
-      startBookSearch(query, false);
+      startBookSearch(query, mode);
     }
   });
 }
@@ -1818,7 +1821,7 @@ void EpubReaderActivity::openPageSelection() {
   });
 }
 
-void EpubReaderActivity::startBookSearch(const std::string& query, const bool next) {
+void EpubReaderActivity::startBookSearch(const std::string& query, const SearchMode mode) {
   ReaderRenderSpec spec;
   int scanSpine = 0;
   int scanPage = 0;
@@ -1827,19 +1830,19 @@ void EpubReaderActivity::startBookSearch(const std::string& query, const bool ne
     if (buildViewportWidth == 0 || buildViewportHeight == 0) return;
     spec = readerTextRenderSpec(buildViewportWidth, buildViewportHeight);
     releaseSectionForChild();
-    if (next) {
+    if (mode != SearchMode::BookBeginning) {
       scanSpine = currentSpineIndex;
-      scanPage = nextPageNumber + 1;
+      scanPage = nextPageNumber + (mode == SearchMode::NextPage ? 1 : 0);
     }
   }
-  auto search =
-      makeUniqueNoThrow<EpubReaderSearchActivity>(renderer, mappedInput, epub, spec, query, scanSpine, scanPage);
+  auto search = makeUniqueNoThrow<EpubReaderSearchActivity>(renderer, mappedInput, epub, spec, query, scanSpine,
+                                                            scanPage, mode == SearchMode::PreviousPage);
   if (!search) {
     LOG_ERR("ERS", "OOM: book search");
     requestUpdate();
     return;
   }
-  if (!next) bookSearchQuery = query;
+  if (mode == SearchMode::BookBeginning || mode == SearchMode::CurrentPage) bookSearchQuery = query;
   startActivityForResult(std::move(search), [this](const ActivityResult& result) {
     if (result.isCancelled) return;
     const auto& location = std::get<ProgressChangeResult>(result.data);
@@ -1874,13 +1877,19 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       openChapterSelection();
       break;
     case EpubReaderMenuActivity::MenuAction::FIND_CHAPTER:
-      openSearchKeyboard(true);
+      openSearchKeyboard(SearchMode::ChapterTitles);
       break;
     case EpubReaderMenuActivity::MenuAction::FIND_IN_BOOK:
-      openSearchKeyboard(false);
+      openSearchKeyboard(SearchMode::BookBeginning);
+      break;
+    case EpubReaderMenuActivity::MenuAction::FIND_FROM_HERE:
+      openSearchKeyboard(SearchMode::CurrentPage);
       break;
     case EpubReaderMenuActivity::MenuAction::FIND_NEXT_PAGE:
-      startBookSearch(bookSearchQuery, true);
+      startBookSearch(bookSearchQuery, SearchMode::NextPage);
+      break;
+    case EpubReaderMenuActivity::MenuAction::FIND_PREVIOUS_PAGE:
+      startBookSearch(bookSearchQuery, SearchMode::PreviousPage);
       break;
     case EpubReaderMenuActivity::MenuAction::FOOTNOTES: {
       openFootnoteSelect(true);

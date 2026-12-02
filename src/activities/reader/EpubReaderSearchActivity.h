@@ -19,7 +19,7 @@ class EpubReaderSearchActivity final : public Activity {
   static constexpr size_t QUERY_BYTES = 64;
 
   EpubReaderSearchActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> epub,
-                           const ReaderRenderSpec& spec, const std::string& query, int spine, int page);
+                           const ReaderRenderSpec& spec, const std::string& query, int spine, int page, bool backward);
   ~EpubReaderSearchActivity() override;
 
   void onEnter() override;
@@ -31,6 +31,10 @@ class EpubReaderSearchActivity final : public Activity {
  private:
   void cancel();
   void advance();
+  bool buildMore();
+  void beginWindow();
+  void resetMatcher();
+  bool matchCanStartInWindow() const;
   void stop(StrId status);
   bool scanPage(const Page& page);
   bool accept(uint32_t codepoint);
@@ -43,7 +47,12 @@ class EpubReaderSearchActivity final : public Activity {
   int spine;
   int page;
   int spineCount;
+  const bool backward;
   bool needsBuild = false;
+  static constexpr int FIRST_WINDOW_PAGES = 4;
+  int windowSize = FIRST_WINDOW_PAGES;
+  int windowStart = -1;
+  int windowEnd;  // Exclusive starting page; -1 until the chapter's final page count is known.
 
   // KMP scans packed page words without making a page-sized text copy. Keep the
   // last query-length page numbers to resolve a phrase that crosses a page break.
