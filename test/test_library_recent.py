@@ -29,9 +29,12 @@ methods = '\n\n'.join(method(signature) for signature in (
     'const RecentBook* LibraryListActivity::storeBook(',
     'void LibraryListActivity::resolvePinned()',
     'void LibraryListActivity::refreshOverlap()',
+    'bool LibraryListActivity::bookPathFor(',
     'void LibraryListActivity::openSelectedBook()',
-    'void LibraryListActivity::showRecentBookOptions(',
+    'void LibraryListActivity::showBookOptions(',
     'void LibraryListActivity::swipeDelete(',
+    'void LibraryListActivity::promptDeleteBook(',
+    'bool LibraryListActivity::pinnedOnly()',
     'int LibraryListActivity::bookRowCount()',
     'int LibraryListActivity::rowFor(',
     'bool LibraryListActivity::rowTextFor(',
@@ -39,9 +42,12 @@ methods = '\n\n'.join(method(signature) for signature in (
 
 harness = r'''
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -55,9 +61,16 @@ using library::SortOrder;
 bool isDescending(SortOrder order) { return order == SortOrder::RecentDesc; }
 bool isRecentSort(SortOrder order) { return order != SortOrder::TitleAsc; }
 constexpr int RECENT_TAB = 0;
-enum { STR_LIBRARY_UNKNOWN_TITLE, STR_OPEN, STR_REMOVE_FROM_RECENTS, STR_DELETE, STR_LIBRARY_REBUILD, STR_LIBRARY };
+constexpr int PINNED_TAB = 3;
+enum { STR_LIBRARY_UNKNOWN_TITLE, STR_OPEN, STR_REMOVE_FROM_RECENTS, STR_DELETE,
+       STR_LIBRARY_REBUILD, STR_LIBRARY, STR_BOOK_PIN, STR_BOOK_UNPIN, STR_BOOK_PIN_FAILED };
 const char* tr(int) { return "Unknown"; }
 #define LOG_ERR(...) ((void)0)
+bool isBookPinned(const std::string&) { return false; }
+bool setBookPinned(const std::string&, bool) { return true; }
+struct Library;
+struct RenderLock { explicit RenderLock(Library&) {} };
+struct { void goToFullScreenMessage(const char*) {} } activityManager;
 
 struct RecentBook { std::string path, title, author; };
 struct RecentBooksStore {
@@ -110,11 +123,14 @@ struct Library {
   std::string query;
   int pinnedTotal = 0;
   bool pinnedOverlapAvailable = true;
-  uint16_t pinnedAscRows[10] = {}, overlapRows[10] = {}, filteredRows[10] = {};
-  uint16_t* filtered = filteredRows;
+  uint16_t pinnedAscRows[10] = {}, overlapRows[10] = {};
+  std::unique_ptr<uint16_t[]> filtered = std::make_unique<uint16_t[]>(10);
   int overlapCount = 0, filteredCount = 0, selected = 0;
   Index index;
-  struct Nav { int selected = 0; } nav;
+  struct Nav {
+    std::atomic<int> selected{0};
+    void requestSelection(int index) { selected = index; }
+  } nav;
   std::string openedPath, deletedPath, deletedTitle, removedPath, removedTitle;
   Popup optionPopup;
   int listCount() const { return bookRowCount(); }
@@ -126,15 +142,17 @@ struct Library {
   int selectedEntry() const { return selected; }
   void openBookByPath(const std::string& path) { openedPath = path; }
   void promptDeleteBookByPath(const std::string& path, const std::string& title) { deletedPath = path; deletedTitle = title; }
-  void promptDeleteBook(int) { deletedPath = "index"; }
+  void promptDeleteBook(int);
   int pinnedCount() const;
   bool openedOnly() const;
   const RecentBook* storeBook(int entry) const;
   void resolvePinned();
   void refreshOverlap();
+  bool bookPathFor(int entry, std::string& path);
   void openSelectedBook();
-  void showRecentBookOptions(int entry);
+  void showBookOptions(int entry);
   void swipeDelete(int entry);
+  bool pinnedOnly() const;
   int bookRowCount() const;
   int rowFor(int entry) const;
   bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
@@ -166,8 +184,8 @@ int main() {
   assert(title == "Gamma" && author == "C" && path == "/c.epub");
   view.selected = 0; view.openSelectedBook(); assert(view.openedPath == "/c.epub");
   view.swipeDelete(0); assert(view.deletedPath == "/c.epub" && view.deletedTitle == "Gamma");
-  view.showRecentBookOptions(0);
-  assert(view.optionPopup.title == "Gamma" && view.optionPopup.count == 4);
+  view.showBookOptions(0);
+  assert(view.optionPopup.title == "Gamma" && view.optionPopup.count == 5);
   view.optionPopup.action(1); assert(view.removedPath == "/c.epub" && view.removedTitle == "Gamma");
   view.optionPopup.action(2); assert(view.deletedPath == "/c.epub");
   view.sortOrder = SortOrder::RecentDesc;
@@ -192,7 +210,7 @@ int main() {
   assert(view.pinnedCount() == 0 && view.bookRowCount() == 4);  // Existing failure fallback.
   SETTINGS.libraryRecentOpenedOnly = true;
   assert(view.pinnedCount() == 2 && view.bookRowCount() == 2);  // Store was not discarded.
-  view.query = "new"; view.filteredCount = 1; view.filteredRows[0] = 1;
+  view.query = "new"; view.filteredCount = 1; view.filtered[0] = 1;
   assert(view.pinnedCount() == 0 && view.bookRowCount() == 1 && view.rowFor(0) == 1);
   assert(view.rowTextFor(0, title, author, &path) && path == "/new.epub");
   view.query.clear(); view.activeTabIndex = 1; view.sortOrder = SortOrder::TitleAsc;

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -77,6 +78,7 @@ class Epub {
   // For a menu cache clear after all section readers have stopped.
   bool closeMetadataFile() const { return !bookMetadataCache || bookMetadataCache->closeReadFile(); }
   void setupCacheDir() const;
+  static std::string cachePathFor(std::string_view path, const std::string& cacheDir);
   const std::string& getCachePath() const;
   bool getCssGeneration(CssParser::CacheGeneration& out) const {
     if (!cssGenerationValid) return false;

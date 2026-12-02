@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "I18n.h"
@@ -888,14 +889,21 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
   int leftClusterWidth = 0;
   int rightClusterWidth = 0;
 
-  if (sb.showBookProgressPercent || sb.showChapterPageCount) {
+  if (sb.showBookProgressPercent || sb.showsChapterPages()) {
     // Right aligned text for progress counter
-    char progressStr[32];
+    char progressStr[48];
 
     // Draw the estimate marker separately so it can use the next UI font size.
-    const bool showEstimate = pageCountEstimated && sb.showChapterPageCount;
+    const bool showEstimate = pageCountEstimated && sb.showsChapterPages();
 
-    if (sb.showBookProgressPercent && sb.showChapterPageCount) {
+    if (sb.chapterPageMode == CrossPointSettings::CHAPTER_PAGES_LEFT) {
+      snprintf(progressStr, sizeof(progressStr), tr(STR_CHAPTER_PAGES_LEFT_FORMAT),
+               std::max(0, pageCount - currentPage));
+      if (sb.showBookProgressPercent) {
+        const size_t used = std::strlen(progressStr);
+        snprintf(progressStr + used, sizeof(progressStr) - used, "  %.0f%%", bookProgress);
+      }
+    } else if (sb.showBookProgressPercent && sb.showsChapterPages()) {
       snprintf(progressStr, sizeof(progressStr), "%d/%d  %.0f%%", currentPage, pageCount, bookProgress);
     } else if (sb.showBookProgressPercent) {
       snprintf(progressStr, sizeof(progressStr), "%.0f%%", bookProgress);

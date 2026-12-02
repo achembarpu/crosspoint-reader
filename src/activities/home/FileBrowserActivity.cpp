@@ -22,6 +22,7 @@
 #include "network/BookMoveJournal.h"
 #include "network/ProtectedPaths.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookPin.h"
 
 namespace fui = freeink::ui;
 
@@ -364,16 +365,23 @@ void FileBrowserActivity::showEntryActions() {
   snprintf(fileNameBuffer.get(), NAME_BUFFER_SIZE, "%.*s", nameLength, entry.c_str());
   utf8ComposeNfcInPlace(fileNameBuffer.get());
 
-  const char* fileActionOptions[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME)};
+  const bool canPin = FsHelpers::hasReflowableBookExtension(entry) || FsHelpers::hasXtcExtension(entry);
+  const std::string fullPath = canPin ? (basepath == "/" ? basepath : basepath + "/") + entry : "";
+  const bool pinned = canPin && isBookPinned(fullPath);
+  const char* fileActionOptions[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME),
+                                     pinned ? tr(STR_BOOK_UNPIN) : tr(STR_BOOK_PIN)};
   RenderLock lock(*this);
-  optionPopup.show("", fileNameBuffer.get(), fileActionOptions, isDirectory ? 2 : 3, /*currentIndex=*/0,
-                   [this](const int index) {
+  const int count = isDirectory ? 2 : (canPin ? 4 : 3);
+  optionPopup.show("", fileNameBuffer.get(), fileActionOptions, count, /*currentIndex=*/0,
+                   [this, fullPath, pinned](const int index) {
                      if (index == 0) {
                        activateSelected();
                      } else if (index == 1) {
                        deleteSelected();
                      } else if (index == 2) {
                        startRename();
+                     } else if (index == 3 && !setBookPinned(fullPath, !pinned)) {
+                       activityManager.goToFullScreenMessage(tr(STR_BOOK_PIN_FAILED));
                      }
                    });
   lock.unlock();
