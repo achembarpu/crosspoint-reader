@@ -280,6 +280,7 @@ struct Settings {
     return spec;
   }
 } SETTINGS;
+const Settings& textSettings() { return SETTINGS; }
 struct SavedClippings {
   Clipping clipping;
   std::vector<Clipping> extras;

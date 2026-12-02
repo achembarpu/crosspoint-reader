@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "src/activities/reader/EpubReaderActivity.cpp").read_text()
 scope = source.split("  const bool pageHasImages = imageGrayscale && page.hasImages();\n", 1)[1]
 scope = scope.split("  const bool pageHasImagesNeedingDecode", 1)[0]
-condition = source.split("  const bool needsTextGrayscale = SETTINGS.textAntiAliasing;\n", 1)[1]
+condition = source.split("  const bool needsTextGrayscale = ", 1)[1].split("\n", 1)[1]
 condition = condition.split("  const bool absoluteImageGrayscale", 1)[0]
 
 harness = r'''
