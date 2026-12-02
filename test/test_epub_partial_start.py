@@ -32,7 +32,7 @@ program = r"""
 #define LOG_DBG(...) ((void)0)
 struct RenderLock { enum class Mode { Try }; RenderLock() {} explicit RenderLock(Mode) {} bool ownsLock() const { return true; } };
 struct ReaderRenderSpec {};
-struct Settings { ReaderRenderSpec readerRenderSpec(int, int) const { return {}; } } SETTINGS;
+ReaderRenderSpec readerTextRenderSpec(int, int) { return {}; }
 namespace bleturner { bool holdsHeap() { return false; } void acknowledgeLinkNote() {} }
 unsigned long millis() { return 1; }
 struct Section {
