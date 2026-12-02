@@ -10,19 +10,19 @@
 #include "components/OptionPopup.h"
 
 class EpubReaderBookmarksActivity final : public UiListActivity {
-  // The list rides the UiListActivity scaffold (themed rows, touch routing);
-  // the title keeps its legacy draw, and OptionPopup keeps its legacy overlay
-  // rendering for the delete confirmation.
+  enum ControlRow { FIND, ORDER, FIRST_BOOKMARK };
+  struct BookmarkRow {
+    size_t index;
+    std::string subtitle;
+  };
+
   std::shared_ptr<Epub> epub;
   std::string epubPath;
   std::vector<BookmarkEntry> bookmarks;
-  // Row buffers derived from `bookmarks`, rebuilt only when it changes
-  // (onEnter() load, post-delete) instead of on every repaint — buildScreen()
-  // used to re-compose a percentage/chapter/TOC-title subtitle string per
-  // bookmark on every render (cursor move, tap flash, ...).
-  std::vector<std::string> bookmarkSubtitles;
-  std::vector<freeink::ui::ListItem> bookmarkRowItems;
-  void rebuildBookmarkRowItems();
+  // Keep the storage order for subsequent saves and cache subtitles for the visible set.
+  std::vector<BookmarkRow> bookmarkRows;
+  std::string query;
+  bool bookOrder = false;
   bool confirmingDelete = false;
   OptionPopup confirmPopup;
 
@@ -33,13 +33,19 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   void render(RenderLock&&) override;
 
  private:
-  int listCount() const override { return static_cast<int>(bookmarks.size()); }
+  int listCount() const override { return bookmarks.empty() ? 0 : FIRST_BOOKMARK + bookmarkRows.size(); }
+  const BookmarkRow* bookmarkRow(int row) const;
+  void rebuildBookmarkRows();
+  void sortBookmarkRows();
+  void populateRow(int row, freeink::ui::ListItem& item) const;
+  void startFind();
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
   bool canSwipeDelete(int index) const override {
-    return index >= 0 && index < listCount() && !bookmarks[index].unverifiedOwnership;
+    const auto* row = bookmarkRow(index);
+    return row && !bookmarks[row->index].unverifiedOwnership;
   }
   void swipeDelete(int index) override;
 #endif
