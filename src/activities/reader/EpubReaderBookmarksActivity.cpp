@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "../../util/BookmarkFile.h"
+#include "BookmarkDestination.h"
 #include "MappedInputManager.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -81,40 +82,19 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
 }
 
 void EpubReaderBookmarksActivity::openSelectedBookmark() {
-  if (bookmarks.empty()) {
+  if (!epub || bookmarks.empty()) {
     return;
   }
   const auto& bookmark = bookmarks.at(nav.selected);
-  if (bookmark.unverifiedOwnership || bookmark.malformedImagePosition ||
-      (!bookmark.hasImagePosition && (!bookmark.hasVisibleTextOffset || !bookmark.verifiedTextPosition))) {
+  if (!canOpenBookmark(bookmark, epub->getSpineItemsCount())) {
     // Older offsets can refer to an image-only page, so even an offset and
     // matching page count cannot prove its image occurrence after reflow.
     const char* options[] = {tr(STR_OK_BUTTON)};
-    confirmPopup.showMessage(tr(STR_BOOKMARKS), tr(STR_BOOKMARK_LOCATION_UNAVAILABLE), options, 1, 0,
-                             [](int) {});
+    confirmPopup.showMessage(tr(STR_BOOKMARKS), tr(STR_BOOKMARK_LOCATION_UNAVAILABLE), options, 1, 0, [](int) {});
     requestUpdate();
     return;
   }
-  ProgressChangeResult result{};
-  result.xpath = bookmark.xpath;
-  result.percentage = bookmark.percentage;
-  result.hasSavedProgress = true;
-  result.hasVisibleTextOffset = bookmark.hasVisibleTextOffset;
-  result.visibleTextOffset = bookmark.visibleTextOffset;
-  result.hasImagePosition = bookmark.hasImagePosition;
-  result.imageSourceOffset = bookmark.imageSourceOffset;
-  result.imageOccurrence = bookmark.imageOccurrence;
-  result.imageChapterCrc = bookmark.imageChapterCrc;
-  result.imageChapterSize = bookmark.imageChapterSize;
-  // The offset is spine-relative, so carry its spine even when the legacy page hints below
-  // are stale. The reader validates the index.
-  result.spineIndex = bookmark.computedSpineIndex;
-  if (bookmark.computedChapterPageCount > 0 && bookmark.computedChapterProgress < bookmark.computedChapterPageCount &&
-      bookmark.computedSpineIndex < epub->getSpineItemsCount()) {
-    result.page = bookmark.computedChapterProgress;
-    result.totalPages = bookmark.computedChapterPageCount;
-  }
-  setResult(std::move(result));
+  setResult(bookmarkDestination(bookmark));
   finish();
 }
 

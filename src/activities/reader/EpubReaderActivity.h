@@ -287,7 +287,8 @@ class EpubReaderActivity final : public ReaderActivity {
                           ClipSelectionActivity::Mode mode = ClipSelectionActivity::Mode::Clip);
   int clippingAtPoint(const Page& page, int x, int y) const;
   void openClippings();
-  void applyProgressChange(const ProgressChangeResult& progress);
+  void applyProgressChange(const ProgressChangeResult& progress, bool saveOrigin = false);
+  void jumpToAdjacentBookmark(bool forward);
   bool launchKOReaderSync();
   unsigned long confirmLongPressThreshold() const;
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);

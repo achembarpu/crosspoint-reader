@@ -232,9 +232,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings>, public R
 
   // Sleep screen settings
   uint8_t sleepScreen = DARK;
-  // Night mode: inverted output polarity, applied to every activity per
-  // render by ActivityManager. The sleep screen opts out itself.
+  // Night Mode controls output polarity. Scope is independent of the toggle.
   uint8_t screenInverted = 0;
+  uint8_t nightModeReadingOnly = 0;
   // Sleep screen cover mode settings
   uint8_t sleepScreenCoverMode = FIT;
   // Sleep screen cover filter

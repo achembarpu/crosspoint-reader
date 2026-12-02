@@ -92,9 +92,10 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      // Night mode is a global output polarity applied to every activity.
-      // The sleep screen forces normal polarity itself (SleepActivity).
-      display.setInverted(SETTINGS.screenInverted != 0);
+      // Include child menus and overlays while a book is open. The sleep screen
+      // handles its polarity separately because it can keep the current frame.
+      const bool inverted = SETTINGS.screenInverted && (!SETTINGS.nightModeReadingOnly || isReaderActivity());
+      display.setInverted(inverted);
       const uint32_t renderingVisit = screenVisit;
       currentActivity->render(std::move(lock));
       paintedVisit.store(renderingVisit, std::memory_order_release);
