@@ -27,6 +27,7 @@ def main() -> None:
                     (cache / filename).write_bytes(b"generated")
                 for filename in ("progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "sections/notes.user"):
                     (cache / filename).write_bytes(b"preserve")
+                (cache / "pinned").touch()
             (config / "sleep_123.bmp").write_bytes(b"generated")
             (config / "sleep_notes.bmp").write_bytes(b"preserve")
             (sd / "sleep.bmp").write_bytes(b"user image")
@@ -45,8 +46,8 @@ def main() -> None:
             run_scenario(root, name, [
                 "0:WAIT:Entering activity: Home", "200:TAP:180,560",
                 "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:180,295",
-                "0:WAIT:SCREEN:.*Reader.*Clear Reading Cache", "300:TAP:180,510",
-                "0:WAIT:SCREEN:.*Clear Reading Cache.*progress is.*kept", "500:TAP:240,495",
+                "0:WAIT:SCREEN:.*Reader.*Clear Reading Cache", "300:TAP:180,447",
+                "0:WAIT:SCREEN:.*Clear Reading Cache.*progress is.*kept", "250:DOWN", "500:CONFIRM",
                 f"0:WAIT:SCREEN:.*{result}", "500:QUIT",
             ], [], [])
             if locked:
@@ -56,6 +57,7 @@ def main() -> None:
                 cache = config / folder
                 for filename in ("progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "sections/notes.user"):
                     assert (cache / filename).read_bytes() == b"preserve", (folder, filename)
+                assert (cache / "pinned").is_file(), folder
                 if not blocked:
                     for filename in ("book.bin", "img_0_0.jpg", "img_0_0_v2.pxc", "thumb_120.bmp"):
                         assert not (cache / filename).exists(), (folder, filename)
@@ -77,8 +79,8 @@ def main() -> None:
         run_scenario(root, name, [
             "0:WAIT:Entering activity: Home", "200:TAP:180,560",
             "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:180,295",
-            "0:WAIT:SCREEN:.*Reader.*Clear Reading Cache", "300:TAP:180,510",
-            "0:WAIT:SCREEN:.*Clear Reading Cache.*progress is.*kept", "500:TAP:240,495",
+            "0:WAIT:SCREEN:.*Reader.*Clear Reading Cache", "300:TAP:180,447",
+            "0:WAIT:SCREEN:.*Clear Reading Cache.*progress is.*kept", "250:DOWN", "500:CONFIRM",
             "0:WAIT:SCREEN:.*Cache Cleared", "500:QUIT",
         ], [], [])
         assert read_saved_progress(cache / "progress.bin") == before

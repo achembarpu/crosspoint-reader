@@ -101,6 +101,38 @@ def main() -> None:
         "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "500:TAP:150,140,1300",
         "0:WAIT:SCREEN:.*sample.epub.*Open.*Delete.*Rename", "500:QUIT",
     ], [], [])
+    run_scenario(root, "pinned-library", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+        "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "500:TAP:150,140,1300",
+        "0:WAIT:SCREEN:.*Pin to Library", "250:DOWN", "500:DOWN", "750:DOWN", "1000:CONFIRM", "1500:QUIT",
+    ], [], [])
+    pin_sd = root / "pinned-library/sd"
+    pin, = (pin_sd / ".crosspoint").glob("epub_*/pinned")
+    (pin_sd / "books/unpinned.txt").write_text("A different book.")
+    run_scenario(root, "pinned-library", [
+        "0:WAIT:Entering activity: Home", "500:TAP:120,420", "0:WAIT:SCREEN:.*Recent.*Pinned.*unpinned",
+        "350:TAP:420,135", "0:WAIT:LIB.*page tab=3.*loaded=1",
+        "500:TAP:150,198,1300", "0:WAIT:SCREEN:.*Reader Menu Progress.*Open.*Delete.*Unpin",
+        "250:DOWN", "500:DOWN", "800:CONFIRM", "0:WAIT:SCREEN:.*No pinned books yet", "500:QUIT",
+    ], [], [])
+    assert not pin.exists() and (pin_sd / "books/sample.epub").is_file()
+    run_scenario(root, "chapter-pages-left", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,560",
+        "0:WAIT:SCREEN:.*Settings.*Controls", "200:TAP:180,295",
+        "0:WAIT:SCREEN:.*Reader.*Clear Reading Cache", "300:TAP:180,392",
+        "0:WAIT:Entering activity: StatusBarSettings", "300:TAP:150,132",
+        "0:WAIT:SCREEN:.*Hide.*Page number.*Pages left", "300:DOWN", "600:CONFIRM",
+        "0:WAIT:SCREEN:.*Pages left.*24 left  75%", "600:QUIT",
+    ], [], [])
+    run_scenario(root, "chapter-pages-left", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+        "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140",
+        "0:WAIT:SCREEN:.*Short Chapter.*4 left",
+        "350:DOWN", "0:WAIT:SCREEN:.*Short Chapter.*3 left",
+        "350:DOWN", "0:WAIT:SCREEN:.*Short Chapter.*2 left",
+        "350:DOWN", "0:WAIT:SCREEN:.*Short Chapter.*1 left",
+        "350:DOWN", "0:WAIT:SCREEN:.*Short Chapter.*0 left", "450:QUIT",
+    ], [], [])
     for label, show in (("extensions-shown", 1), ("extensions-hidden", 0)):
         sd = root / label / "sd"
         (sd / ".crosspoint").mkdir(parents=True)

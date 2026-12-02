@@ -10,6 +10,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "Xtc/XtcParser.h"
 #include "Xtc/XtcTypes.h"
@@ -27,9 +28,10 @@ class Xtc {
   bool loaded;
 
  public:
-  explicit Xtc(std::string filepath, const std::string& cacheDir) : filepath(std::move(filepath)), loaded(false) {
-    // Create cache key based on filepath (same as Epub)
-    cachePath = cacheDir + "/xtc_" + std::to_string(std::hash<std::string>{}(this->filepath));
+  explicit Xtc(std::string filepath, const std::string& cacheDir)
+      : filepath(std::move(filepath)), cachePath(cachePathFor(this->filepath, cacheDir)), loaded(false) {}
+  static std::string cachePathFor(std::string_view path, const std::string& cacheDir) {
+    return cacheDir + "/xtc_" + std::to_string(std::hash<std::string_view>{}(path));
   }
   ~Xtc() = default;
 

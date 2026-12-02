@@ -46,6 +46,10 @@ const StrId menuNames[FULL_MENU_ITEMS] = {
     StrId::STR_CLOCK,
 };
 
+constexpr int CHAPTER_PAGE_ITEMS = CrossPointSettings::STATUS_BAR_CHAPTER_PAGES_COUNT;
+const StrId chapterPageNames[CHAPTER_PAGE_ITEMS] = {StrId::STR_HIDE, StrId::STR_CHAPTER_PAGE_NUMBER,
+                                                    StrId::STR_CHAPTER_PAGES_LEFT};
+
 constexpr int PROGRESS_BAR_ITEMS = 3;
 const StrId progressBarNames[PROGRESS_BAR_ITEMS] = {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE};
 
@@ -119,8 +123,12 @@ void StatusBarSettingsActivity::activateIndex(const int index) {
 void StatusBarSettingsActivity::handleSelection() {
   switch (nav.selected) {
     case ITEM_CHAPTER_PAGE_COUNT:
-      SETTINGS.statusBarChapterPageCount = (SETTINGS.statusBarChapterPageCount + 1) % 2;
-      break;
+      optionPopup.show(StrId::STR_CHAPTER_PAGE_COUNT, chapterPageNames, CHAPTER_PAGE_ITEMS,
+                       SETTINGS.statusBarChapterPageCount, [](int idx) {
+                         SETTINGS.statusBarChapterPageCount = idx;
+                         SETTINGS.saveToFile();
+                       });
+      return;
     case ITEM_BOOK_PROGRESS_PERCENTAGE:
       SETTINGS.statusBarBookProgressPercentage = (SETTINGS.statusBarBookProgressPercentage + 1) % 2;
       break;
@@ -165,6 +173,8 @@ void StatusBarSettingsActivity::handleSelection() {
 
 std::string StatusBarSettingsActivity::rowValueText(const int index) {
   switch (index) {
+    case ITEM_CHAPTER_PAGE_COUNT:
+      return I18N.get(chapterPageNames[SETTINGS.statusBarChapterPageCount]);
     case ITEM_PROGRESS_BAR:
       return I18N.get(progressBarNames[SETTINGS.statusBarProgressBar]);
     case ITEM_PROGRESS_BAR_THICKNESS:
@@ -201,7 +211,6 @@ void StatusBarSettingsActivity::buildScreen(UiScreen& screen) {
     rowValues_[i] = rowValueText(i);
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }
-  GUI.setCheckboxRow(rowItems_[ITEM_CHAPTER_PAGE_COUNT], SETTINGS.statusBarChapterPageCount);
   GUI.setCheckboxRow(rowItems_[ITEM_BOOK_PROGRESS_PERCENTAGE], SETTINGS.statusBarBookProgressPercentage);
   GUI.setCheckboxRow(rowItems_[ITEM_BATTERY], SETTINGS.statusBarBattery);
 
