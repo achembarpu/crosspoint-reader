@@ -155,7 +155,8 @@ def main() -> None:
     before = read_saved_progress(progress)
     steps = enter + ["0:WAIT:SCREEN:.*2/5", "400:TAP:240,400", "1200:TAP:80,740",
                      "0:WAIT:SCREEN:.*Contents.*Long Chapter.*Closing", "600:TAP:100,100", "1200:TAP:400,740",
-                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP", "1200:ENTER",
+                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark", "600:UP",
+                     "0:WAIT:SCREEN:.*More.*Delete Book Cache.*Find in book", "600:TAP:100,532",
                      "0:WAIT:Entering activity: Home", "800:QUIT"]
     smoke.run_scenario(root, name, steps, [r"Exiting activity: EpubReader"], [])
     if read_saved_progress(progress) != before or (cache / "css_rules.cache").exists():
