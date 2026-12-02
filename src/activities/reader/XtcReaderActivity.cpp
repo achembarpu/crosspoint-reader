@@ -14,6 +14,7 @@
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
 #include "XtcReaderChapterSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -114,8 +115,8 @@ void XtcReaderActivity::openReaderMenu() {
   if (!readerMenuPopup) return;
   const StrId options[] = {
       xtc->hasChapters() && !xtc->getChapters().empty() ? StrId::STR_SELECT_CHAPTER : StrId::STR_NO_CHAPTERS,
-      StrId::STR_GO_TO_PERCENT, StrId::STR_GO_HOME_BUTTON};
-  readerMenuPopup->show(StrId::STR_READER_MENU, options, 3, 0, [this](int choice) {
+      StrId::STR_GO_TO_PERCENT, StrId::STR_GO_TO_PAGE, StrId::STR_GO_HOME_BUTTON};
+  readerMenuPopup->show(StrId::STR_READER_MENU, options, std::size(options), 0, [this](int choice) {
     if (choice == 0) {
       openChapterSelection();
     } else if (choice == 1 && xtc && xtc->getPageCount() > 0) {
@@ -135,10 +136,28 @@ void XtcReaderActivity::openReaderMenu() {
             requestUpdate();
           });
     } else if (choice == 2) {
+      openPageSelection();
+    } else if (choice == 3) {
       onGoHome();
     }
   });
   requestUpdate();
+}
+
+void XtcReaderActivity::openPageSelection() {
+  if (!xtc || xtc->getPageCount() == 0) return;
+  auto keyboard =
+      makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_GO_TO_PAGE), xtc->getPageCount());
+  if (!keyboard) {
+    LOG_ERR("XTR", "OOM: page input");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    RenderLock lock;
+    currentPage = std::get<NumberResult>(result.data).value - 1;
+    requestUpdate();
+  });
 }
 
 void XtcReaderActivity::openChapterSelection() {

@@ -26,6 +26,7 @@ class XtcReaderActivity final : public ReaderActivity {
 
   bool renderPage();
   void openChapterSelection();
+  void openPageSelection();
   void openReaderMenu();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;

@@ -240,9 +240,10 @@ class EpubReaderActivity final : public ReaderActivity {
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
+  void openPageSelection();
   void releaseSectionForChild();  // Caller holds the render lock.
   void openChapterSelection(std::optional<std::string> filter = std::nullopt);
-  void openSearchKeyboard(bool chapters);
+  void openSearchKeyboard(bool chapters, std::string selection = {});
   void startBookSearch(const std::string& query, bool next);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex(bool* fallbackAnchorAhead = nullptr) const;

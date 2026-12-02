@@ -296,6 +296,7 @@ struct HalMemory {
   static HeapStats getDefaultHeap() { return stats; }
 };
 bool selectionLowMemory(const int first, const int last) {
+  const size_t limit = CLIPPING_TEXT_MAX;
 """ + memory_guard + r"""
   return lowMemory;
 }
@@ -322,7 +323,7 @@ struct ClipSelectionActivity {
   struct Popup { bool isActive() const { return false; } } actionPopup;
   int lastRenderedPageOffset = 0, lastRenderedSelected = 0, lastRenderedRangeStart = -1;
   int lastRenderedTextOffset = 0, lastRenderedTextXOffset = 0;
-  bool buildSelectedText(int first, int last, std::string& text) const;
+  bool buildSelectedText(int first, int last, std::string& text, size_t limit = CLIPPING_TEXT_MAX) const;
   bool extractWords();
   void drawSelection() const;
   bool renderIncremental();
@@ -697,6 +698,9 @@ int main() {
   activity.words[1].startOffset = 6;
   activity.words[1].endOffset = 7;
   expect(activity, 0, 1, "Café-s");
+  std::string query;
+  assert(activity.buildSelectedText(0, 1, query, 7) && query == "Café-s");
+  assert(!activity.buildSelectedText(0, 1, query, 6));
   const std::string oversized(CLIPPING_TEXT_MAX + 1, 'x');
   activity.words[0].text = oversized.c_str();
   std::string text;

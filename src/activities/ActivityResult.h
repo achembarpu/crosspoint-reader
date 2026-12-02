@@ -19,6 +19,10 @@ struct KeyboardResult {
   std::string text;
 };
 
+struct NumberResult {
+  uint32_t value = 0;
+};
+
 struct MenuResult {
   int action = -1;
   uint8_t orientation = 0;
@@ -43,7 +47,7 @@ struct PageResult {
 };
 
 struct ClippingResult {
-  enum class Action : uint8_t { Clip, Lookup, Bookmark };
+  enum class Action : uint8_t { Clip, Lookup, Bookmark, Find };
   Action action = Action::Clip;
   std::string text;
   uint16_t startPageOffset = 0;
@@ -89,9 +93,9 @@ struct FilePathResult {
   std::string path;
 };
 
-using ResultVariant =
-    std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult, IntervalResult,
-                 PageResult, ClippingResult, ProgressChangeResult, NetworkModeResult, FootnoteResult, FilePathResult>;
+using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, NumberResult, MenuResult, ChapterResult,
+                                   PercentResult, IntervalResult, PageResult, ClippingResult, ProgressChangeResult,
+                                   NetworkModeResult, FootnoteResult, FilePathResult>;
 
 struct ActivityResult {
   bool isCancelled = false;
