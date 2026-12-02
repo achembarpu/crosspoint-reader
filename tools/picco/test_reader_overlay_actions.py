@@ -7,6 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from PIL import Image, ImageStat
+
 from progress_fixture import progress_files, read_saved_progress
 
 import smoke
@@ -79,6 +81,28 @@ def main() -> None:
                                                 "500:TAP:100,532", "2500:QUIT"], [], [])
     settings = json.loads((root / "night/sd/.crosspoint/settings.json").read_text())
     assert settings["screenInverted"] == 1
+
+    scope_sd = root / "night-scope/sd/.crosspoint"
+    scope_sd.mkdir(parents=True)
+    (scope_sd / "settings.json").write_text(json.dumps({"screenInverted": 1}))
+    smoke.run_scenario(root, "night-scope", [
+        "0:WAIT:Entering activity: Home", "200:TAP:180,560", "0:WAIT:SCREEN:.*Settings.*Display",
+        "200:TAP:180,225", "0:WAIT:SCREEN:.*Night Mode Scope.*Everywhere", "300:SHOT:{output}/everywhere.bmp",
+        "800:TAP:150,695", "0:WAIT:SCREEN:.*Night Mode Scope.*Reading only", "450:SHOT:{output}/settings.bmp",
+        "800:TAP:25,64", "0:WAIT:SCREEN:.*Settings.*Display.*Reader", "400:SWIPE:240,790,240,570,300",
+        "0:WAIT:Entering activity: Home", "500:TAP:180,345", "0:WAIT:SCREEN:.*SD card.*books",
+        "200:TAP:150,140", "0:WAIT:SCREEN:.*sample", "200:TAP:150,140", "0:WAIT:SCREEN:.*Short Chapter.*1/5",
+        "500:SHOT:{output}/reader.bmp", "1000:SWIPE:220,4,220,230,300",
+        "0:WAIT:Entering activity: FrontlightPanel", "400:SHOT:{output}/panel.bmp", "900:TAP:295,290",
+        "0:WAIT:Entering activity: Home", "500:SHOT:{output}/home.bmp", "1000:QUIT",
+    ], [], ["everywhere.bmp", "settings.bmp", "reader.bmp", "panel.bmp", "home.bmp"])
+    settings = json.loads((scope_sd / "settings.json").read_text())
+    assert settings["screenInverted"] == settings["nightModeReadingOnly"] == 1
+    for screenshot, dark in (("everywhere", True), ("settings", False), ("reader", True), ("panel", True),
+                             ("home", False)):
+        with Image.open(root / f"night-scope/{screenshot}.bmp") as image:
+            brightness = ImageStat.Stat(image.convert("L")).mean[0]
+            assert (brightness < 128) == dark, (screenshot, brightness)
 
     smoke.run_scenario(root, "orientation", enter + ["500:TAP:400,740",
                                                       "0:WAIT:SCREEN:.*More.*Reading Orientation",

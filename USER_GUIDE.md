@@ -215,6 +215,8 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 
 #### 3.6.1 Display
 
+- **Night Mode Scope** determines where the Night Mode toggle applies. **Everywhere** keeps the inverted interface throughout the device. **Reading only** applies it while a book is open, including its reader menus. The Home screen and general settings stay light.
+
 - **Sleep Screen**: Which sleep screen to display when the device sleeps:
   
   - "Dark" (default) - The default dark Crosspoint logo sleep screen
@@ -815,6 +817,8 @@ Bookmarks can be created to quickly save and restore your place in a book.
 To create a bookmark, hold **Confirm** for about half a second while inside a book. A popup will appear letting you know a bookmark was created. The popup message will automatically disappear in a couple of seconds.
 
 To open bookmarks, press **Confirm** while inside a book. Then navigate to the **Bookmarks** menu. Bookmarks can be opened by navigating to them and pressing **Confirm**, which will redirect you to that place in the book. You can delete bookmarks by holding **Confirm** for about 0.7 seconds, and then pressing **Confirm** again to confirm deletion, or **Back** to cancel.
+
+Choose **Previous bookmark** or **Next bookmark** in the Reader Menu (**More** on touch) to jump backward or forward in book order. **Return to previous position** takes you back to the page you jumped from.
 
 Bookmarks are stored in the `.crosspoint/bookmarks` folder in the JSON format.
 

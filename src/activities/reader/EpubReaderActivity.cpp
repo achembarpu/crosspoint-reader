@@ -27,9 +27,11 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <tuple>
 
 #include "../../util/BookmarkFile.h"
 #include "BookFontSystem.h"
+#include "BookmarkDestination.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -1570,7 +1572,7 @@ void EpubReaderActivity::jumpToPercent(int percent) {
   requestUpdate();
 }
 
-void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
+void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync, const bool saveOrigin) {
   if (sync.hasImagePosition) {
     uint32_t crc = 0, size = 0;
     TaskWatchdogYield watchdog;
@@ -1588,6 +1590,7 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
     }
     {
       RenderLock lock;
+      if (saveOrigin) rememberLinkPosition();
       clearDeferredReposition();
       currentSpineIndex = cachedSpineIndex = sync.spineIndex;
       nextPageNumber = std::max(0, sync.page);
@@ -1603,6 +1606,7 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
   }
   if (sync.hasVisibleTextOffset && sync.spineIndex >= 0 && sync.spineIndex < epub->getSpineItemsCount()) {
     RenderLock lock;
+    if (saveOrigin) rememberLinkPosition();
     clearDeferredReposition();
     const auto page = section && currentSpineIndex == sync.spineIndex
                           ? section->getPageForVisibleTextOffset(sync.visibleTextOffset)
@@ -1635,6 +1639,7 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
   }
 
   RenderLock lock;
+  if (saveOrigin) rememberLinkPosition();
   clearDeferredReposition();
 
   if (currentSpineIndex != targetSpineIndex) {
@@ -1648,6 +1653,54 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
     nextPageNumber = targetPage;
   }
   requestUpdate();
+}
+
+void EpubReaderActivity::jumpToAdjacentBookmark(const bool forward) {
+  const BookmarkEntry* target = nullptr;
+  {
+    RenderLock lock;
+    if (!epub || !currentPageVisibleOffset || pageReadFailed) return;
+    const auto spineCount = epub->getSpineItemsCount();
+    const auto offset = *currentPageVisibleOffset;
+    const auto currentImage = currentImageSpineIndex == currentSpineIndex ? currentPageImagePosition : std::nullopt;
+    // Image-only pages can share the next text page's offset. Order tied
+    // images by their source position and put the text anchor after them.
+    const auto currentKey =
+        std::tuple{currentSpineIndex, offset, !currentImage, currentImage ? currentImage->sourceOffset : 0u,
+                   currentImage ? currentImage->occurrence : 0u};
+    auto bestKey = currentKey;
+    const int followingPage = chapterPosition().pageIndex + 1;
+    const bool hasFollowingPage = section && followingPage < section->pageCount;
+    const bool lastPage = section && !hasFollowingPage && !section->isBuilding() && !section->isPartial();
+    const auto followingOffset = hasFollowingPage ? section->getVisibleTextOffsetForPage(followingPage) : std::nullopt;
+    for (const auto& bookmark : cachedBookmarks) {
+      if (!bookmark.hasVisibleTextOffset || !canOpenBookmark(bookmark, spineCount)) continue;
+      // Reflow can put several text bookmarks on the current page. Skip each
+      // using its text offset and the two page boundaries.
+      if (bookmark.computedSpineIndex == currentSpineIndex && !bookmark.hasImagePosition &&
+          bookmark.visibleTextOffset >= offset &&
+          (lastPage || (followingOffset && bookmark.visibleTextOffset < *followingOffset))) {
+        continue;
+      }
+      const auto key = std::tuple{static_cast<int>(bookmark.computedSpineIndex), bookmark.visibleTextOffset,
+                                  !bookmark.hasImagePosition, bookmark.imageSourceOffset, bookmark.imageOccurrence};
+      const bool adjacent =
+          forward ? key > currentKey && (!target || key < bestKey) : key < currentKey && (!target || key > bestKey);
+      if (!adjacent) continue;
+      target = &bookmark;
+      bestKey = key;
+    }
+    if (!target) {
+      const char* options[] = {tr(STR_OK_BUTTON)};
+      loadFailurePopup.showMessage("", forward ? tr(STR_NO_NEXT_BOOKMARK) : tr(STR_NO_PREVIOUS_BOOKMARK), options, 1, 0,
+                                   [](int) {});
+    }
+  }
+  if (target) {
+    applyProgressChange(bookmarkDestination(*target), true);
+  } else {
+    requestUpdate();
+  }
 }
 
 int EpubReaderActivity::currentTocIndex(bool* fallbackAnchorAhead) const {
@@ -1946,6 +1999,12 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           progressChangeResultHandler);
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::PREVIOUS_BOOKMARK:
+      jumpToAdjacentBookmark(false);
+      break;
+    case EpubReaderMenuActivity::MenuAction::NEXT_BOOKMARK:
+      jumpToAdjacentBookmark(true);
+      break;
     case EpubReaderMenuActivity::MenuAction::SAVE_CLIPPING: {
       startClipSelection();
       break;
