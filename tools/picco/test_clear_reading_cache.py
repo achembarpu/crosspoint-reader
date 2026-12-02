@@ -27,7 +27,7 @@ def main() -> None:
                     (cache / filename).write_bytes(b"generated")
                 for filename in ("progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "sections/notes.user"):
                     (cache / filename).write_bytes(b"preserve")
-                (cache / "pinned").touch()
+                (cache / "pinned").mkdir()
             (config / "sleep_123.bmp").write_bytes(b"generated")
             (config / "sleep_notes.bmp").write_bytes(b"preserve")
             (sd / "sleep.bmp").write_bytes(b"user image")
@@ -57,7 +57,7 @@ def main() -> None:
                 cache = config / folder
                 for filename in ("progress.bin", "progress.bin.tmp", "links.bin", "unknown.user", "sections/notes.user"):
                     assert (cache / filename).read_bytes() == b"preserve", (folder, filename)
-                assert (cache / "pinned").is_file(), folder
+                assert (cache / "pinned").is_dir(), folder
                 if not blocked:
                     for filename in ("book.bin", "img_0_0.jpg", "img_0_0_v2.pxc", "thumb_120.bmp"):
                         assert not (cache / filename).exists(), (folder, filename)

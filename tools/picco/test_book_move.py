@@ -140,7 +140,7 @@ def seed(root, extension):
         check((sd / ".crosspoint/clippings" / f"{cache.name}.bin").is_file(), "actual reader clipping is missing")
         (sd / "books/sample.epub.meta.json").write_text('{"source":"test"}')
     (cache / "keep-note").write_bytes(b"Keep unrecognized state")
-    (cache / "pinned").touch()
+    (cache / "pinned").mkdir()
     state_path = sd / ".crosspoint/state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     state["openEpubPath"] = f"/books/sample.{extension}"
@@ -160,7 +160,7 @@ def verify(root, extension, before, progress, page_two, expected_shot, moved):
     old_cache, cache = sole_cache(before, extension), sole_cache(sd, extension)
     check(read_saved_progress(cache / "progress.bin") == progress, "stored reading position changed")
     check((cache / "keep-note").read_bytes() == b"Keep unrecognized state", "unknown cache state was lost")
-    check((cache / "pinned").is_file(), "book pin was lost")
+    check((cache / "pinned").is_dir(), "book pin was lost")
     check((cache.name != old_cache.name) == moved, "wrong cache slot survived")
     if extension == "epub":
         previous = owned_bookmark(before, "/books/sample.epub")
