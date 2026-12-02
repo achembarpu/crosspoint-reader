@@ -55,7 +55,7 @@ def main():
     # and attempting to open it reports its location unavailable.
     view = ["500:SWIPE:240,790,240,570,300", "1100:TAP:400,740",
             "0:WAIT:SCREEN:.*More.*Bookmarks", "500:ENTER",
-            "0:WAIT:SCREEN:.*Legacy shared record", "500:DOWN", "500:ENTER",
+            "0:WAIT:SCREEN:.*Legacy shared record", "500:DOWN", "900:ENTER",
             "0:WAIT:SCREEN:.*Bookmark location.*unavailable", "500:QUIT"]
     run(root, name, first, view)
     log = (root / name / "simulator.log").read_text()
