@@ -59,7 +59,7 @@ def run_sync(root: Path, name: str, source_sd: Path, legacy: bool) -> str:
     steps = enter_book() + notices + [
         '1800:SWIPE:240,790,240,570,300', '0:WAIT:SCREEN:.*Contents.*Text.*More',
         '1000:TAP:400,740', '0:WAIT:SCREEN:.*More.*Toggle Bookmark',
-        '500:UP', '0:WAIT:SCREEN:.*Sync Progress', '1500:TAP:200,605',
+        '500:UP', '0:WAIT:SCREEN:.*Sync Progress', '1500:TAP:200,460',
         '0:WAIT:SCREEN:.*Could Not Sync Clippings', '500:QUIT',
     ]
     env = {key: value for key, value in os.environ.items() if not key.startswith('CROSSPOINT_SIM_')}
