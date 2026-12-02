@@ -27,15 +27,11 @@ bool setBookPinned(const std::string& path, const bool pinned) {
   HalStorage::ExclusiveStorage lock;
   const auto marker = root + PIN_MARKER;
   if (!pinned) {
-    if (!Storage.remove(marker.c_str())) return false;
+    if (!Storage.rmdir(marker.c_str())) return false;
     Storage.rmdir(root.c_str());  // The root can be empty if the book has never been opened.
     return true;
   }
   if (!Storage.exists(path.c_str()) || !Storage.ensureDirectoryExists(root.c_str())) return false;
-  auto file = Storage.open(marker.c_str(), O_WRONLY | O_CREAT | O_EXCL);
-  if (!file) return false;
-  const bool synced = file.sync();
-  if (file.close() && synced) return true;
-  Storage.remove(marker.c_str());
-  return false;
+  // A directory has a FAT cluster the move journal can prove it owns during rollback.
+  return Storage.mkdir(marker.c_str(), false);
 }

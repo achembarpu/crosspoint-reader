@@ -108,6 +108,7 @@ def main() -> None:
     ], [], [])
     pin_sd = root / "pinned-library/sd"
     pin, = (pin_sd / ".crosspoint").glob("epub_*/pinned")
+    assert pin.is_dir()
     (pin_sd / "books/unpinned.txt").write_text("A different book.")
     run_scenario(root, "pinned-library", [
         "0:WAIT:Entering activity: Home", "500:TAP:120,420", "0:WAIT:SCREEN:.*Recent.*Pinned.*unpinned",
