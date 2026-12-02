@@ -805,6 +805,13 @@ drop caps can be missed. Unread chapters can take longer to search while the
 reader lays them out. Use the back arrow or **Back** button to cancel and keep
 your place.
 
+### Formatted Markdown
+
+Open `.md` and `.markdown` files from the file browser or library. The reader
+formats headings marked with `#`, emphasis, flat lists, block quotes, horizontal rules, and
+inline or fenced code. **Contents** and **Find chapter** can jump to the first
+128 headings. Raw HTML is shown as text.
+
 ---
 
 ### 5.2 Bookmarks

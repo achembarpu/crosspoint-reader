@@ -1,3 +1,4 @@
+#include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
 
@@ -29,6 +30,10 @@ Txt::CacheStatus Txt::validateCache(const std::string& filepath, const std::stri
     if (!htmlFile.close()) return CacheStatus::Unavailable;
   } else if (!Storage.isPathDefinitelyAbsent(htmlPath) && !Storage.isPathDefinitelyAbsent(cachePath + "/html")) {
     return CacheStatus::Unavailable;
+  } else if (FsHelpers::hasMarkdownExtension(filepath)) {
+    // The formatted chapter and its heading table are built in one pass.
+    // A missing chapter also covers an interrupted metadata publication.
+    htmlInvalid = true;
   }
 
   if (cachedSize > 0 || htmlInvalid) {

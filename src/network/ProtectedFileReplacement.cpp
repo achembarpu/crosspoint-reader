@@ -93,7 +93,7 @@ bool isBookPath(const char* path) {
   const char* extension = strrchr(path, '.');
   if (!extension) return false;
   return !strcasecmp(extension, ".epub") || !strcasecmp(extension, ".txt") || !strcasecmp(extension, ".md") ||
-         !strcasecmp(extension, ".xtc") || !strcasecmp(extension, ".xtch");
+         !strcasecmp(extension, ".markdown") || !strcasecmp(extension, ".xtc") || !strcasecmp(extension, ".xtch");
 }
 bool needsBookStateGuard(const Record& record) {
   return (record.destinationExisted & REQUIRE_ABSENT_BOOK_STATE) ||

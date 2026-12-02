@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 import smoke
-from test_reader_search import OPEN_BOOK
+from test_reader_search import MENU, OPEN_BOOK
 
 
 TEXT = [
@@ -54,6 +54,13 @@ def main() -> None:
         GLOBAL, "500:TAP:230,332", BOOK_16, "500:QUIT",
     ], [], [])
     assert json.loads(defaults.read_text())["fontSize"] == 14
+
+    before_clear = {slot.name: slot.read_bytes() for slot in slots}
+    smoke.run_scenario(root, name, OPEN_BOOK + MENU + [
+        "500:TAP:100,532", "0:WAIT:Entering activity: Home", "500:QUIT",
+    ], [], [])
+    assert {slot.name: slot.read_bytes() for slot in slots} == before_clear
+    smoke.run_scenario(root, name, OPEN_BOOK + TEXT + [BOOK_16, "500:QUIT"], [], [])
 
     # Another book does not inherit the custom profile.
     smoke.run_scenario(root, name, OPEN_BOOK + TEXT + [GLOBAL, "500:QUIT"], [], [], book_name="another.epub")

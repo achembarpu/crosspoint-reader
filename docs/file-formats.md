@@ -122,6 +122,31 @@ committed. A legacy `progress.bin.tmp` blocks the initial migration because
 it may contain a later position. Keep these files when restoring or moving a
 book's state. Older firmware reads only the older `progress.bin` snapshot.
 
+## Per-book text settings
+
+`reader-text.0` and `reader-text.1` live alongside reading progress. Each 58-byte
+record contains `BTX1`, a little-endian 32-bit sequence, a one-byte scope flag,
+13 text settings, a 32-byte NUL-terminated SD font family, and a little-endian
+CRC-32 over the preceding bytes. The latest valid record supplies the scope
+and saved values. A truncated or torn write leaves the previous complete
+record available. Unreadable records are preserved and prevent writes.
+Cache clearing preserves these files. The book-move journal transfers them
+with the book's cache directory.
+
+## Formatted Markdown cache
+
+`.md` and `.markdown` use a single spine backed by `html/0.html`. The
+`MD_CACHE_VERSION: 3` marker distinguishes formatted XHTML from the old
+literal layout. Metadata contains up to 128 heading entries generated from
+the same conversion pass. Missing or older HTML triggers an automatic
+rebuild of the HTML and heading table. The usual layout generation check
+invalidates the obsolete page layout.
+
+The generated XHTML retains consumed Markdown punctuation in hidden spans
+to preserve the source positions used by older progress and annotations.
+After repagination, the device opens the page containing the previous
+position. Subsequent progress records use that page's new starting offset.
+
 ## `section.bin`
 
 A rebuild writes to the unused slot, `sections/<spine>.bin` or
