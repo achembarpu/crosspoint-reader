@@ -14,6 +14,7 @@
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
+#include "EpubReaderSearchActivity.h"
 #include "MappedInputManager.h"
 #include "activities/ActivityResult.h"
 #include "clippings/ClippingText.h"
@@ -31,7 +32,7 @@ constexpr int TOUCH_DRAG_MOVEMENT_PX = 4;
 constexpr unsigned long TOUCH_PAGE_ADVANCE_HOLD_MS = 1000;
 constexpr int TOUCH_PAGE_END_DWELL_SLOP_PX = 8;
 constexpr ClippingResult::Action SELECTION_ACTIONS[] = {ClippingResult::Action::Lookup, ClippingResult::Action::Clip,
-                                                        ClippingResult::Action::Bookmark};
+                                                        ClippingResult::Action::Bookmark, ClippingResult::Action::Find};
 
 const char* cleanWordStart(const char* text) {
   if (!text) return "";
@@ -360,9 +361,10 @@ void ClipSelectionActivity::moveToPage(const int pageOffset) {
   }
 }
 
-bool ClipSelectionActivity::buildSelectedText(const int first, const int last, std::string& text) const {
+bool ClipSelectionActivity::buildSelectedText(const int first, const int last, std::string& text,
+                                              const size_t limit) const {
   text.clear();
-  text.reserve(CLIPPING_TEXT_MAX);
+  text.reserve(limit);
   const size_t count = last - first + 1;
   auto order = makeUniqueNoThrow<uint16_t[]>(count);
   if (!order) {
@@ -396,7 +398,7 @@ bool ClipSelectionActivity::buildSelectedText(const int first, const int last, s
         separator = ' ';
       }
     }
-    if (!clippingText::append(text, word, separator, CLIPPING_TEXT_MAX, current.discretionaryHyphen)) {
+    if (!clippingText::append(text, word, separator, limit, current.discretionaryHyphen)) {
       return false;
     }
   }
@@ -414,13 +416,16 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
   const int last = std::max(rangeStart, selected);
   ClippingResult result;
   result.action = action;
+  const bool find = action == ClippingResult::Action::Find;
+  const size_t limit = find ? EpubReaderSearchActivity::QUERY_BYTES : CLIPPING_TEXT_MAX;
   const auto heap = HalMemory::getDefaultHeap();
   // reserve() aborts on OOM; leave room for the sort order and error popup too.
-  const size_t requiredHeap = CLIPPING_TEXT_MAX + 1 + (last - first + 1) * sizeof(uint16_t) + 1024;
-  const bool lowMemory = heap.largestBlockBytes < CLIPPING_TEXT_MAX + 1 || heap.freeBytes < requiredHeap;
-  if (lowMemory || !buildSelectedText(first, last, result.text)) {
+  const size_t requiredHeap = limit + 1 + (last - first + 1) * sizeof(uint16_t) + 1024;
+  const bool lowMemory = heap.largestBlockBytes < limit + 1 || heap.freeBytes < requiredHeap;
+  if (lowMemory || !buildSelectedText(first, last, result.text, limit)) {
     static constexpr StrId OPTIONS[] = {StrId::STR_BACK};
-    actionPopup.show(lowMemory ? StrId::STR_MEMORY_ERROR : StrId::STR_CLIPPING_TOO_LONG, OPTIONS, 1, 0, [](int) {});
+    const auto tooLong = find ? StrId::STR_SEARCH_SELECTION_TOO_LONG : StrId::STR_CLIPPING_TOO_LONG;
+    actionPopup.show(lowMemory ? StrId::STR_MEMORY_ERROR : tooLong, OPTIONS, 1, 0, [](int) {});
     requestUpdate();
     return;
   }
@@ -696,9 +701,9 @@ Rect ClipSelectionActivity::actionRect() const {
   safe.width = rightEdge - safe.x;
   safe.height = bottomEdge - safe.y;
   const int font = uiScaleSpec().smallFontId;
-  const int labelWidth =
-      std::max({renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_CLIP)),
-                renderer.getTextWidth(font, tr(STR_BOOKMARK_OPTION))});
+  const int labelWidth = std::max(
+      {renderer.getTextWidth(font, tr(STR_LOOKUP)), renderer.getTextWidth(font, tr(STR_CLIP)),
+       renderer.getTextWidth(font, tr(STR_BOOKMARK_OPTION)), renderer.getTextWidth(font, tr(STR_FIND_SELECTION))});
   const int padding = metrics.menuSpacing;
   const int count = actionCount();
   const int width = std::min(safe.width, count * (labelWidth + padding * 2) + padding * (count + 1));

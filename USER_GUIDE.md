@@ -765,6 +765,7 @@ Available options include:
 - **Reading Orientation** – Cycle through screen orientations without leaving the reader.
 - **Auto Turn (Pages Per Minute)** – Cycle through automatic page turn speed options for hands-free reading.
 - **Go to %** – Jump to a specific position in the book by percentage.
+- **Go to chapter page** opens a numeric keypad for the pages already laid out in the current chapter. Use **Return to previous position** to go back after the jump. In the Picco XTC reader, **Go to page** uses the book's fixed page numbers.
 - **Take screenshot** – Save a screenshot of the current page to the `screenshots/` folder.
 - **Show page as QR** – Display a QR code encoding the current reading position.
 - **Go Home** – Close the book and return to the Home screen.
@@ -794,6 +795,8 @@ open the reader menu with **Confirm**.
   the page after the one you are viewing. The query stays available until you
   close the book. Use **Return to previous position** in **More**, or the
   **Back** button on readers that have one, to return after a jump.
+- On touch readers, hold a word, adjust the selection handles, then tap **Find**
+  to open the book search with the selected phrase. You can edit it before searching.
 
 Text search matches phrases across line and page breaks within a chapter. It
 searches rendered text. Text inside images and words split by decorative

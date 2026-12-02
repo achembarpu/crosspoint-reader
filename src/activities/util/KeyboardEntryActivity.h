@@ -27,6 +27,9 @@ class KeyboardEntryActivity : public Activity {
         maxLength(maxLength),
         inputType(inputType) {}
 
+  // Positive decimal entry returning NumberResult on confirmation.
+  KeyboardEntryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title, uint32_t maxValue);
+
   void onEnter() override;
   void onExit() override;
   void loop() override;
@@ -38,6 +41,8 @@ class KeyboardEntryActivity : public Activity {
   std::string text;
   size_t maxLength;
   InputType inputType;
+  uint32_t numberMax = 0;
+  bool numberInvalid = false;
   bool passwordVisible = false;
 
   ButtonNavigator buttonNavigator;
@@ -104,7 +109,7 @@ class KeyboardEntryActivity : public Activity {
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
 
-  void onComplete(std::string text);
+  bool onComplete();
   void onCancel();
   bool cursorPositionFromPoint(int x, int y, size_t& position) const;
   std::string displayTextForCurrentState() const;

@@ -913,6 +913,12 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
       return;
     }
     const auto& clipping = std::get<ClippingResult>(result.data);
+    if (clipping.action == ClippingResult::Action::Find) {
+      auto query = clipping.text;
+      std::replace(query.begin(), query.end(), '\n', ' ');
+      openSearchKeyboard(false, std::move(query));
+      return;
+    }
     const uint16_t startPage = static_cast<uint16_t>(pageNumber + clipping.startPageOffset);
     const uint16_t endPage = static_cast<uint16_t>(pageNumber + clipping.endPageOffset);
     if (section && currentSpineIndex == spineIndex && endPage < section->pageCount) {
@@ -1752,22 +1758,26 @@ void EpubReaderActivity::openChapterSelection(std::optional<std::string> filter)
   });
 }
 
-void EpubReaderActivity::openSearchKeyboard(const bool chapters) {
+void EpubReaderActivity::openSearchKeyboard(const bool chapters, std::string selection) {
   {
     RenderLock lock;
     releaseSectionForChild();
   }
   const auto title = chapters ? StrId::STR_READER_FIND_CHAPTER : StrId::STR_READER_FIND_IN_BOOK;
-  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(
-      renderer, mappedInput, I18N.get(title), chapters ? "" : bookSearchQuery, EpubReaderSearchActivity::QUERY_BYTES);
+  const bool fromSelection = !selection.empty();
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(title),
+                                                           fromSelection ? std::move(selection)
+                                                           : chapters    ? ""
+                                                                         : bookSearchQuery,
+                                                           EpubReaderSearchActivity::QUERY_BYTES);
   if (!keyboard) {
     LOG_ERR("ERS", "OOM: search keyboard");
     requestUpdate();
     return;
   }
-  startActivityForResult(std::move(keyboard), [this, chapters](const ActivityResult& result) {
+  startActivityForResult(std::move(keyboard), [this, chapters, fromSelection](const ActivityResult& result) {
     if (result.isCancelled) {
-      openReaderMenu();
+      if (!fromSelection) openReaderMenu();
       return;
     }
     const auto& query = std::get<KeyboardResult>(result.data).text;
@@ -1776,6 +1786,40 @@ void EpubReaderActivity::openSearchKeyboard(const bool chapters) {
     } else {
       startBookSearch(query, false);
     }
+  });
+}
+
+void EpubReaderActivity::openPageSelection() {
+  uint32_t pageCount;
+  int originPage;
+  int spine;
+  {
+    RenderLock lock;
+    pageCount = section ? section->pageCount : 0;
+    if (pageCount == 0) {
+      const char* options[] = {tr(STR_OK_BUTTON)};
+      loadFailurePopup.showMessage("", tr(STR_READER_PAGE_RANGE_UNAVAILABLE), options, 1, 0, [](int) {});
+      requestUpdate();
+      return;
+    }
+    spine = currentSpineIndex;
+    originPage = section->currentPage;
+  }
+  auto keyboard =
+      makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_GO_TO_CHAPTER_PAGE), pageCount);
+  if (!keyboard) {
+    LOG_ERR("ERS", "OOM: chapter page input");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, spine, originPage](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const int page = static_cast<int>(std::get<NumberResult>(result.data).value - 1);
+    if (page == originPage) return;
+    ProgressChangeResult destination;
+    destination.spineIndex = spine;
+    destination.page = page;
+    applyProgressChange(destination, true);
   });
 }
 
@@ -1885,6 +1929,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           });
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::GO_TO_CHAPTER_PAGE:
+      openPageSelection();
+      break;
     case EpubReaderMenuActivity::MenuAction::DICTIONARY: {
       openDictionaryWordSelect();
       break;

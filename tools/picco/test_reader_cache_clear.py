@@ -41,11 +41,14 @@ def run_case(root: Path, case: str) -> None:
     section = published_section(cache, 0)
     book = cache / "book.bin"
     original_mode = cache.stat().st_mode & 0o777
-    steps = enter + ["0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
-                     "0:WAIT:SCREEN:.*More.*Toggle Bookmark"]
-    steps += [f"{n * 450}:DOWN" for n in range(1, 10)]
+    steps = enter + [
+        "0:WAIT:SCREEN:.*2/5", "1500:TAP:240,400", "2300:TAP:400,740",
+        "0:WAIT:SCREEN:.*More.*1/3", "500:SWIPE:200,680,200,475,300",
+        "0:WAIT:SCREEN:.*More.*2/3", "500:SWIPE:200,680,200,475,300",
+        "0:WAIT:SCREEN:.*More.*3/3.*Delete Book Cache.*Find in book",
+    ]
     error = "Could not save" if case == "temp" else "Failed to clear cache"
-    steps += ["4600:ENTER", f"0:WAIT:SCREEN:.*{error}"]
+    steps += ["500:TAP:100,532", f"0:WAIT:SCREEN:.*{error}"]
     if case == "temp":
         steps += ["400:QUIT"]
     else:

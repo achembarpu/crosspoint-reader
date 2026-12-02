@@ -87,8 +87,17 @@ def main() -> None:
     ])
     run("menu-home", [r"Exiting activity: XtcReader"], "", [
         "0:WAIT:Rendered page 1/2", "500:SWIPE:240,790,240,570,300",
-        "0:WAIT:SCREEN:.*No chapters.*Go to", "300:DOWN", "500:DOWN", "700:ENTER",
+        "0:WAIT:SCREEN:.*No chapters.*Go to", "300:DOWN", "500:DOWN", "700:DOWN", "900:ENTER",
         "0:WAIT:Exiting activity: XtcReader", "500:QUIT",
+    ])
+    go_to_page = [
+        "500:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*No chapters.*Go to page",
+        "300:DOWN", "500:DOWN", "800:ENTER", "0:WAIT:SCREEN:.*Go to page.*1–2",
+    ]
+    run("menu-page", [], "", [
+        "0:WAIT:Rendered page 1/2", *go_to_page, "300:TAP:240,569", "700:TAP:395,756",
+        "0:WAIT:Rendered page 2/2", *go_to_page, "300:TAP:80,569", "700:TAP:395,756",
+        "0:WAIT:Rendered page 1/2", "500:QUIT",
     ])
     book = sd / "books" / "sample.xtc"
     make_book(book, with_chapters=True)

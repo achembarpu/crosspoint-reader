@@ -6,6 +6,7 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 
 #include "HapticFeedback.h"
@@ -23,6 +24,26 @@ constexpr int KEYBOARD_MIN_GAP = 6;
 constexpr int KEYBOARD_PANEL_PADDING = 4;
 constexpr int BUTTON_KEY_HEIGHT = 42;
 constexpr int BUTTON_KEYBOARD_HINT_GAP = 4;
+
+constexpr fui::KeyboardKey digitKey(const char* digit) {
+  return {digit, digit, fui::KeyKind::Normal, fui::StateNormal, *digit, 1, true, nullptr};
+}
+
+constexpr fui::KeyboardKey NUMBER_TOP[] = {digitKey("1"), digitKey("2"), digitKey("3")};
+constexpr fui::KeyboardKey NUMBER_MIDDLE[] = {digitKey("4"), digitKey("5"), digitKey("6")};
+constexpr fui::KeyboardKey NUMBER_LOW[] = {digitKey("7"), digitKey("8"), digitKey("9")};
+constexpr fui::KeyboardKey NUMBER_BOTTOM[] = {
+    {"Del", nullptr, fui::KeyKind::Delete, fui::StateNormal, fui::QWERTY_KEY_BACKSPACE, 1, true, nullptr},
+    digitKey("0"),
+    {"OK", nullptr, fui::KeyKind::Ok, fui::StateNormal, fui::QWERTY_KEY_ENTER, 1, true, nullptr},
+};
+constexpr fui::KeyboardRow NUMBER_ROWS[] = {
+    {NUMBER_TOP, 3, 0},
+    {NUMBER_MIDDLE, 3, 0},
+    {NUMBER_LOW, 3, 0},
+    {NUMBER_BOTTOM, 3, 0},
+};
+constexpr fui::KeyboardLayout NUMBER_LAYOUT{NUMBER_ROWS, 4};
 
 int keyboardGap(const ThemeMetrics& metrics) { return std::max(metrics.keyboardKeySpacing, KEYBOARD_MIN_GAP); }
 
@@ -132,6 +153,13 @@ const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 
 }  // namespace
 
+KeyboardEntryActivity::KeyboardEntryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title,
+                                             const uint32_t maxValue)
+    : KeyboardEntryActivity(renderer, mappedInput, std::move(title), "", 10) {
+  assert(maxValue > 0);
+  numberMax = maxValue;
+}
+
 void KeyboardEntryActivity::onEnter() {
   Activity::onEnter();
   cursorPos = text.length();
@@ -166,6 +194,7 @@ void KeyboardEntryActivity::onEnter() {
 void KeyboardEntryActivity::onExit() { Activity::onExit(); }
 
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
+  if (numberMax) return NUMBER_LAYOUT;
   if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true);
   if (inputType == InputType::Url) {
     if (urlPanel) return URL_SNIPPET_LAYOUT;
@@ -282,6 +311,7 @@ void KeyboardEntryActivity::insertUtf8(const char* out) {
   if (cursorPos > text.length()) cursorPos = text.length();
   text.insert(cursorPos, out, n);
   cursorPos += n;
+  numberInvalid = false;
 }
 
 bool KeyboardEntryActivity::backspaceUtf8() {
@@ -289,6 +319,7 @@ bool KeyboardEntryActivity::backspaceUtf8() {
   const size_t prev = utf8Prev(text, cursorPos);
   text.erase(prev, cursorPos - prev);
   cursorPos = prev;
+  numberInvalid = false;
   return true;
 }
 
@@ -336,12 +367,12 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       clampSelection();
       return true;
     case fui::QWERTY_KEY_ENTER:
-      onComplete(text);
-      return false;
+      return onComplete();
     case fui::QWERTY_KEY_BACKSPACE:
       if (longPress) {
         text.clear();
         cursorPos = 0;
+        numberInvalid = false;
         return true;
       }
       delPressCount++;
@@ -375,6 +406,7 @@ bool KeyboardEntryActivity::clearAllOrAltOnSelected() {
   if (key->value == fui::QWERTY_KEY_BACKSPACE) {
     text.clear();
     cursorPos = 0;
+    numberInvalid = false;
     return true;
   }
   // Explicit alts and the letter case-flip, same as touch long-press.
@@ -941,7 +973,14 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   // Reserve cursor instructions even for an empty field; passwords need a second row.
   const int tipsTop = underlineBottom + (cursorMode ? (isPassword ? 2 : 1) * tipsLh : 0);
 
-  if (kbRect.y - tipsTop >= tipsHeight) {
+  if (numberMax) {
+    if (kbRect.y - tipsTop >= tipsLh) {
+      char range[80];
+      snprintf(range, sizeof(range), numberInvalid ? tr(STR_NUMBER_OUT_OF_RANGE) : tr(STR_NUMBER_RANGE),
+               static_cast<unsigned long>(numberMax));
+      drawTip(range, tipsTop + (kbRect.y - tipsTop - tipsLh) / 2);
+    }
+  } else if (kbRect.y - tipsTop >= tipsHeight) {
     int y = tipsTop + (kbRect.y - tipsTop - tipsHeight) / 2;
     drawTip(tr(STR_KB_TIPS), y);
     y += tipsLh;
@@ -1030,9 +1069,21 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   renderer.displayBuffer();
 }
 
-void KeyboardEntryActivity::onComplete(std::string text) {
-  setResult(KeyboardResult{std::move(text)});
+bool KeyboardEntryActivity::onComplete() {
+  if (numberMax) {
+    uint32_t number = 0;
+    const auto* end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || number < 1 || number > numberMax) {
+      numberInvalid = true;
+      return true;
+    }
+    setResult(NumberResult{number});
+  } else {
+    setResult(KeyboardResult{text});
+  }
   finish();
+  return false;
 }
 
 void KeyboardEntryActivity::onCancel() {
