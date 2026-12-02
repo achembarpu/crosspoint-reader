@@ -16,9 +16,12 @@ OPEN_BOOK = [
 ]
 MENU = [
     "400:SWIPE:240,790,240,570,300", "0:WAIT:SCREEN:.*Contents.*Text.*More",
-    "500:TAP:400,740", "0:WAIT:SCREEN:.*More.*1/3",
-    "500:SWIPE:200,680,200,475,300", "0:WAIT:SCREEN:.*More.*2/3",
-    "500:SWIPE:200,680,200,475,300", "0:WAIT:SCREEN:.*More.*3/3.*Find in book",
+    "500:TAP:400,740", "0:WAIT:SCREEN:.*More.*1/[34]",
+    "500:SWIPE:200,680,200,475,300", "0:WAIT:SCREEN:.*More.*2/[34]",
+    "500:SWIPE:200,680,200,475,300", "0:WAIT:SCREEN:.*More.*3/[34].*Find in book",
+]
+REPEAT_MENU = MENU + [
+    "500:SWIPE:200,680,200,475,300", "0:WAIT:SCREEN:.*More.*4/4.*Find previous page",
 ]
 KEYS = {"q": (33, 570), "a": (56, 632), " ": (235, 755), "w": (79, 570), "s": (102, 632), "z": (102, 694)}
 
@@ -28,9 +31,9 @@ def type_query(query: str) -> list[str]:
     return taps + [f"{560 + len(query) * 180}:TAP:415,755"]
 
 
-def make_fixture(path: Path, *, long_chapter: bool = False) -> None:
+def make_fixture(path: Path, *, long_chapter: bool = False, first_chapter: str = "<p>Search starts here.</p>") -> None:
     chapters = [
-        "<p>Search starts here.</p>",
+        first_chapter,
         '<p>QA</p><p style="page-break-before: always">ws on the following page.</p>',
         "<p>qa <em>WS</em> in a later chapter.</p>",
     ]
@@ -64,22 +67,53 @@ def assert_progress(root: Path, name: str, spine: int, page: int) -> None:
     assert int.from_bytes(record[2:4], "little") == page, (name, record)
 
 
+def turn_to_page(start: int, end: int) -> list[str]:
+    return [step for page in range(start + 1, end + 1)
+            for step in ("400:DOWN", f"0:WAIT:Progress saved: spine=0 offset=[0-9]+ page={page}$")]
+
+
 def main() -> None:
     smoke.ARTIFACTS.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="reader-search-", dir=smoke.ARTIFACTS))
     fixture = root / "search.epub"
     make_fixture(fixture)
 
-    book_search = OPEN_BOOK + MENU + ["500:TAP:100,675", "0:WAIT:SCREEN:.*Find in book.*OK"]
+    book_search = OPEN_BOOK + MENU + ["500:TAP:100,605", "0:WAIT:SCREEN:.*Find in book.*OK"]
     smoke.run_scenario(root, "first-and-next", book_search + type_query("qa ws") + [
         "0:WAIT:Progress saved: spine=1 offset=0 page=0",
-    ] + MENU + [
-        "500:TAP:100,675", "0:WAIT:Progress saved: spine=2 offset=0 page=0",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,532", "0:WAIT:Progress saved: spine=2 offset=0 page=0",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:Progress saved: spine=1 offset=0 page=0",
     ] + MENU[:4] + [
         "0:WAIT:SCREEN:.*More.*Return to previous position", "500:TAP:100,388",
-        "0:WAIT:Progress saved: spine=1 offset=0 page=0", "500:QUIT",
+        "0:WAIT:Progress saved: spine=2 offset=0 page=0", "500:QUIT",
     ], [], [], fixture)
-    assert_progress(root, "first-and-next", 1, 0)
+    assert_progress(root, "first-and-next", 2, 0)
+
+    # The first backward window from page 10 covers pages 6–9, leaving a
+    # phrase beginning on page 5 and finishing on page 6 for the next window.
+    # The last search reads the end of a phrase on the current page itself.
+    pages = ["Ordinary text."] * 13
+    pages[1], pages[3] = "qa ws first.", "QA WS closer."
+    pages[5], pages[6] = "QA", "ws after the window edge."
+    pages[10] = "qa ws from here."
+    pages[11], pages[12] = "QA", "ws on the current page."
+    window_chapter = "<p>" + '</p><p style="page-break-before: always">'.join(pages) + "</p>"
+    window_book = root / "search-windows.epub"
+    make_fixture(window_book, first_chapter=window_chapter)
+    smoke.run_scenario(root, "from-here-and-previous", OPEN_BOOK + turn_to_page(0, 9) + MENU + [
+        "500:TAP:100,675", "0:WAIT:SCREEN:.*Find from here.*OK",
+    ] + type_query("qa ws") + [
+        "0:WAIT:Progress saved: spine=0 offset=[0-9]+ page=10$",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:Progress saved: spine=0 offset=[0-9]+ page=5$",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:Progress saved: spine=0 offset=[0-9]+ page=3$",
+    ] + turn_to_page(3, 12) + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:Progress saved: spine=0 offset=[0-9]+ page=11$", "500:QUIT",
+    ], [], [], window_book)
+    assert_progress(root, "from-here-and-previous", 0, 11)
 
     smoke.run_scenario(root, "missing", book_search + type_query("z") + [
         "0:WAIT:SCREEN:.*No matching pages", "500:TAP:26,55",
@@ -95,13 +129,22 @@ def main() -> None:
     ], [], [], long_book)
     assert_progress(root, "cancel", 0, 0)
 
-    smoke.run_scenario(root, "chapter-filter", OPEN_BOOK + MENU + [
-        "500:TAP:100,605", "0:WAIT:SCREEN:.*Find chapter.*OK",
+    smoke.run_scenario(root, "chapter-filter-and-cold-previous", OPEN_BOOK + MENU + [
+        "500:TAP:100,532", "0:WAIT:SCREEN:.*Find chapter.*OK",
     ] + type_query("qa") + [
         "0:WAIT:SCREEN:.*Find chapter.*Qá in the middle.*QA at the end",
-        "500:DOWN", "900:ENTER", "0:WAIT:Progress saved: spine=2 offset=0 page=0", "500:QUIT",
+        "500:DOWN", "900:ENTER", "0:WAIT:Progress saved: spine=2 offset=0 page=0",
+    ] + MENU + [
+        "500:TAP:100,675", "0:WAIT:SCREEN:.*Find from here.*OK",
+    ] + type_query("qa ws") + [
+        "0:WAIT:Exiting activity: EpubReaderSearch",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:Progress saved: spine=1 offset=0 page=0",
+    ] + REPEAT_MENU + [
+        "500:TAP:100,605", "0:WAIT:SCREEN:.*No matching pages", "500:TAP:26,55",
+        "0:WAIT:SCREEN:.*Qá in the middle.*1/2", "500:QUIT",
     ], [], [], fixture)
-    assert_progress(root, "chapter-filter", 2, 0)
+    assert_progress(root, "chapter-filter-and-cold-previous", 1, 0)
 
 
 if __name__ == "__main__":
