@@ -2,6 +2,7 @@
 
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <LibraryText.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -36,7 +37,8 @@ void EpubReaderBookmarksActivity::onEnter() {
 
   const auto status = BookmarkFile::load(epubPath, bookmarks);
   LOG_DBG("EPB", "Loaded %d bookmarks for book: %s", static_cast<int>(bookmarks.size()), epubPath.c_str());
-  rebuildBookmarkRowItems();
+  rebuildBookmarkRows();
+  if (!bookmarkRows.empty()) nav.requestSelection(FIRST_BOOKMARK);
   if (status == BookmarkFile::LoadResult::Unavailable) showStorageUnavailable();
   if (status == BookmarkFile::LoadResult::LoadedWithWarning || status == BookmarkFile::LoadResult::Recovered) {
     const char* options[] = {tr(STR_OK_BUTTON)};
@@ -48,19 +50,21 @@ void EpubReaderBookmarksActivity::onEnter() {
   }
 }
 
-// Derives bookmarkSubtitles/bookmarkRowItems from `bookmarks`. Called
-// whenever `bookmarks` changes (onEnter() load, post-delete) so buildScreen()
-// reuses the cached rows on every repaint instead of re-composing a
-// percentage/chapter/TOC-title subtitle string per bookmark each time.
-void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
-  bookmarkSubtitles.clear();
-  bookmarkRowItems.clear();
-  if (!epub) {
-    return;
-  }
-  bookmarkSubtitles.reserve(bookmarks.size());
-  bookmarkRowItems.reserve(bookmarks.size());
-  for (const auto& bookmark : bookmarks) {
+const EpubReaderBookmarksActivity::BookmarkRow* EpubReaderBookmarksActivity::bookmarkRow(const int row) const {
+  return row >= FIRST_BOOKMARK && row < listCount() ? &bookmarkRows[row - FIRST_BOOKMARK] : nullptr;
+}
+
+void EpubReaderBookmarksActivity::rebuildBookmarkRows() {
+  bookmarkRows.clear();
+  const auto needle = library::fold(query);
+  bookmarkRows.reserve(bookmarks.size());
+  for (size_t index = 0; index < bookmarks.size(); ++index) {
+    const auto& bookmark = bookmarks[index];
+    if (!needle.empty() && library::fold(bookmark.name).find(needle) == std::string::npos &&
+        library::fold(bookmark.summary).find(needle) == std::string::npos) {
+      continue;
+    }
+
     const auto tocIndex = epub->getTocIndexForSpineIndex(bookmark.computedSpineIndex);
     const auto tocTitle = (tocIndex >= 0) ? epub->getTocTitle(tocIndex) : tr(STR_UNNAMED);
     std::string subtitle = bookmark.unverifiedOwnership ? std::string(tr(STR_BOOKMARK_LEGACY_UNVERIFIED)) + " - " : "";
@@ -70,22 +74,67 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
                   std::to_string(bookmark.computedChapterPageCount) + " - ";
     }
     subtitle += tocTitle;
-    bookmarkSubtitles.push_back(std::move(subtitle));
+    bookmarkRows.push_back({index, std::move(subtitle)});
+  }
+  if (bookOrder) sortBookmarkRows();
+}
 
-    fui::ListItem item;
+void EpubReaderBookmarksActivity::sortBookmarkRows() {
+  const auto spineCount = epub->getSpineItemsCount();
+  std::sort(bookmarkRows.begin(), bookmarkRows.end(), [&](const BookmarkRow& a, const BookmarkRow& b) {
+    if (bookOrder) {
+      const auto& left = bookmarks[a.index];
+      const auto& right = bookmarks[b.index];
+      const bool leftAnchored = left.hasVisibleTextOffset && canOpenBookmark(left, spineCount);
+      const bool rightAnchored = right.hasVisibleTextOffset && canOpenBookmark(right, spineCount);
+      if (leftAnchored != rightAnchored) return leftAnchored;
+      if (leftAnchored && bookmarkOrderKey(left) != bookmarkOrderKey(right)) {
+        return bookmarkOrderKey(left) < bookmarkOrderKey(right);
+      }
+    }
+    return a.index < b.index;
+  });
+}
+
+void EpubReaderBookmarksActivity::populateRow(const int row, fui::ListItem& item) const {
+  item.actionValue = static_cast<int16_t>(row);
+  if (row == FIND) {
+    item.label = tr(STR_FIND_BOOKMARKS);
+    if (!query.empty()) item.subtitle = query.c_str();
+  } else if (row == ORDER) {
+    item.label = tr(STR_BOOKMARK_SORT);
+    item.value = bookOrder ? tr(STR_BOOKMARK_BOOK_ORDER) : tr(STR_BOOKMARK_NEWEST_FIRST);
+  } else if (const auto* entry = bookmarkRow(row)) {
+    const auto& bookmark = bookmarks[entry->index];
     item.label = bookmark.name.empty() ? bookmark.summary.c_str() : bookmark.name.c_str();
-    item.subtitle = bookmarkSubtitles.back().c_str();
-    item.icon = listIconFor(UIIcon::Bookmark, 32);  // subtitle rows carry the larger icon
-    item.actionValue = static_cast<int16_t>(bookmarkRowItems.size());
-    bookmarkRowItems.push_back(item);
+    item.subtitle = entry->subtitle.c_str();
+    item.icon = listIconFor(UIIcon::Bookmark, 32);
   }
 }
 
-void EpubReaderBookmarksActivity::openSelectedBookmark() {
-  if (!epub || bookmarks.empty()) {
+void EpubReaderBookmarksActivity::startFind() {
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_FIND_BOOKMARKS), query,
+                                                           BookmarkEntry::MAX_NAME_LENGTH, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR("EPB", "OOM: bookmark search keyboard");
     return;
   }
-  const auto& bookmark = bookmarks.at(nav.selected);
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    RenderLock lock;
+    closeRouting();
+    query = std::get<KeyboardResult>(result.data).text;
+    rebuildBookmarkRows();
+    nav.reset();
+    nav.requestSelection(bookmarkRows.empty() ? FIND : FIRST_BOOKMARK);
+    requestUpdate();
+  });
+}
+
+void EpubReaderBookmarksActivity::openSelectedBookmark() {
+  const auto* row = bookmarkRow(nav.selected);
+  if (!epub || !row) return;
+  const auto& bookmark = bookmarks[row->index];
   if (!canOpenBookmark(bookmark, epub->getSpineItemsCount())) {
     // Older offsets can refer to an image-only page, so even an offset and
     // matching page count cannot prove its image occurrence after reflow.
@@ -107,12 +156,22 @@ void EpubReaderBookmarksActivity::activateIndex(const int index) {
   // unrelated row on the next render.
   app.clearTapFlash();
   nav.selected = index;
-  openSelectedBookmark();
+  if (index == FIND) {
+    startFind();
+  } else if (index == ORDER) {
+    RenderLock lock;
+    closeRouting();
+    bookOrder = !bookOrder;
+    sortBookmarkRows();
+    requestUpdate();
+  } else {
+    openSelectedBookmark();
+  }
 }
 
 void EpubReaderBookmarksActivity::onRowLongPress(const int index) {
   if (confirmPopup.isActive()) return;
-  if (index < 0 || index >= listCount()) return;
+  if (!bookmarkRow(index)) return;
   app.clearTapFlash();
   nav.selected = index;
   showBookmarkActions();
@@ -131,7 +190,8 @@ bool EpubReaderBookmarksActivity::handleCustomInput() {
 }
 
 bool EpubReaderBookmarksActivity::handleButtons() {
-  if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, ENTER_ACTIONS_MODE_MS)) {
+  if (bookmarkRow(nav.selected) &&
+      mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, ENTER_ACTIONS_MODE_MS)) {
     showBookmarkActions();
     return true;
   }
@@ -145,7 +205,7 @@ bool EpubReaderBookmarksActivity::handleButtons() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    openSelectedBookmark();
+    activateIndex(nav.selected);
     return true;
   }
 
@@ -159,12 +219,11 @@ void EpubReaderBookmarksActivity::showStorageUnavailable() {
 }
 
 void EpubReaderBookmarksActivity::startRename() {
-  if (bookmarks.empty() || nav.selected < 0 || nav.selected >= listCount()) {
-    return;
-  }
+  const auto* row = bookmarkRow(nav.selected);
+  if (!row) return;
 
   app.clearTapFlash();
-  const int renameIndex = nav.selected;
+  const size_t renameIndex = row->index;
   auto keyboard =
       makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME), bookmarks[renameIndex].name,
                                                BookmarkEntry::MAX_NAME_LENGTH, InputType::Text);
@@ -173,9 +232,9 @@ void EpubReaderBookmarksActivity::startRename() {
     return;
   }
   startActivityForResult(std::move(keyboard), [this, renameIndex](const ActivityResult& result) {
-    if (result.isCancelled || renameIndex < 0 || renameIndex >= listCount()) {
-      return;
-    }
+    if (result.isCancelled) return;
+    RenderLock lock;
+    closeRouting();
     std::string previousName = std::move(bookmarks[renameIndex].name);
     bookmarks[renameIndex].name = std::get<KeyboardResult>(result.data).text;
     // The name is synced, so the bookmark must be uploaded again.
@@ -189,15 +248,16 @@ void EpubReaderBookmarksActivity::startRename() {
       rebuildBookmarkRowItems();
       showStorageUnavailable();
     }
+    rebuildBookmarkRows();
+    nav.requestSelection(std::min(nav.selected.load(), listCount() - 1));
     requestUpdate();
   });
 }
 
 void EpubReaderBookmarksActivity::showBookmarkActions() {
-  if (bookmarks.empty() || confirmPopup.isActive()) {
-    return;
-  }
-  if (nav.selected < 0 || nav.selected >= listCount() || bookmarks[nav.selected].unverifiedOwnership) {
+  const auto* row = bookmarkRow(nav.selected);
+  if (!row || confirmPopup.isActive()) return;
+  if (bookmarks[row->index].unverifiedOwnership) {
     openSelectedBookmark();
     return;
   }
@@ -215,10 +275,9 @@ void EpubReaderBookmarksActivity::showBookmarkActions() {
 }
 
 void EpubReaderBookmarksActivity::showDeleteConfirmation() {
-  if (bookmarks.empty() || confirmPopup.isActive()) {
-    return;
-  }
-  if (nav.selected < 0 || nav.selected >= listCount() || bookmarks[nav.selected].unverifiedOwnership) {
+  const auto* row = bookmarkRow(nav.selected);
+  if (!row || confirmPopup.isActive()) return;
+  if (bookmarks[row->index].unverifiedOwnership) {
     openSelectedBookmark();
     return;
   }
@@ -242,24 +301,18 @@ void EpubReaderBookmarksActivity::swipeDelete(const int index) {
 #endif
 
 void EpubReaderBookmarksActivity::deleteSelectedBookmark() {
-  const int removedIndex = nav.selected;
+  const auto* row = bookmarkRow(nav.selected);
+  if (!row) return;
+  RenderLock lock;
+  closeRouting();
+  const auto removedIndex = row->index;
   BookmarkEntry removed = std::move(bookmarks[removedIndex]);
   bookmarks.erase(bookmarks.begin() + removedIndex);
-  // Deleting shifts every later bookmark's index, so the cached subtitles and
-  // actionValues must be re-derived, not just trimmed — and before the SD
-  // save, so the render task never sees rows aliasing the erased storage.
-  rebuildBookmarkRowItems();
   if (!BookmarkFile::save(epubPath, bookmarks)) {
     LOG_ERR("EPB", "Failed to save bookmarks after delete");
     bookmarks.insert(bookmarks.begin() + removedIndex, std::move(removed));
-    rebuildBookmarkRowItems();
     showStorageUnavailable();
     return;
-  }
-
-  // Move selector up if we deleted the last item
-  if (nav.selected >= static_cast<int>(bookmarks.size()) && nav.selected > 0) {
-    nav.selected--;
   }
 
   if (bookmarks.empty()) {
@@ -270,7 +323,8 @@ void EpubReaderBookmarksActivity::deleteSelectedBookmark() {
     return;
   }
 
-  nav.follow(listCount());
+  rebuildBookmarkRows();
+  nav.requestSelection(std::min(nav.selected.load(), listCount() - 1));
   requestUpdate(true);
 }
 
@@ -289,6 +343,10 @@ void EpubReaderBookmarksActivity::buildScreen(UiScreen& screen) {
     return;
   }
 
+  if (bookmarkRows.empty()) {
+    screen.centeredText(tr(STR_NO_MATCHING_BOOKMARKS), screen.theme().bodyText);
+  }
+
   // This hint names a physical button, so omit it on touch boards.
   if (!mappedInput.hasTouch()) {
     const int helpLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
@@ -297,11 +355,12 @@ void EpubReaderBookmarksActivity::buildScreen(UiScreen& screen) {
                      tr(STR_HOLD_OPEN_FOR_ACTIONS));
   }
 
-  // bookmarkSubtitles/bookmarkRowItems are built once whenever `bookmarks`
-  // changes (see rebuildBookmarkRowItems()) and reused here on every repaint.
   fui::ListProps props;
-  props.items = bookmarkRowItems.data();
-  props.count = static_cast<uint16_t>(bookmarkRowItems.size());
+  props.rowProvider = [](void* ctx, uint16_t index, fui::ListItem& item) {
+    static_cast<const EpubReaderBookmarksActivity*>(ctx)->populateRow(index, item);
+  };
+  props.rowProviderCtx = this;
+  props.count = static_cast<uint16_t>(listCount());
   props.action = ACTION_ROW;
   // Tap opens; long-press shows bookmark actions (physical buttons stay in loop()).
   props.inputMask = fui::InputTouch | fui::InputLongPress;

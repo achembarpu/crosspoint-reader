@@ -821,6 +821,8 @@ To create a bookmark, hold **Confirm** for about half a second while inside a bo
 
 To open bookmarks, press **Confirm** while inside a book. Then navigate to the **Bookmarks** menu. Bookmarks can be opened by navigating to them and pressing **Confirm**, which will redirect you to that place in the book. You can delete bookmarks by holding **Confirm** for about 0.7 seconds, and then pressing **Confirm** again to confirm deletion, or **Back** to cancel.
 
+Choose **Find bookmarks** to filter the list by bookmark name or saved excerpt. Search ignores case and accents. To clear the filter, open **Find bookmarks** again, erase the query, and confirm. Choose **Sort order** to switch between **Newest first** and **Book order**. The list resets to newest first when you reopen it.
+
 Choose **Previous bookmark** or **Next bookmark** in the Reader Menu (**More** on touch) to jump backward or forward in book order. **Return to previous position** takes you back to the page you jumped from.
 
 Bookmarks are stored in the `.crosspoint/bookmarks` folder in the JSON format.

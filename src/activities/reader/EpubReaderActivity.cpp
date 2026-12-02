@@ -1684,8 +1684,7 @@ void EpubReaderActivity::jumpToAdjacentBookmark(const bool forward) {
           (lastPage || (followingOffset && bookmark.visibleTextOffset < *followingOffset))) {
         continue;
       }
-      const auto key = std::tuple{static_cast<int>(bookmark.computedSpineIndex), bookmark.visibleTextOffset,
-                                  !bookmark.hasImagePosition, bookmark.imageSourceOffset, bookmark.imageOccurrence};
+      const auto key = bookmarkOrderKey(bookmark);
       const bool adjacent =
           forward ? key > currentKey && (!target || key < bestKey) : key < currentKey && (!target || key > bestKey);
       if (!adjacent) continue;
