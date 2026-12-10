@@ -14,6 +14,7 @@ target_include_directories(PluginWebTest PRIVATE
   ${REPO_ROOT}/src/util
   ${REPO_ROOT}/src/network
   ${REPO_ROOT}/lib/Memory
+  ${arduinojson_SOURCE_DIR}/src
 )
-target_link_libraries(PluginWebTest PRIVATE crosspoint_test_common GTest::gtest_main ArduinoJson)
+target_link_libraries(PluginWebTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(PluginWebTest)
