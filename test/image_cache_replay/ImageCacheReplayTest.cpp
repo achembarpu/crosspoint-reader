@@ -45,7 +45,10 @@ using ImageCacheReplayTest = ImageTest;
 TEST_F(ImageCacheReplayTest, IndexedPngPixelsAndCacheSurvivePaletteAndRowScratchOom) {
   FileTest::files["image.png"] = {std::begin(INDEXED_PNG), std::end(INDEXED_PNG)};
   PngToFramebufferConverter png;
-  const auto level = [&](int x, int y) { return dither(SHADES[(x * WIDTH / config.maxWidth + y) % 4], x, y); };
+  const auto level = [&](int x, int y) {
+    const auto pixel = [](int sx, int sy) { return SHADES[(sx + sy) % 4]; };
+    return dither(areaSample(x, y, WIDTH, HEIGHT, config.maxWidth, config.maxHeight, pixel), x, y);
+  };
   for (const auto [width, fail] : {std::pair{WIDTH, 0u}, {23, 0u}, {WIDTH, 512u}, {WIDTH, 8 * 32 + 15u}}) {
     SCOPED_TRACE(::testing::Message() << "width=" << width << " failBytes=" << fail);
     config.maxWidth = width;
@@ -115,10 +118,7 @@ TEST_F(ImageCacheReplayTest, JpegPixelsAndCacheSurviveRowScratchOomAndCacheWrite
     EXPECT_EQ(frame, expectedFrame(level));
     EXPECT_EQ(AllocationTest::failures, fail ? 1u : 0u);
     EXPECT_EQ(cacheWritten, writes == -1);
-    if (writes == -1)
-      expectCache(expectedCache(level));
-    else
-      EXPECT_FALSE(FileTest::files.contains(config.cachePath));
+    expectCache(expectedCache(level));  // A failed replacement leaves the previous complete cache.
   }
 }
 

@@ -115,14 +115,20 @@ class ImageScalingTest : public ImageTest {
       const int left = static_cast<int>(WIDTH * config.sourceCropX / 2);
       const int top = static_cast<int>(HEIGHT * config.sourceCropY / 2);
       const int visibleWidth = WIDTH - 2 * left, visibleHeight = HEIGHT - 2 * top;
+      const auto gray = [&](int x, int y) {
+        const auto pixel = rgbPixel(left + x, top + y);
+        return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) / 256;
+      };
       const auto level = [&](int x, int y) {
-        const int sx = left + x * visibleWidth / config.maxWidth;
+        if (config.maxWidth <= visibleWidth && config.maxHeight <= visibleHeight) {
+          return dither(areaSample(x, y, visibleWidth, visibleHeight, config.maxWidth, config.maxHeight, gray), x, y);
+        }
+        const int sx = x * visibleWidth / config.maxWidth;
         // PNG keeps the first source row of each downscale bucket.
         const int sy =
-            top + (config.maxHeight > visibleHeight ? ((y + 1) * visibleHeight - 1) / config.maxHeight
-                                                    : (y * visibleHeight + config.maxHeight - 1) / config.maxHeight);
-        const auto pixel = rgbPixel(sx, sy);
-        return dither((77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) / 256, x, y);
+            config.maxHeight > visibleHeight ? ((y + 1) * visibleHeight - 1) / config.maxHeight
+                                             : (y * visibleHeight + config.maxHeight - 1) / config.maxHeight;
+        return dither(gray(sx, sy), x, y);
       };
       EXPECT_EQ(scalarFrame, expectedFrame(level));
       EXPECT_EQ(scalarCache, expectedCache([&](int x, int y) {

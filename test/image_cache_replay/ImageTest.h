@@ -34,7 +34,7 @@ class ImageTest : public ::testing::Test {
     config.maxWidth = WIDTH;
     config.maxHeight = HEIGHT;
     config.useExactDimensions = true;
-    config.cachePath = "image.pxc";
+    config.cachePath = "image_v2.pxc";
     resetFrame();
   }
 
@@ -126,8 +126,27 @@ class ImageTest : public ::testing::Test {
   }
 
   int dither(int gray, int x, int y) const {
-    const int adjusted = gray + (BAYER[(config.y + y) % 4][(config.x + x) % 4] - 8) * 5;
-    return std::clamp(adjusted, 0, 255) / 64;
+    const int phase = BAYER[(config.y + y) % 4][(config.x + x) % 4];
+    int level = 0;
+    while (level < 3 && 32 * (gray - 85 * level) > 85 * (2 * phase + 1)) ++level;
+    return level;
+  }
+
+  template <typename Pixel>
+  static int areaSample(int x, int y, int width, int height, int destWidth, int destHeight, Pixel pixel) {
+    auto overlap = [](int cell, int cellSize, int sample, int sampleSize) {
+      return std::max(0, std::min((cell + 1) * cellSize, (sample + 1) * sampleSize) -
+                             std::max(cell * cellSize, sample * sampleSize));
+    };
+    int sum = 0;
+    for (int sy = y * height / destHeight; sy * destHeight < (y + 1) * height; ++sy) {
+      int row = 0;
+      for (int sx = x * width / destWidth; sx * destWidth < (x + 1) * width; ++sx) {
+        row += pixel(sx, sy) * overlap(x, width, sx, destWidth);
+      }
+      sum += ((row + width / 2) / width) * overlap(y, height, sy, destHeight);
+    }
+    return (sum + height / 2) / height;
   }
 
   void expectCache(const Bytes& expected) const {

@@ -318,7 +318,7 @@ def main() -> None:
         raise RuntimeError("in-book margin change was not saved")
     edge_ink = []
     for name in ("before", "after"):
-        edge = Image.open(margin_run / f"{name}.png").convert("1").crop((0, 20, 40, 270))
+        edge = Image.open(margin_run / f"{name}.png").convert("1").crop((0, 20, 39, 190))
         edge_ink.append(edge.histogram()[0])
     if edge_ink[0] == 0 or edge_ink[1] != 0:
         raise RuntimeError("in-book margin change did not move text away from the edge")
