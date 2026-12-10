@@ -38,6 +38,7 @@ set(image_test_includes
   ${REPO_ROOT}/lib/GifSupport
   ${REPO_ROOT}/lib/ImageCache
   ${REPO_ROOT}/lib/Memory
+  ${REPO_ROOT}/test/bmp_stream_writer/stubs
   ${REPO_ROOT}/lib/ImageOps/include
   ${REPO_ROOT}/lib/Serialization)
 

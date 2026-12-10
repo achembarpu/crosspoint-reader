@@ -40,6 +40,12 @@ struct StorageStub {
   HalFile open(const char* path, int) { return HalFile{&files[path]}; }
   bool remove(const char* path) { return files.erase(path) != 0; }
   bool exists(const char* path) const { return files.find(path) != files.end(); }
+  bool replace(const char* from, const char* to) {
+    auto entry = files.extract(from);
+    if (entry.empty()) return false;
+    files[to] = std::move(entry.mapped());
+    return true;
+  }
   bool rename(const char* from, const char* to) {
     auto it = files.find(from);
     if (it == files.end() || exists(to)) return false;

@@ -229,37 +229,6 @@ void emitBookDownloaded(const std::string& manifestPath, const std::string& path
   pluginevents::emit(pluginevents::Event::BookDownloaded, vars, 3);
 }
 
-std::string httpStatusDetail(const int status) {
-  char code[16];
-  snprintf(code, sizeof(code), "HTTP %d", status);
-  return code;
-}
-
-// "HTTP <status>", plus the reason a JSON answer gives in "error" or "message".
-std::string httpFailureDetail(const int status, const String& body) {
-  std::string detail = httpStatusDetail(status);
-  JsonDocument filter;
-  filter["error"] = true;
-  filter["message"] = true;
-  JsonDocument doc;
-  if (deserializeJson(doc, body, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return detail;
-  const char* reason = doc["error"] | "";
-  if (*reason == '\0') reason = doc["message"] | "";
-  // Room for one short sentence on the error screen. Copy only that much (the
-  // answer may hold KBs) and never cut a UTF-8 sequence.
-  constexpr size_t MAX_REASON = 120;
-  size_t len = strnlen(reason, MAX_REASON + 1);
-  if (len > MAX_REASON) {
-    len = MAX_REASON;
-    while (len > 0 && (static_cast<unsigned char>(reason[len]) & 0xC0) == 0x80) len--;
-  }
-  if (len > 0) {
-    detail += ": ";
-    detail.append(reason, len);
-  }
-  return detail;
-}
-
 // Streams the browse temp file through a catalog list parser (null on OOM).
 // False when the reader cannot start or the document is malformed.
 template <typename Parser>

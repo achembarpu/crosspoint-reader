@@ -6,6 +6,7 @@ class String {
   String() = default;
   explicit String(const char* s) : value(s) {}
   void remove(size_t) { value.clear(); }
+  const char* c_str() const { return value.c_str(); }
   size_t length() const { return value.size(); }
   bool reserve(size_t n) {
     value.reserve(n);

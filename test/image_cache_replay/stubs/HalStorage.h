@@ -84,6 +84,16 @@ struct TestStorage {
     return true;
   }
   bool exists(const char* path) const { return FileTest::files.contains(path); }
+  bool isPathDefinitelyAbsent(const std::string& path) const { return !FileTest::files.contains(path); }
+  bool rename(const std::string& from, const std::string& to) {
+    return isPathDefinitelyAbsent(to) && replaceFile(from, to);
+  }
+  bool replaceFile(const std::string& from, const std::string& to) {
+    auto entry = FileTest::files.extract(from);
+    if (entry.empty()) return false;
+    FileTest::files[to] = std::move(entry.mapped());
+    return true;
+  }
   bool remove(const std::string& path) { return FileTest::files.erase(path) != 0; }
 };
 inline TestStorage Storage;
