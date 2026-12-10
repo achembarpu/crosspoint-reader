@@ -74,7 +74,8 @@ FileStatus readSlot(const char* path, Format format, Slot& slot) {
   if (checksum(record) != readLe32(record.data() + checksumOffset)) return FileStatus::Incomplete;
   const size_t size = record[lengthOffset];
   if (std::memcmp(record.data(), magic, sizeof(magic)) != 0 || record[formatOffset] != static_cast<uint8_t>(format) ||
-      !supportsSize(format, size)) return FileStatus::Unavailable;
+      !supportsSize(format, size))
+    return FileStatus::Unavailable;
 
   slot.sequence = readLe32(record.data() + sequenceOffset);
   slot.position.size = size;

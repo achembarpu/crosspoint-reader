@@ -262,7 +262,8 @@ int main() {
     try {
       saveAt(path, second);
       assert(false);
-    } catch (const PowerCut&) {}
+    } catch (const PowerCut&) {
+    }
     Storage.interruptedWrite = -1;
     expectAt(path, path.ends_with(".xtc") ? third : first);
     assert(saveAt(path, second));
@@ -287,7 +288,8 @@ int main() {
     try {
       saveAt(path, second);
       assert(false);
-    } catch (const PowerCut&) {}
+    } catch (const PowerCut&) {
+    }
     Storage.interruptedWrite = -1;
     assert(saveAt(path, second));
     expectAt(path, second);

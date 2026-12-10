@@ -1,10 +1,11 @@
 #pragma once
 
+#include <fcntl.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
 #include <map>
 #include <span>
 #include <string>
