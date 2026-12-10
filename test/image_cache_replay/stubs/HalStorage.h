@@ -44,6 +44,8 @@ class HalFile {
   }
   size_t position() const { return offset; }
   size_t size() const { return bytes ? bytes->size() : 0; }
+  uint64_t fileSize64() const { return size(); }
+  bool seek64(uint64_t position) { return position <= size() && seek(static_cast<size_t>(position)); }
   int available() const { return static_cast<int>(size() - offset); }
   bool seek(size_t position) {
     if (!bytes || position > size()) return false;

@@ -42,6 +42,7 @@ class SecureHttpClient {
     if (sends >= replies.size()) return -1;
     sent.push_back({url, method, std::string(reinterpret_cast<const char*>(body), len)});
     const Reply r = replies[sends++];
+    status = r.status;
     if (r.pollAbort && shouldAbort && shouldAbort()) {
       aborted = true;
       return -1;
@@ -58,7 +59,7 @@ class SecureHttpClient {
     return r.status;
   }
   bool responseComplete() const { return !aborted; }
-  int getStatus() const { return 0; }
+  int getStatus() const { return status; }
   bool hasContentLength() const { return false; }
   size_t getContentLength() const { return 0; }
   std::string getHeader(const std::string&) const { return {}; }
@@ -66,5 +67,6 @@ class SecureHttpClient {
 
  private:
   std::string url;
+  int status = 0;
 };
 }  // namespace freeink
