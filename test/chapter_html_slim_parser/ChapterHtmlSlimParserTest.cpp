@@ -3229,7 +3229,7 @@ TEST(TextBlockRubyCache, OmitsEmptyLengthsAndPreservesMixedRuby) {
         }
       }
       ASSERT_GE(bytes.size(), rubyOffset + expected.size() + 29);
-      EXPECT_EQ(bytes[2], which >= 0 ? 2 : 0);
+      EXPECT_EQ(bytes[2], which >= 0 ? 4 : 0);
       if (which == -1) EXPECT_EQ(bytes.size(), rubyOffset + 29);
       EXPECT_TRUE(std::equal(expected.begin(), expected.end(), bytes.begin() + static_cast<ptrdiff_t>(rubyOffset)));
       HalFile file;

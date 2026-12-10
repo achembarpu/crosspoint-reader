@@ -143,7 +143,7 @@ TEST(SectionCacheHeader, RendererRevisionMustMatchEvenForLookup) {
 
 TEST(SectionCacheHeader, UnknownShapingExtensionIsUnavailableEvenForRecoveryInspection) {
   ReaderRenderSpec spec;
-  for (size_t field : {39u, 40u, 44u}) {
+  for (size_t field : {40u, 41u, 45u}) {
     auto file = fixture(spec, false);
     file.data[field] = 1;
     sectionCache::Header header;
@@ -156,13 +156,14 @@ TEST(SectionCacheHeader, LegacySectionRemainsReadableForRecovery) {
   ReaderRenderSpec spec;
   auto file = fixture(spec, false);
   constexpr size_t generationOffset = sectionCache::LEGACY_HEADER_SIZE - sizeof(uint16_t) - 5 * sizeof(uint32_t);
-  file.data.erase(file.data.begin() + generationOffset, file.data.begin() + generationOffset + 26);
+  constexpr size_t generationBytes = sectionCache::HEADER_SIZE - sectionCache::LEGACY_HEADER_SIZE;
+  file.data.erase(file.data.begin() + generationOffset, file.data.begin() + generationOffset + generationBytes);
   file.data[0] = 79;
   for (size_t i = 0; i < 5; ++i) {
     uint32_t offset = 0;
     const size_t field = sectionCache::LEGACY_HEADER_SIZE - 5 * sizeof(uint32_t) + i * sizeof(uint32_t);
     memcpy(&offset, file.data.data() + field, sizeof(offset));
-    offset -= 26;
+    offset -= generationBytes;
     memcpy(file.data.data() + field, &offset, sizeof(offset));
   }
   sectionCache::Header header;

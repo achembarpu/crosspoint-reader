@@ -240,13 +240,11 @@ void EpubReaderBookmarksActivity::startRename() {
     // The name is synced, so the bookmark must be uploaded again.
     const bool previousSynced = bookmarks[renameIndex].synced;
     bookmarks[renameIndex].synced = false;
-    rebuildBookmarkRowItems();
     if (!BookmarkFile::save(epubPath, bookmarks)) {
       LOG_ERR("EPB", "Failed to save bookmarks after rename");
       bookmarks[renameIndex].name = std::move(previousName);
       bookmarks[renameIndex].synced = previousSynced;
-      rebuildBookmarkRowItems();
-      showStorageUnavailable();
+        showStorageUnavailable();
     }
     rebuildBookmarkRows();
     nav.requestSelection(std::min(nav.selected.load(), listCount() - 1));
