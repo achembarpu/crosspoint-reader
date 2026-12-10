@@ -5,6 +5,7 @@
 #include <zlib.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 // Vendored uzlib lacks checksum sources; font groups are raw DEFLATE and never call them.
@@ -30,6 +31,69 @@ std::vector<uint8_t> rawDeflate(const uint8_t* data, size_t size) {
   deflateEnd(&zs);
   return out;
 }
+
+struct Fixture {
+  std::vector<EpdGlyph> glyphs;
+  std::vector<EpdFontGroup> groups;
+  std::vector<uint16_t> groupMap;
+  std::vector<std::vector<uint8_t>> packed;
+  std::vector<uint8_t> compressed;
+  EpdUnicodeInterval interval{};
+  EpdLigaturePair ligature{};
+  EpdFontData font{};
+
+  explicit Fixture(bool interleaved) : glyphs(10), groups(2), groupMap(10), packed(10) {
+    std::vector<uint8_t> aligned[2];
+    for (size_t i = 0; i < glyphs.size(); ++i) {
+      const uint8_t width = static_cast<uint8_t>(1 + i % 7);
+      const uint8_t height = static_cast<uint8_t>(1 + i % 3);
+      const size_t group = interleaved ? i % 2 : i / 5;
+      groupMap[i] = group;
+      auto& glyph = glyphs[i];
+      glyph.width = width;
+      glyph.height = height;
+      glyph.dataLength = (width * height + 3) / 4;
+      packed[i].assign(glyph.dataLength, 0);
+      const size_t stride = (width + 3) / 4;
+      const size_t start = aligned[group].size();
+      aligned[group].resize(start + stride * height, 0);
+      for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+          const uint8_t pixel = (i + y * width + x) % 4;
+          aligned[group][start + y * stride + x / 4] |= pixel << (6 - 2 * (x % 4));
+          const size_t bit = y * width + x;
+          packed[i][bit / 4] |= pixel << (6 - 2 * (bit % 4));
+        }
+      }
+    }
+    for (size_t i = 0; i < 2; ++i) {
+      const auto bytes = rawDeflate(aligned[i].data(), aligned[i].size());
+      groups[i] = {static_cast<uint32_t>(compressed.size()), static_cast<uint32_t>(bytes.size()),
+                   static_cast<uint32_t>(aligned[i].size()), 5, static_cast<uint32_t>(i * 5)};
+      compressed.insert(compressed.end(), bytes.begin(), bytes.end());
+    }
+    interval = {'A', 'J', 0};
+    ligature = {('A' << 16) | 'B', 'J'};
+    font.bitmap = compressed.data();
+    font.glyph = glyphs.data();
+    font.intervals = &interval;
+    font.intervalCount = 1;
+    font.is2Bit = true;
+    font.groups = groups.data();
+    font.groupCount = groups.size();
+    font.glyphToGroup = interleaved ? groupMap.data() : nullptr;
+    font.ligaturePairs = &ligature;
+    font.ligaturePairCount = 1;
+  }
+
+  void expectGlyph(FontDecompressor& decompressor, size_t index) const {
+    const uint8_t* got = decompressor.getBitmap(&font, &glyphs[index], index);
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(std::memcmp(got, packed[index].data(), packed[index].size()), 0) << index;
+  }
+};
+
+class FontDecompressorTest : public ::testing::Test {};
 
 TEST_F(FontDecompressorTest, SortedInputFallsBackForDecreasingAndAliasedGlyphIndices) {
   Fixture fixture(false);
@@ -64,7 +128,7 @@ TEST_F(FontDecompressorTest, SortedAndReverseInputPreserveCapAdmissionAndBitmaps
     glyphs[i].dataLength = 1;
     raw[i] = static_cast<uint8_t>(i);
   }
-  const auto compressed = deflateRaw(raw);
+  const auto compressed = rawDeflate(raw.data(), raw.size());
   const EpdFontGroup group{0, static_cast<uint32_t>(compressed.size()), static_cast<uint32_t>(raw.size()),
                            static_cast<uint16_t>(count), 0};
   const EpdUnicodeInterval interval{0x400, 0x400 + count - 1, 0};

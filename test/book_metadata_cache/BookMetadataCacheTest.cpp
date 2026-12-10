@@ -92,6 +92,7 @@ uint32_t chapterBytes(const int i) {
 
 // Writes book.bin through the cache's own writer; returns every chapter's cumulative size.
 std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
+  std::filesystem::create_directories(dir);
   zipEntrySizes.clear();
   std::vector<uint32_t> cumulative;
   for (int i = 0; i < spineCount; i++) {
@@ -112,9 +113,10 @@ std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
 }  // namespace
 
 TEST(BookMetadataCacheIndex, MatchesLinearFallbackAndPreservesFirstDuplicate) {
+  const ScopedTempDir testDir;
   std::string baseline;
   for (const bool failAllocation : {false, true}) {
-    const auto dir = cacheDir() + (failAllocation ? "_fallback" : "_indexed");
+    const auto dir = (testDir.path() / "cache").string() + (failAllocation ? "_fallback" : "_indexed");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     zipEntrySizes.clear();
@@ -153,10 +155,11 @@ TEST(BookMetadataCacheIndex, MatchesLinearFallbackAndPreservesFirstDuplicate) {
 }
 
 TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan) {
+  const ScopedTempDir testDir;
   for (const int count : {255, 256, 257, 5000}) {
     std::string expected;
     for (const int failure : (count == 257 ? std::vector<int>{-1, 0, 1, 2, 3, 4, 5, 6} : std::vector<int>{-1, 0})) {
-      const auto dir = cacheDir() + "_" + std::to_string(count) + "_" + std::to_string(failure);
+      const auto dir = (testDir.path() / "cache").string() + "_" + std::to_string(count) + "_" + std::to_string(failure);
       std::filesystem::remove_all(dir);
       std::filesystem::create_directories(dir);
       zipEntrySizes.clear();
@@ -206,9 +209,10 @@ TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan)
 }
 
 TEST(BookMetadataCacheIndex, DenseMapAllocationFailurePreservesOldCacheAndCanRetry) {
+  const ScopedTempDir testDir;
   constexpr int spineCount = 513;
   for (int failure = 0; failure < 4; ++failure) {
-    const auto dir = cacheDir() + "_" + std::to_string(failure);
+    const auto dir = (testDir.path() / "cache").string() + "_" + std::to_string(failure);
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     zipEntrySizes.clear();
@@ -245,8 +249,9 @@ TEST(BookMetadataCacheIndex, DenseMapAllocationFailurePreservesOldCacheAndCanRet
 }
 
 TEST(BookMetadataCacheIndex, LookupReadOrSeekFailurePreservesExistingBookAndProgress) {
+  const ScopedTempDir testDir;
   for (const bool failSeek : {false, true}) {
-    const auto dir = cacheDir() + (failSeek ? "_seek" : "_read");
+    const auto dir = (testDir.path() / "cache").string() + (failSeek ? "_seek" : "_read");
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     BookMetadataCache writer(dir);
@@ -288,8 +293,9 @@ TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
 }
 
 TEST(BookMetadataCacheReader, MissingCacheRequiresProvenAbsence) {
-  const std::string dir = cacheDir() + "/missing/parents";
-  std::filesystem::remove_all(cacheDir());
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string() + "/missing/parents";
+  std::filesystem::remove_all((testDir.path() / "cache").string());
   BookMetadataCache cache(dir);
   EXPECT_EQ(cache.load(), BookMetadataCache::LoadResult::Rebuild);
   HalFileTest::failAbsenceChecks = true;
@@ -298,7 +304,8 @@ TEST(BookMetadataCacheReader, MissingCacheRequiresProvenAbsence) {
 }
 
 TEST(BookMetadataCacheReader, FailedLoadPreservesFilesAndRetries) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   const auto sizes = buildBook(dir, 100);
   std::filesystem::create_directories(dir + "/sections");
   {
@@ -338,7 +345,8 @@ TEST(BookMetadataCacheReader, FailedLoadPreservesFilesAndRetries) {
 }
 
 TEST(BookMetadataCacheReader, VersionMismatchAndShortOrMalformedRecordsAreDistinguished) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   const std::string path = dir + "/book.bin";
   std::ifstream in(path, std::ios::binary);
@@ -371,7 +379,8 @@ TEST(BookMetadataCacheReader, VersionMismatchAndShortOrMalformedRecordsAreDistin
 }
 
 TEST(BookMetadataCacheReader, CorruptSpineCountCannotAllocateWindowBeforeBoundsCheck) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   const std::string path = dir + "/book.bin";
   {
@@ -390,7 +399,8 @@ TEST(BookMetadataCacheReader, CorruptSpineCountCannotAllocateWindowBeforeBoundsC
 }
 
 TEST(BookMetadataCacheReader, ChapterWindowAllocationFailurePreservesFilesAndCanRetry) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   BookMetadataCache cache(dir);
   ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
@@ -421,7 +431,8 @@ TEST(BookMetadataCacheReader, ChapterWindowAllocationFailurePreservesFilesAndCan
 }
 
 TEST(BookMetadataCacheWriter, FailedAndInterruptedReplacementPreservesProgressAndCanRetry) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   std::filesystem::create_directories(dir + "/sections");
   {
@@ -496,8 +507,9 @@ TEST(BookMetadataCacheWriter, FailedAndInterruptedReplacementPreservesProgressAn
 }
 
 TEST(BookMetadataCacheReader, LoadingChapterSizesDoesNotAllocateEachHref) {
-  const auto sizes = buildBook(cacheDir(), 100);
-  BookMetadataCache cache(cacheDir());
+  const ScopedTempDir testDir;
+  const auto sizes = buildBook((testDir.path() / "cache").string(), 100);
+  BookMetadataCache cache((testDir.path() / "cache").string());
   HalFileTest::readBytes = 0;
   heap::allocations = 0;
   heap::counting = true;
@@ -512,7 +524,8 @@ TEST(BookMetadataCacheReader, LoadingChapterSizesDoesNotAllocateEachHref) {
 }
 
 TEST(BookMetadataCacheWriter, TocIndexReadFailuresPreserveOldMetadataAndProgress) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   std::ofstream(dir + "/progress.bin") << "saved position";
   const auto readFile = [](const std::string& path) {
@@ -551,7 +564,8 @@ TEST(BookMetadataCacheWriter, TocIndexReadFailuresPreserveOldMetadataAndProgress
 }
 
 TEST(BookMetadataCacheWriter, SmallTocReadFailurePreventsPublication) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   BookMetadataCache writer(dir);
   ASSERT_TRUE(writer.beginWrite() && writer.beginContentOpfPass());
@@ -566,7 +580,8 @@ TEST(BookMetadataCacheWriter, SmallTocReadFailurePreventsPublication) {
 }
 
 TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedStrings) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   const std::string href = std::string(200, 'h') + ".xhtml";
@@ -627,7 +642,8 @@ TEST(BookMetadataCacheReader, TargetedFieldsMatchFullEntriesAndAvoidUnusedString
 }
 
 TEST(BookMetadataCacheReader, RemovesSoftHyphensFromNewAndExistingTocTitles) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   const std::string legacy =
@@ -671,7 +687,8 @@ TEST(BookMetadataCacheReader, RemovesSoftHyphensFromNewAndExistingTocTitles) {
 }
 
 TEST(BookMetadataCacheReader, TargetedReadsRejectTruncatedEntriesAndRetryFailedSeeks) {
-  const std::string dir = cacheDir();
+  const ScopedTempDir testDir;
+  const std::string dir = (testDir.path() / "cache").string();
   buildBook(dir, 3);
   BookMetadataCache cache(dir);
   ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
@@ -835,8 +852,9 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
 
 
 TEST(BookMetadataProgress, UsesBoundedCheckedSpineEntries) {
+  const ScopedTempDir testDir;
   for (const int count : {1, 32, 100, 5000}) {
-    const auto dir = cacheDir() + std::to_string(count);
+    const auto dir = (testDir.path() / "cache").string() + std::to_string(count);
     const auto totals = buildBook(dir, count);
     const int spine = count / 2;
     BookMetadataCache::ProgressSnapshot result;
@@ -857,7 +875,8 @@ TEST(BookMetadataProgress, UsesBoundedCheckedSpineEntries) {
 }
 
 TEST(BookMetadataProgress, RejectsTruncatedAndCorruptRelevantMetadata) {
-  const auto dir = cacheDir();
+  const ScopedTempDir testDir;
+  const auto dir = (testDir.path() / "cache").string();
   buildBook(dir, 100);
   const auto path = dir + "/book.bin";
   std::ifstream input(path, std::ios::binary);
@@ -906,7 +925,8 @@ TEST(BookMetadataProgress, RejectsTruncatedAndCorruptRelevantMetadata) {
 }
 
 TEST(BookMetadataProgress, EveryRequiredReadAndCloseFailureIsUnavailable) {
-  const auto dir = cacheDir();
+  const ScopedTempDir testDir;
+  const auto dir = (testDir.path() / "cache").string();
   buildBook(dir, 100);
   BookMetadataCache::ProgressSnapshot result;
   HalFileTest::readCalls = 0;

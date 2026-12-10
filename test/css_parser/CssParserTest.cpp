@@ -96,7 +96,7 @@ TEST_F(CssParserTest, StreamingChunksPreserveParserStateAndPreviousCacheOnFailur
   EXPECT_EQ(parser.loadFromChunks(produce, &interrupted), CssParser::ParseResult::Error);
   EXPECT_EQ(readCache(), saved);
   HalFile file;
-  ASSERT_TRUE(Storage.openFileForRead("TST", (directory_ / "input.css").string(), file));
+  ASSERT_TRUE(Storage.openFileForRead("TST", (directory_.path() / "input.css").string(), file));
   HalFile::failNextRead = true;
   EXPECT_EQ(parser.loadFromStream(file), CssParser::ParseResult::Error);
   EXPECT_EQ(readCache(), saved);
@@ -324,7 +324,345 @@ TEST_F(CssParserTest, CompleteCacheIsValidatedDuringInspection) {
   EXPECT_TRUE(reader.empty());
 }
 
-TEST_F(CssParserTest, FailedSyncKeepsThePublishedCssCache) {
+TEST_F(CssParserTest, FailedStageSyncNeverPromotesUnsyncedCss) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  parser.clear();
+  ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+  HalFile::syncsBeforeFailure = 1;  // Receipt sync succeeds; stage sync fails.
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), old);
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  EXPECT_TRUE(fs::exists(stageFile()));
+  CssParser restarted(cachePath());
+  EXPECT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_FALSE(fs::exists(receiptFile()));
+  EXPECT_FALSE(fs::exists(stageFile()));
+}
+
+TEST_F(CssParserTest, FailedReadySyncCanRecoverOnlyTheAlreadySyncedStage) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  parser.clear();
+  ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+  HalFile::syncsBeforeFailure = 2;  // Receipt and stage sync; ready stamp fails.
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), old);
+  CssParser restarted(cachePath());
+  ASSERT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Complete);
+  ASSERT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  EXPECT_EQ(restarted.resolveStyle("p", "replacement").fontStyle, CssFontStyle::Italic);
+}
+
+TEST_F(CssParserTest, ShortOwnedPrefixIsPreservedRatherThanAdopted) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  parser.clear();
+  ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+  HalFile::writesBeforeShort = 3;  // Receipt header, path and checksum; then stage prefix.
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), old);
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  EXPECT_TRUE(fs::exists(stageFile()));
+}
+
+TEST_F(CssParserTest, ShortReadyStampIsPreservedRatherThanPromoted) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x71);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  { std::ofstream out(receiptFile(), std::ios::binary | std::ios::app); out << "RD"; }
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_TRUE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, CheckedReceiptRecoversBothRenameBoundaries) {
+  for (int boundary = 0; boundary < 2; ++boundary) {
+    fs::remove_all(directory_.path());
+    fs::create_directories(directory_.path());
+    CssParser parser(cachePath());
+    ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+    ASSERT_TRUE(parser.saveToCache(true));
+    const auto old = readCache();
+    parser.clear();
+    ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+    Storage.failNextRename(boundary ? stageFile().string() : cacheFile().string(),
+                           boundary ? cacheFile().string() : previousFile().string());
+    EXPECT_FALSE(parser.saveToCache(true)) << boundary;
+    EXPECT_TRUE(fs::exists(receiptFile())) << boundary;
+    EXPECT_TRUE(fs::exists(stageFile())) << boundary;
+    if (boundary) {
+      EXPECT_FALSE(fs::exists(cacheFile()));
+      std::ifstream previous(previousFile(), std::ios::binary);
+      EXPECT_EQ((std::vector<uint8_t>(std::istreambuf_iterator<char>(previous), {})), old);
+    } else {
+      EXPECT_EQ(readCache(), old);
+    }
+    CssParser restarted(cachePath());
+    ASSERT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Complete) << boundary;
+    ASSERT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Complete);
+    EXPECT_EQ(restarted.resolveStyle("p", "replacement").fontStyle, CssFontStyle::Italic);
+    EXPECT_FALSE(fs::exists(receiptFile()));
+    EXPECT_FALSE(fs::exists(stageFile()));
+    EXPECT_FALSE(fs::exists(previousFile()));
+  }
+}
+
+TEST_F(CssParserTest, CheckedReceiptRetiresOwnedIncompleteStageButPreservesForeignFiles) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x42);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  {
+    std::ofstream out(stageFile(), std::ios::binary);
+    const uint8_t prefix[] = {23, 0, 0, 0};
+    out.write(reinterpret_cast<const char*>(prefix), sizeof(prefix));
+    out.write(reinterpret_cast<const char*>(generation.data()), generation.size());
+  }
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_FALSE(fs::exists(stageFile()));
+  EXPECT_FALSE(fs::exists(receiptFile()));
+
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  { std::ofstream out(stageFile(), std::ios::binary); out << "foreign data"; }
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_TRUE(fs::exists(stageFile()));
+  EXPECT_TRUE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, CheckedReceiptRecoversInterruptedCleanup) {
+  for (int boundary = 0; boundary < 2; ++boundary) {
+    fs::remove_all(directory_.path());
+    fs::create_directories(directory_.path());
+    CssParser parser(cachePath());
+    ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+    ASSERT_TRUE(parser.saveToCache(true));
+    parser.clear();
+    ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+    Storage.failNextRemove((boundary ? receiptFile() : previousFile()).string());
+    EXPECT_FALSE(parser.saveToCache(true)) << boundary;
+    EXPECT_TRUE(fs::exists(receiptFile()));
+    CssParser restarted(cachePath());
+    EXPECT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Complete) << boundary;
+    ASSERT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Complete);
+    EXPECT_EQ(restarted.resolveStyle("p", "replacement").fontStyle, CssFontStyle::Italic);
+    EXPECT_FALSE(fs::exists(receiptFile()));
+    EXPECT_FALSE(fs::exists(previousFile()));
+  }
+}
+
+TEST_F(CssParserTest, ReceiptBeforeStageIsRetriedWithoutChangingOldCache) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x33);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_FALSE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, PendingCssAliasedToLegacySectionCannotBeRemoved) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x66);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  fs::create_directories(directory_.path() / "sections");
+  const auto section = directory_.path() / "sections/0.bin";
+  {
+    std::ofstream out(section, std::ios::binary);
+    const uint8_t prefix[] = {23, 0, 0, 0};
+    out.write(reinterpret_cast<const char*>(prefix), sizeof(prefix));
+    out.write(reinterpret_cast<const char*>(generation.data()), generation.size());
+  }
+  fs::create_hard_link(section, stageFile());
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), old);
+  EXPECT_TRUE(fs::exists(section));
+  EXPECT_TRUE(fs::exists(stageFile()));
+  EXPECT_TRUE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, PreviousCssAliasedToLegacySectionIsNeverDeleted) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  fs::create_directories(directory_.path() / "sections");
+  const auto section = directory_.path() / "sections/0.bin";
+  fs::create_hard_link(cacheFile(), section);
+  parser.clear();
+  ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_FALSE(fs::exists(previousFile()));
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  std::ifstream in(section, std::ios::binary);
+  EXPECT_EQ((std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {})), original);
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), original);
+  EXPECT_FALSE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, PreviousCssAliasedToLegacyProgressBackupIsNeverDeleted) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  const auto progress = directory_.path() / "progress.legacy.123456";
+  fs::create_hard_link(cacheFile(), progress);
+  parser.clear();
+  ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
+  EXPECT_FALSE(parser.saveToCache(true));
+  std::ifstream in(progress, std::ios::binary);
+  EXPECT_EQ((std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {})), original);
+  EXPECT_FALSE(fs::exists(previousFile()));
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), original);
+  EXPECT_FALSE(fs::exists(receiptFile()));
+}
+
+TEST_F(CssParserTest, ZeroLengthFileWithAllocatedAliasedClusterIsPreserved) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x44);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  HalFile receipt = Storage.open(receiptFile().c_str(), O_RDONLY);
+  ASSERT_TRUE(receipt);
+  const auto cluster = receipt.firstCluster();
+  ASSERT_TRUE(receipt.close());
+  { std::ofstream out(directory_.path() / "legacy-empty.user", std::ios::binary); }
+  HalFile::fakeEmptyCluster = cluster;
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), original);
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  EXPECT_TRUE(fs::exists(directory_.path() / "legacy-empty.user"));
+}
+
+TEST_F(CssParserTest, ReservedClusterMetadataCannotProveIndependence) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x44);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  { std::ofstream out(directory_.path() / "legacy-empty.user", std::ios::binary); }
+  HalFile::fakeEmptyCluster = 1;
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), original);
+  EXPECT_TRUE(fs::exists(receiptFile()));
+  EXPECT_TRUE(fs::exists(directory_.path() / "legacy-empty.user"));
+}
+
+TEST_F(CssParserTest, ReceiptAliasedToUserFileIsNeverAppended) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  auto stage = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x54);
+  ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  std::copy(generation.begin(), generation.end(), stage.begin() + 4);
+  uint32_t crc = esp_rom_crc32_le(0, stage.data(), kCachePrefixBytes);
+  crc = esp_rom_crc32_le(crc, stage.data() + kCacheHeaderBytes, stage.size() - kCacheHeaderBytes);
+  memcpy(stage.data() + kCachePrefixBytes, &crc, sizeof(crc));
+  { std::ofstream out(stageFile(), std::ios::binary); out.write(reinterpret_cast<const char*>(stage.data()), stage.size()); }
+  const auto userFile = directory_.path() / "legacy.user";
+  fs::create_hard_link(receiptFile(), userFile);
+  std::ifstream beforeFile(userFile, std::ios::binary);
+  const std::vector<uint8_t> before{std::istreambuf_iterator<char>(beforeFile), {}};
+  EXPECT_FALSE(cssCacheTransaction::markReady(cachePath(), generation));
+  std::ifstream afterFile(userFile, std::ios::binary);
+  EXPECT_EQ((std::vector<uint8_t>(std::istreambuf_iterator<char>(afterFile), {})), before);
+}
+
+TEST_F(CssParserTest, LargeDirectoryPreflightSupportsFormerCapAndRejectsOversizeBeforeReceipt) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  cssCacheTransaction::Generation generation{};
+  generation.fill(0x37);
+  Storage.syntheticEntries = 20000;  // More than the former 16,384 limit.
+  EXPECT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
+  Storage.syntheticEntries = 0;
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+  EXPECT_EQ(readCache(), original);
+  Storage.syntheticEntries = cssCacheTransaction::MAX_SCAN_ENTRIES;
+  EXPECT_FALSE(cssCacheTransaction::begin(cachePath(), generation));
+  EXPECT_FALSE(fs::exists(receiptFile()));
+  EXPECT_EQ(readCache(), original);
+  Storage.syntheticEntries = 0;
+}
+
+TEST_F(CssParserTest, UnknownCacheDirectoryIsPreservedDuringCssRebuild) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  fs::create_directories(directory_.path() / "future-font-cache");
+  fs::create_directories(directory_.path() / "sections/future-layout");
+  { std::ofstream out(directory_.path() / "sections/future-layout/user-data"); out << "nested"; }
+  const auto artifact = directory_.path() / "future-font-cache/user-data";
+  { std::ofstream out(artifact); out << "untouched"; }
+  ASSERT_TRUE(parser.saveToCache(true));
+  std::ifstream in(artifact);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "untouched");
+  std::ifstream nested(directory_.path() / "sections/future-layout/user-data");
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(nested), {}), "nested");
+}
+
+TEST_F(CssParserTest, OversizedDirectoryScanFailsWithoutChangingCache) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto original = readCache();
+  Storage.syntheticEntries = cssCacheTransaction::MAX_SCAN_ENTRIES + 1;
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_EQ(readCache(), original);
+  Storage.syntheticEntries = 0;
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Complete);
+}
+
+TEST_F(CssParserTest, TornOrForeignReceiptNeverChangesExistingCache) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(parser.saveToCache(true));
+  const auto old = readCache();
+  { std::ofstream out(receiptFile(), std::ios::binary); out << "unknown receipt"; }
+  EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
+  EXPECT_FALSE(parser.saveToCache(true));
+  EXPECT_EQ(readCache(), old);
+  std::ifstream receipt(receiptFile(), std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(receipt), {}), "unknown receipt");
+}
+
+TEST_F(CssParserTest, PendingGenerationCannotBeHydratedAndCanBeReplacedAfterRestart) {
   CssParser writer(cachePath());
   ASSERT_EQ(loadCss(writer, ".original { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(writer.saveToCache(true));
