@@ -16,12 +16,20 @@ constexpr size_t GENERATION_BYTES = 16;
 // Reserve the shaped-font identity flag, offset and length, even
 // when the renderer cannot yet produce or validate shaped-cache manifests.
 constexpr size_t SHAPED_IDENTITY_BYTES = sizeof(uint8_t) + 2 * sizeof(uint32_t);
-constexpr size_t HEADER_SIZE = LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) +
-                               SHAPED_IDENTITY_BYTES + sizeof(PublisherFonts);
+constexpr uint8_t VERSION = 83;
+constexpr uint8_t PARTIAL_VERSION = 0xFE - (VERSION - 28);
+constexpr uint8_t PREVIOUS_GENERATION_VERSION = 80;
+constexpr uint8_t PREVIOUS_GENERATION_PARTIAL = 202;
+constexpr size_t PREVIOUS_GENERATION_HEADER_SIZE =
+    LEGACY_HEADER_SIZE + GENERATION_BYTES + sizeof(READER_LAYOUT_REVISION) + SHAPED_IDENTITY_BYTES;
+constexpr size_t HEADER_SIZE = PREVIOUS_GENERATION_HEADER_SIZE + sizeof(PublisherFonts);
 
 // Current version and its partial sentinel use the generation-bound header.
 constexpr size_t headerSize(uint8_t version) {
-  return version == 83 || version == 199 ? HEADER_SIZE : LEGACY_HEADER_SIZE;
+  if (version == VERSION || version == PARTIAL_VERSION) return HEADER_SIZE;
+  if (version == PREVIOUS_GENERATION_VERSION || version == PREVIOUS_GENERATION_PARTIAL)
+    return PREVIOUS_GENERATION_HEADER_SIZE;
+  return LEGACY_HEADER_SIZE;
 }
 
 // Read the page and visible-text lookup offsets from the same header read.
@@ -143,8 +151,8 @@ LoadResult readHeader(File& file, const ReaderRenderSpec& spec, uint8_t version,
   read(focus);
   read(cached.characterSpacing);
   read(cached.wordSpacingPercent);
-  if (headerBytes == HEADER_SIZE) {
-    read(cached.publisherFonts);
+  if (headerBytes == HEADER_SIZE) read(cached.publisherFonts);
+  if (headerBytes != LEGACY_HEADER_SIZE) {
     read(cached.cssGeneration);
     if (!ignoreGeneration && cached.cssGeneration != spec.cssGeneration) return LoadResult::Rebuild;
     uint8_t layoutRevision = 0;

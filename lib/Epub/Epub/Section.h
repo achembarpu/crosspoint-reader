@@ -78,7 +78,7 @@ class Section {
   sectionCache::LoadResult selectPublishedSlot(const ReaderRenderSpec& spec, bool ignoreLayout);
   bool openBuildSlot(BuildContext& ctx, const ReaderRenderSpec& spec);
   void discardBuildSlot(const std::string& path);
-  std::unique_ptr<Page> loadPageAt(const std::string& path, int page, bool legacy = false) const;
+  std::unique_ptr<Page> loadPageAt(const std::string& path, int page, uint8_t version = sectionCache::VERSION) const;
   // Read a page already laid out by the in-progress build (page < build LUT size), from
   // the partially written slot without disturbing the build's write cursor.
   std::unique_ptr<Page> loadPageDuringBuild(int page);

@@ -55,7 +55,7 @@ const LanguageHyphenator* hyphenatorForLanguage(const std::string& langTag) {
 // Fallback break indexes for a word the language patterns could not split:
 // every index leaving minPrefix/minSuffix codepoints on each side, except
 // inside an Indic syllable, whose halves would each shape on their own.
-void appendFallbackIndexes(const std::vector<CodepointInfo>& cps, const size_t minPrefix, const size_t minSuffix,
+void appendFallbackIndexes(std::span<const CodepointInfo> cps, const size_t minPrefix, const size_t minSuffix,
                            std::vector<size_t>& out) {
   for (size_t idx = minPrefix; idx + minSuffix <= cps.size(); ++idx) {
     if (idx == 0 || indic::syllableBreakAllowed(cps[idx - 1].value, cps[idx].value)) out.push_back(idx);
