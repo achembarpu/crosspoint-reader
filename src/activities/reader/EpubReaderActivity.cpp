@@ -207,6 +207,23 @@ void moveFinishedBookToReadFolder(const std::string& source, const std::string& 
 // key only; on other boards a press stops the build once the loop has debounced it.
 bool buttonContactClosed() { return gpio.rawInputActive(); }
 
+struct ReaderIdleSlice {
+  static constexpr uint32_t DURATION_MS = 12;
+  static constexpr uint32_t INPUT_POLL_MS = 2;
+  uint32_t started = millis();
+  mutable uint32_t lastPoll = started - INPUT_POLL_MS;
+
+  static bool shouldYield(const void* context) {
+    const auto& slice = *static_cast<const ReaderIdleSlice*>(context);
+    const uint32_t now = millis();
+    if (now - slice.started >= DURATION_MS) return true;
+    // Probe without advancing the main loop's debounce or touch state.
+    if (now - slice.lastPoll < INPUT_POLL_MS) return false;
+    slice.lastPoll = now;
+    return buttonContactClosed();
+  }
+};
+
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
 ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& clipping) {
@@ -780,7 +797,7 @@ void EpubReaderActivity::idlePrewarmTick() {
   }
   auto* fcm = renderer.getFontCacheManager();
   if (!fcm) return;
-  const int maxLookahead = fcm->getIdleLookaheadPages(SETTINGS.getReaderFontId());
+  const int maxLookahead = fcm->getIdleLookaheadPages(textSettings().getReaderFontId());
   if (idlePrewarmOffset >= maxLookahead) return;
 
   // Single-page SD (.cpfont) reader fonts use a 400ms post-render debounce to protect
@@ -4184,10 +4201,9 @@ void EpubReaderActivity::openOverlay(Overlay target) {
       toolbarUi->nav().reset();
       break;
     case Overlay::FontFamily: {
-      const int selected = textSettings().sdFontFamilyName[0]
-                               ? sdFontSystem.registry().getFamilyIndex(textSettings().sdFontFamilyName) + 1
-                               : 0;
-      panelIndex = std::max(0, selected);
+      const auto& registry = sdFontSystem.registry();
+      const auto* family = registry.findFamily(textSettings().sdFontFamilyName);
+      panelIndex = family ? static_cast<int>(family - registry.getFamilies().data()) + 1 : 0;
       toolbarUi->nav().reset(panelIndex);
       toolbarUi->nav().top = panelIndex;
       break;

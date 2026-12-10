@@ -304,7 +304,7 @@ class EpubReaderActivity final : public ReaderActivity {
 
   void renderContents(const Page& page, int orientedMarginTop, int orientedMarginRight, int orientedMarginBottom,
                       int orientedMarginLeft, const uint8_t* cachedPixels);
-  void drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
   void renderStatusBar(std::optional<std::string>* chapterTitle = nullptr) const;
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;

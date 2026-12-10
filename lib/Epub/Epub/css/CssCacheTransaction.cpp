@@ -1,4 +1,5 @@
 #include "CssCacheTransaction.h"
+#include "CssParser.h"
 
 #include <HalStorage.h>
 #include <Logging.h>
@@ -23,7 +24,7 @@ constexpr char STAGE[] = "/css_rules.cache.stage";
 constexpr char PREVIOUS[] = "/css_rules.cache.previous";
 constexpr uint8_t MAGIC[] = {'C', 'S', 'T', '1'};
 constexpr uint8_t READY[] = {'R', 'D', 'Y', '1'};
-constexpr uint8_t CACHE_VERSION = 23;
+constexpr uint8_t PREVIOUS_CACHE_VERSION = 23;
 constexpr size_t HEADER_SIZE = 35;
 constexpr uint32_t MAX_CACHE_BYTES = 1024 * 1024;
 constexpr size_t MAX_PATH_BYTES = 768;
@@ -129,7 +130,8 @@ State inspectNew(const std::string& path, const Generation& generation) {
     return State::Unavailable;
   uint8_t header[24]{};
   if (file.read(header, 20) != 20) return State::Unavailable;
-  if (header[0] != CACHE_VERSION || memcmp(header + 4, generation.data(), generation.size()))
+  if ((header[0] != CssParser::CSS_CACHE_VERSION && header[0] != PREVIOUS_CACHE_VERSION) ||
+      memcmp(header + 4, generation.data(), generation.size()))
     return State::Unavailable;
   if (file.size() < sizeof(header)) return file.close() ? State::Invalid : State::Unavailable;
   if (file.read(header + 20, 4) != 4) return State::Unavailable;
