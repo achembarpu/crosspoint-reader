@@ -2832,7 +2832,8 @@ void GfxRenderer::displayGrayBuffer() const {
 }
 
 void GfxRenderer::displayGrayscaleOverlay(const uint8_t* lsb, const uint8_t* msb) const {
-  display.copyGrayscaleBuffers(lsb, msb);
+  display.copyGrayscaleLsbBuffers(lsb);
+  display.copyGrayscaleMsbBuffers(msb);
   displayGrayBuffer();
   cleanupGrayscaleWithFrameBuffer();
 }
