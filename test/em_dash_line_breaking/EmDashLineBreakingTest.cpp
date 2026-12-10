@@ -268,14 +268,13 @@ TEST(PartialLineLayout, LastEmittedLineStillJustifiesWhenMoreTextRemains) {
         renderer, 0, 80,
         [&](std::unique_ptr<TextBlock> line, auto) {
           ASSERT_EQ(line->wordCount(), 2);
-          // A 4 px natural space may grow by at most another 4 px.
-          EXPECT_EQ(line->wordXpos(1), 32);
+          EXPECT_EQ(line->wordXpos(1), 80 - 24);
         },
         true, 0, 100, 1);
   }
 }
 
-TEST(Justification, LimitsSparseGapsButStillFillsNearlyFullLines) {
+TEST(Justification, FullJustificationReachesBothMargins) {
   for (const bool hyphenation : {false, true}) {
     for (const uint16_t width : {uint16_t{56}, uint16_t{80}}) {
       GfxRenderer renderer;
@@ -289,7 +288,7 @@ TEST(Justification, LimitsSparseGapsButStillFillsNearlyFullLines) {
           [&](std::unique_ptr<TextBlock> line, auto) {
             ASSERT_EQ(line->wordCount(), 2);
             EXPECT_EQ(line->wordXpos(0), 0);
-            EXPECT_EQ(line->wordXpos(1), 32);  // 24 px word, 4 px natural + 4 px expansion
+            EXPECT_EQ(line->wordXpos(1), width - 24);
           },
           true, 0, 100, 1);
     }
@@ -361,11 +360,11 @@ TEST(Alignment, RaggedTextAvoidsSingleWordFinalLineWithoutStretchingGaps) {
   }
 }
 
-TEST(Justification, SparseRtlLineStaysAnchoredAtRight) {
+TEST(Justification, BalancedRtlLineStaysAnchoredAtRight) {
   for (const bool hyphenation : {false, true}) {
     GfxRenderer renderer;
     BlockStyle style;
-    style.alignment = CssTextAlign::Justify;
+    style.alignment = CssTextAlign::BalancedJustify;
     style.isRtl = true;
     style.textIndentDefined = true;
     ParsedText text(hyphenation, false, style, 0);
@@ -374,7 +373,7 @@ TEST(Justification, SparseRtlLineStaysAnchoredAtRight) {
         renderer, 0, 80,
         [&](std::unique_ptr<TextBlock> line, auto) {
           ASSERT_EQ(line->wordCount(), 2);
-          EXPECT_EQ(line->wordXpos(0), 24);
+          EXPECT_EQ(line->wordXpos(0), 25);
           EXPECT_EQ(line->wordXpos(1), 56);
         },
         true, 0, 100, 1);

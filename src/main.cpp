@@ -744,7 +744,7 @@ void setup() {
     gpio.update();
     delay(10);
     gpio.update();
-    wakePowerReleasePending = isPowerGestureHeld();
+    mappedInputManager.beginPowerInput(true, mappedInputManager.isPowerHeld());
   }
   powerManager.begin();
 
@@ -1069,12 +1069,6 @@ void loop() {
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
 
-  // Consume the wake/restart release before recovery or USB activity dispatch.
-  if (wakePowerReleasePending && !isPowerGestureHeld()) {
-    wakePowerReleasePending = false;
-    return;
-  }
-
   if (transferadmission::needsRecovery()) {
     ESP.restart();
     return;
@@ -1083,6 +1077,7 @@ void loop() {
   if (transferRecoveryMode) {
     // No other activity or background storage consumer may run while an
     // incomplete replacement needs attention. USB exit always restarts.
+    if (mappedInputManager.wasPowerReleaseConsumed()) return;
     activityManager.loop();
     delay(20);
     return;

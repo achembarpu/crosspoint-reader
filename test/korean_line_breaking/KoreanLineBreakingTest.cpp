@@ -59,8 +59,8 @@ TEST(KoreanLineBreaking, HyphenationOnSplitsBetweenSyllablesWithoutHyphen) {
   const auto lines = layout({"가나", "다라마바사아", "자"}, true, 50);
   const std::vector<std::vector<std::string>> expected{{"가나", "다라마"}, {"바사아", "자"}};
   ASSERT_EQ(wordsOf(lines), expected);
-  // The 4 px natural space expands by at most 4 px.
-  EXPECT_EQ(lines[0].xpos, (std::vector<int16_t>{0, 24}));
+  // Full justification places the split syllables at the right margin.
+  EXPECT_EQ(lines[0].xpos, (std::vector<int16_t>{0, 26}));
 }
 
 TEST(KoreanLineBreaking, HyphenationOnKeepsTrailingPunctuationWithSyllable) {
