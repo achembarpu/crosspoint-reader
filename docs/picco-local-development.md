@@ -12,6 +12,18 @@ by gkaindl and Uri Tauber. Sleep-event selection of a sole saved Wi-Fi network
 adapts part of upstream commit `589522ec` by Justin Mitchell. The fork retains
 its own recovery, plugin-event and saved-position safeguards.
 
+## Reconciling upstream changes
+
+Use whichever implementation best serves the Picco. Take the upstream
+version, keep the fork's version, or combine them according to correctness,
+resource use, and maintenance cost. Remove the superseded path and verify
+the behavior on the current toolchain and device.
+
+This is a single-user fork. Preserve the active device's reading positions,
+bookmarks, annotations, credentials, and files. Let derived caches rebuild
+automatically. Keep legacy readers or recovery code only while current user
+data depends on them, and use Git for ordinary source recovery.
+
 ## First-time setup
 
 Install mise, uv, CMake, Xcode command-line tools and SDL2 (`sdl2-config` must
