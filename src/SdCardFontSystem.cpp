@@ -224,6 +224,48 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
   LOG_DBG("SDFS", "SD font system ready (%d families discovered)", registry_.getFamilyCount());
 }
 
+void SdCardFontSystem::refreshIfDirty() {
+  if (registryDirty_.exchange(false, std::memory_order_acquire)) refreshRegistry();
+}
+
+void SdCardFontSystem::refreshRegistry() {
+#if CROSSPOINT_VECTOR_FONTS
+  scanSavedFamilies(/*automaticRetry=*/false);
+#else
+  registry_.discover();
+#endif
+}
+
+#if CROSSPOINT_VECTOR_FONTS
+void SdCardFontSystem::scanSavedFamilies(const bool automaticRetry) {
+  // The same scan serves both roles that were already waiting for discovery.
+  readerFontRetrySpent_ = automaticRetry && (readerFontRetrySpent_ || readerFontUnavailable_);
+  uiFontRetrySpent_ = automaticRetry && (uiFontRetrySpent_ || uiFontRecoveryPending_);
+
+  SdCardFontRegistry::SavedFamilies saved{SETTINGS.sdFontFamilyName, SETTINGS.uiFontFamilyName,
+                                          /*retain=*/automaticRetry};
+  registry_.discover(&saved);
+
+  readerFontUnavailable_ = saved.readerUnavailable;
+  if (saved.uiUnavailable) {
+    uiFontRecoveryPending_ = true;
+  } else if (saved.ui.empty() || !registry_.findFamily(saved.ui)) {
+    uiFontRecoveryPending_ = false;
+  }
+}
+#endif
+
+void SdCardFontSystem::handleMissingFamily() const {
+#if CROSSPOINT_VECTOR_FONTS
+  if (readerFontUnavailable_) {
+    LOG_DBG("SDFS", "SD font scan incomplete; keeping selection: %s", SETTINGS.sdFontFamilyName);
+    return;
+  }
+#endif
+  LOG_DBG("SDFS", "SD font family not found on card: %s (clearing)", SETTINGS.sdFontFamilyName);
+  SETTINGS.clearSdFontFamily();
+}
+
 void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, const bool retryUnavailable) {
   const ReaderTextSettings previous = SETTINGS;
   ensureLoaded(renderer, SETTINGS, /*preserveUnavailable=*/false, retryUnavailable);
@@ -971,7 +1013,6 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
 
   if (family.files.empty()) {
     LOG_ERR("SDFS", "Vector family %s has no file", family.name.c_str());
-    if (!preserveUnavailable) text.useBuiltinFont();
     return;
   }
 

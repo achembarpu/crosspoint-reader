@@ -143,7 +143,7 @@ std::vector<size_t> explicitHyphenBreakByteOffsets(const std::string& text, cons
 
 int justifyExtraLimit(const int naturalSpace, const CssTextAlign alignment) {
   const int width = std::max(0, naturalSpace);
-  return alignment == CssTextAlign::BalancedSpacing ? (width * 3 + 2) / 4 : std::numeric_limits<int>::max();
+  return alignment == CssTextAlign::BalancedJustify ? (width * 3 + 2) / 4 : std::numeric_limits<int>::max();
 }
 
 int shortLastLinePenalty(const int pageWidth, const int lineWidth) {
@@ -832,7 +832,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   }
 
   isNaturalAlign =
-      cssDistributesSpaces(blockStyle.alignment) ||
+      cssIsJustified(blockStyle.alignment) ||
       (blockStyle.isRtl ? blockStyle.alignment == CssTextAlign::Right : blockStyle.alignment == CssTextAlign::Left);
 
   // Ensure SD card font glyph metrics are loaded before measuring word widths.
@@ -1226,7 +1226,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 
   const size_t totalWordCount = words.size();
   const bool hasRubyMetadata = rubyTexts && !rubyTexts->empty();
-  const bool justify = cssDistributesSpaces(blockStyle.alignment);
+  const bool justify = cssIsJustified(blockStyle.alignment);
   const bool avoidShortLastLine =
       justify || blockStyle.alignment == CssTextAlign::Left || blockStyle.alignment == CssTextAlign::Right;
   // Keep cumulative costs below the sentinel without growing the DP table.
@@ -1347,7 +1347,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
           const auto expansion = computeGapExpansion(remainingSpace, stretchableGaps, maxJustifyExtra);
           const long long extra = expansion.each;
           const long long ragged = remainingSpace - expansion.total();
-          const int stretchPenalty = blockStyle.alignment == CssTextAlign::BalancedSpacing ? 12 : 4;
+          const int stretchPenalty = blockStyle.alignment == CssTextAlign::BalancedJustify ? 12 : 4;
           cost_ll = ragged * ragged + stretchPenalty * (gaps * extra * extra +
                                                         static_cast<long long>(expansion.remainder) * (2 * extra + 1));
         }
@@ -1720,7 +1720,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   // For justified text, compute per-gap extra to distribute remaining space evenly.
   // extraEndOffset reserves space for any ruby group at the right edge of the line.
   const int spareSpace = effectivePageWidth - extraStartOffset - extraEndOffset - lineWordWidthSum - totalNaturalGaps;
-  const bool justifyLine = cssDistributesSpaces(effectiveAlignment) && !isLastLine;
+  const bool justifyLine = cssIsJustified(effectiveAlignment) && !isLastLine;
   const int maxJustifyExtra =
       justifyLine
           ? justifyExtraLimit(scaleSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent),
@@ -1797,7 +1797,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
     int xpos = 0;
     if (blockStyle.isRtl) {
-      if (effectiveAlignment == CssTextAlign::Right || cssDistributesSpaces(effectiveAlignment)) {
+      if (effectiveAlignment == CssTextAlign::Right || cssIsJustified(effectiveAlignment)) {
         xpos = effectivePageWidth - contentWidth;
       } else if (effectiveAlignment == CssTextAlign::Center) {
         xpos = (effectivePageWidth - contentWidth) / 2;
@@ -1823,13 +1823,13 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
         // no-break space must not receive justifyExtra, or the line over-stretches by one
         // gap and the last word is pushed past the right margin (issue #2185).
         if (wordIdx > 0 && reorderedWordsScratch[wordIdx] == " " && reorderedContinuesScratch[wordIdx] &&
-            cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+            cssIsJustified(effectiveAlignment) && !isLastLine) {
           advance += reorderedExpansion.next();
         }
         xpos += advance;
       } else if (wordIdx + 1 < reorderedWidthsScratch.size()) {
         int gap = visualBoundaryAdvance(wordIdx + 1);
-        if (cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+        if (cssIsJustified(effectiveAlignment) && !isLastLine) {
           gap += reorderedExpansion.next();
         }
         xpos += gap;
@@ -1862,7 +1862,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
                               lineWords[wordIdx + 1], lineWordStyles[wordIdx], true, false);
           // wordIdx > 0: see the LTR branch — a leading no-break space is not a justifiable gap.
           if (wordIdx > 0 && lineWords[wordIdx] == " " && continuesVec[lastBreakAt + wordIdx] &&
-              cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+              cssIsJustified(effectiveAlignment) && !isLastLine) {
             advance += expansion.next();
           }
           xpos -= advance;
@@ -1875,7 +1875,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
                 boundaryAdvance(renderer, fontId, lastBreakAt + wordIdx, lastBreakAt + wordIdx + 1, lineWords[wordIdx],
                                 lineWords[wordIdx + 1], lineWordStyles[wordIdx], false, nextNoSpace);
           }
-          if (wordIdx + 1 < lineWordCount && cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+          if (wordIdx + 1 < lineWordCount && cssIsJustified(effectiveAlignment) && !isLastLine) {
             gap += expansion.next();
           }
           xpos -= gap;
@@ -1902,7 +1902,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
           // no-break space must not receive justifyExtra, or the line over-stretches by one
           // gap and the last word is pushed past the right margin (issue #2185).
           if (wordIdx > 0 && lineWords[wordIdx] == " " && continuesVec[lastBreakAt + wordIdx] &&
-              cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+              cssIsJustified(effectiveAlignment) && !isLastLine) {
             advance += expansion.next();
           }
           xpos += advance;
@@ -1915,7 +1915,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
                 boundaryAdvance(renderer, fontId, lastBreakAt + wordIdx, lastBreakAt + wordIdx + 1, lineWords[wordIdx],
                                 lineWords[wordIdx + 1], lineWordStyles[wordIdx], false, nextNoSpace);
           }
-          if (wordIdx + 1 < lineWordCount && cssDistributesSpaces(effectiveAlignment) && !isLastLine) {
+          if (wordIdx + 1 < lineWordCount && cssIsJustified(effectiveAlignment) && !isLastLine) {
             gap += expansion.next();
           }
           xpos += wordWidths[lastBreakAt + wordIdx] + gap;
