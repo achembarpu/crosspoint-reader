@@ -755,7 +755,7 @@ void FontDownloadActivity::performFamilyDownload(ManifestFamily& family) {
         &validation);
 
     if (result == HttpDownloader::ABORTED) {
-      fontInstaller_.refreshRegistry();
+      sdFontSystem.refreshRegistry();
       if (goHomeRequested_) {
         onGoHome();
         return;
@@ -770,7 +770,7 @@ void FontDownloadActivity::performFamilyDownload(ManifestFamily& family) {
 
     if (result != HttpDownloader::OK) {
       LOG_ERR("FONT", "Download failed: %s (%d)", str(file.name), result);
-      fontInstaller_.refreshRegistry();
+      sdFontSystem.refreshRegistry();
       RenderLock lock(*this);
       state_ = ERROR;
       errorMessage_ = std::string("Download failed: ") + str(file.name);
