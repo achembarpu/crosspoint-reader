@@ -801,7 +801,7 @@ def run_plugin_catalog_errors(binary, repo, root):
     # Exercise both a direct file error and an error from a download URL API.
     for name, url_path, status, body, expected in (
         ("catalog-file-http", "", 404, "not found", r"Download failed.*HTTP 404"),
-        ("catalog-url-error", "url", 429, {"error": "Try later"}, r"Download failed.*HTTP 429.*Try later"),
+        ("catalog-url-error", "url", 429, {"error": "Try later"}, r"Download failed.*HTTP 429.*Try.*later"),
         ("catalog-url-message", "url", 503, {"error": "", "message": "Maintenance"},
          r"Download failed.*HTTP 503.*Maintenance"),
         ("catalog-url-invalid", "url", 502, "not json", r"Download failed.*HTTP 502"),

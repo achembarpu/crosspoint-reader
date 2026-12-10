@@ -5,6 +5,8 @@
 
 #include <limits>
 
+#include "DitherUtils.h"
+
 namespace portraitImage {
 void LevelRows::allocate(int width, [[maybe_unused]] const char* logTag) {
   if (width <= 0) return;
@@ -28,9 +30,9 @@ void LevelRows::allocate(int width, [[maybe_unused]] const char* logTag) {
 }
 
 void finishDitheredRow(uint8_t* row, int width, int x, int y, DirectCacheWriter* cache) {
-  imageops::ditherBayer4LevelSpan(row, row, width, x, y);
-  if (cache) {
-    for (int column = 0; column < width; ++column) cache->writePixel(x + column, row[column]);
+  for (int column = 0; column < width; ++column) {
+    row[column] = applyBayerDither4Level(row[column], x + column, y);
+    if (cache) cache->writePixel(x + column, row[column]);
   }
 }
 }  // namespace portraitImage
