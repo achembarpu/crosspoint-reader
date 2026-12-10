@@ -160,21 +160,13 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
     const auto thumbPath = epub->getThumbBmpPath(height);
     if (Storage.exists(thumbPath.c_str())) return;
 
-    const bool isTextBook = Txt::isTxtOrMd(book.path);
-    const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
-    if (isTextBook && companionCover.empty()) {
+    if (Txt::isTxtOrMd(book.path) && Txt::findCompanionCoverImage(book.path).empty()) {
       gridCoverFailures.push_back(book.path);
       book.coverBmpPath.clear();
       return;
     }
-
     showLoadingOnce();
-    if (isTextBook) {
-      epub->setupCacheDir();
-      if (Txt::convertCoverImageToBmp(companionCover, thumbPath, height)) return;
-    } else if (epub->generateThumbBmpFromSource(height)) {
-      return;
-    }
+    if (epub->generateThumbBmpFromSource(height)) return;
   } else if (FsHelpers::hasXtcExtension(book.path)) {
     auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
     if (!xtc) {

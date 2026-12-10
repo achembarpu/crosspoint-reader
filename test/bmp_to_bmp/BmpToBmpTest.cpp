@@ -426,3 +426,5 @@ TEST_F(BmpToBmpTest, UnscaledOneBitGrayPaletteKeepsGray) {
   EXPECT_EQ(level(out, 20, 2), 1);
   EXPECT_EQ(level(out, 20, 61), 3);
 }
+
+}  // namespace
