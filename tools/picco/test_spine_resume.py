@@ -84,7 +84,7 @@ def main() -> None:
     compact = css_cache.read_bytes()
     rule_count = struct.unpack_from("<H", compact, 2)[0]
     style_count = struct.unpack_from("<H", compact, 24)[0]
-    style_size = 88
+    style_size = 93
     styles = [compact[26 + i * style_size:26 + (i + 1) * style_size] for i in range(style_count)]
     pos = 26 + style_count * style_size
     legacy = bytearray(bytes((19, compact[1])) + struct.pack("<H", rule_count))
@@ -102,7 +102,7 @@ def main() -> None:
     section.write_bytes(section_before)
     seed_legacy_progress(progress, b"\1\0\0\0")
     check("css-cache-upgrade", [r"Loaded cache: 1, 0", r"SCREEN:.*BODY.*TOKEN"])
-    if css_cache.read_bytes()[0] != 23 or section.read_bytes() != section_before:
+    if css_cache.read_bytes()[0] != 24 or section.read_bytes() != section_before:
         raise RuntimeError("CSS upgrade failed or replaced the legacy section")
     seed_legacy_progress(progress, b"\0\0\0")
     error_steps = steps[:-2] + ["0:WAIT:SCREEN:.*Saved progress needs.*attention", "400:QUIT"]

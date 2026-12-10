@@ -17,11 +17,14 @@ harness = r'''
 bool fullTone = false;
 int changes = 0;
 struct Display {
+  void setOverlayFullTone(bool enabled) {
 #if FREEINK_DEVICE_EEGO_A4
-  void setOverlayFullTone(bool enabled) { fullTone = enabled; ++changes; }
+    fullTone = enabled; ++changes;
+#else
+    (void)enabled;
 #endif
+  }
 } display;
-namespace BoardConfig { bool isEegoA4() { return false; } }
 void render(bool hasImages, bool imageGrayscale, bool needsTextGrayscale, bool early) {
   const bool pageHasImages = imageGrayscale && hasImages;
 ''' + scope + condition + r'''

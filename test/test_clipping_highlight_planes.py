@@ -147,6 +147,7 @@ struct GfxRenderer {
 
 void check(int width, int height, int orientation, bool lsbPlane) {
   constexpr int STRIP_ROWS = 80;
+  constexpr bool absoluteImageGrayscale = false;
   const int gh = height, gwBytes = width / 8;
   const size_t planeBytes = static_cast<size_t>(gwBytes) * gh;
   std::vector<uint8_t> actual(planeBytes + 32, 0xa5), expected(planeBytes + 32, 0xa5);
