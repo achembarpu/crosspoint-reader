@@ -36,19 +36,17 @@ mise install
 mise run setup
 ```
 
-Setup creates `.venv` with pioarduino and clang-format, keeps PlatformIO
-packages in `.cache/platformio`, and clones the simulator next to this checkout
-if it is missing. It also pins the nested PlatformIO environment used by C3
+Set the workspace's sibling `crosspoint-simulator` checkout to its local
+`test/picco-profile` branch at `9d7c21301ac07e75959b5962135717f4af14cda7`.
+Setup creates `.venv` with pioarduino and clang-format and keeps PlatformIO
+packages in `.cache/platformio`. It also pins the nested PlatformIO environment used by C3
 hybrid builds to the same version without clearing its existing SDK files.
 Installing the pin can adjust its Python dependencies. It refuses an
 unexpected simulator revision or a different existing `platformio.local.ini`;
 inspect those rather than overwriting local work. It writes the upstream macOS
 simulator sample to that ignored local file with paths adjusted to the sibling
 checkout. Run setup and PlatformIO through mise so both use the same core
-directory. On the upstream simulator revision, setup also applies the tracked
-patches to the simulator after checking for conflicting edits. It also upgrades
-the previous local Picco test fix, and accepts the newer local simulator fix
-commit recorded by setup.
+directory.
 Do not run two PlatformIO builds in this checkout simultaneously:
 PlatformIO manages a shared build directory and configuration checksum.
 

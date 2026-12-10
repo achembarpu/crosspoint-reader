@@ -1,21 +1,20 @@
 # CSS and saved-position migration candidate
 
 This candidate binds rebuilt section layouts to the CSS cache that produced them.
-The checked CSS v23 cache carries a fresh 128-bit generation. Before publishing
+The checked CSS v24 cache carries a fresh 128-bit generation. Before publishing
 new EPUB metadata, the reader publishes a distinct pending generation. A restart
 retries CSS extraction rather than using the previous layout for newly indexed
 content. TXT and Markdown use the same generation mechanism. A renderer layout
 revision is also checked; changes to rendering metrics must increment it.
 
-Complete and partial v80 sections have a 70-byte header, including a reserved,
-zeroed shaped-font identity extension. They occupy two separate slots per
-spine item. The old v78/v79 files remain recovery-only, including
-partial files. They are never automatically removed by this candidate, even
+Complete and partial v83 sections add the publisher-font mode to the header
+and occupy two separate `.g2` slots per spine item. The old v78, v79, and v80
+files remain recovery-only, including partial files. They are retained even
 after progress has been upgraded: legacy page-only bookmarks and clipping
 records can still require their layout, and the old records do not contain
 sufficient identity to prove that a particular section is no longer needed.
-The maximum retained section files is two modern and two legacy slots per spine;
-unknown or ambiguous files are retained as well. If no safe modern slot is
+Two current slots can coexist with old layouts carrying unresolved positions.
+Unknown or ambiguous files are retained as well. If no safe current slot is
 available, the reader reports the cache unavailable and keeps saved data.
 
 The reader recovers old page-only progress from an unambiguous v78/v79 layout
