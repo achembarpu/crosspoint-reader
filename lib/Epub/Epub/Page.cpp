@@ -383,6 +383,36 @@ bool Page::serialize(HalFile& file) const {
   return true;
 }
 
+// Recovery only needs to know whether an image precedes the page's text.
+std::unique_ptr<Page> Page::deserializeLeadingContent(HalFile& file, const std::string& cacheRoot) {
+  auto page = makeUniqueNoThrow<Page>();
+  uint16_t count = 0;
+  if (!page || !serialization::tryReadPod(file, count)) return nullptr;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint8_t tag = 0;
+    if (!serialization::tryReadPod(file, tag)) return nullptr;
+    switch (tag) {
+      case TAG_PageLine:
+      case TAG_PageDropCap:
+        return page;
+      case TAG_PageImage: {
+        auto image = PageImage::deserialize(file, cacheRoot);
+        if (!image || !page->elements.tryPushBack(std::move(image))) return nullptr;
+        return page;
+      }
+      case TAG_PageBorderBox:
+        if (!PageBorderBox::deserialize(file)) return nullptr;
+        break;
+      case TAG_PageHorizontalRule:
+        if (!PageHorizontalRule::deserialize(file)) return nullptr;
+        break;
+      default:
+        return nullptr;
+    }
+  }
+  return page;
+}
+
 std::unique_ptr<Page> Page::deserialize(HalFile& file, const std::string& cacheRoot) {
   auto page = makeUniqueNoThrow<Page>();
   if (!page) {

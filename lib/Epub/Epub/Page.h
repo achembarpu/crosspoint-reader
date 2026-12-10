@@ -174,6 +174,7 @@ class Page {
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   bool serialize(HalFile& file) const;
   static std::unique_ptr<Page> deserialize(HalFile& file, const std::string& cacheRoot = {});
+  static std::unique_ptr<Page> deserializeLeadingContent(HalFile& file, const std::string& cacheRoot);
 
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {

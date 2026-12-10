@@ -105,7 +105,7 @@ namespace {
 // v81: Improve justified line breaks and spacing, and fix inline font boundaries.
 // v82: Improve ragged paragraph endings.
 // v83: Separately flag shaped text and omit ruby records on unannotated lines.
-constexpr uint8_t SECTION_FILE_VERSION = 83;
+constexpr uint8_t SECTION_FILE_VERSION = sectionCache::VERSION;
 // A build's slot has version zero until all pages and tables have synced.
 constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // Written when a build is suspended partway (reader exited or device slept mid-build).
@@ -119,7 +119,7 @@ constexpr uint8_t SECTION_FILE_INCOMPLETE_VERSION = 0;
 // format version, so a stale-format partial otherwise passes the header check and
 // only fails (noisily, via the block-decode error path) when a page is loaded.
 // Derived so the pairing can't be forgotten: 0xFE for v28, 0xFD for v29, ...
-constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xFE - (SECTION_FILE_VERSION - 28);
+constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = sectionCache::PARTIAL_VERSION;
 constexpr uint32_t HEADER_SIZE = sectionCache::HEADER_SIZE;
 constexpr char ALTERNATE_SUFFIX[] = ".alt.bin";
 
@@ -1140,7 +1140,7 @@ std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
 // Read a page from the committed file at filePath (finalized section or partial from a
 // previous session). Uses a local handle so it is safe while a build holds the member
 // `file` open on its own slot.
-std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int page, bool legacy) const {
+std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int page, uint8_t version) const {
   HalFile f;
   if (!Storage.openFileForRead("SCT", path, f)) {
     return nullptr;
@@ -1148,8 +1148,9 @@ std::unique_ptr<Page> Section::loadPageAt(const std::string& path, const int pag
 
   uint32_t visibleTextOffset = 0;
   if (!sectionCache::seekToPage(f, static_cast<uint32_t>(page), visibleTextOffset,
-                                legacy ? sectionCache::LEGACY_HEADER_SIZE : HEADER_SIZE)) return nullptr;
-  auto p = Page::deserialize(f, epub->getCachePath());
+                                sectionCache::headerSize(version))) return nullptr;
+  auto p = version == SECTION_FILE_VERSION ? Page::deserialize(f, epub->getCachePath())
+                                          : Page::deserializeLeadingContent(f, epub->getCachePath());
   if (p) {
     p->visibleTextOffset = visibleTextOffset;
   }
@@ -1184,43 +1185,43 @@ std::unique_ptr<Page> Section::loadOldLayoutPage(const ReaderRenderSpec& spec, i
   if (page < 0 || hasUnresolvedBuildFile()) return nullptr;
   using sectionCache::LoadResult;
   const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
-  const std::string paths[] = {legacy,
-                               epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX,
+  const std::string stem = epub->getCachePath() + "/sections/" + std::to_string(spineIndex);
+  const std::string paths[] = {legacy, stem + ALTERNATE_SUFFIX, stem + ".g.bin", stem + ".g.alt.bin",
                                primarySlotPath(), otherSlotPath()};
   const std::string* selected = nullptr;
-  bool selectedLegacy = false;
-  for (size_t i = 0; i < 4; ++i) {
-    const bool legacySlot = i < 2;
-    const auto slot = inspectSlot(paths[i], spec, true, true, true, legacySlot);
-    // A nonempty unrecognized slot may own the saved page; do not guess.
+  uint8_t selectedVersion = SECTION_FILE_VERSION;
+  for (size_t i = 0; i < std::size(paths); ++i) {
+    auto slot = inspectSlot(paths[i], spec, true, true, true, i < 2);
+    if ((i == 2 || i == 3) && slot.result == LoadResult::Rebuild && slot.present && slot.hasData) {
+      HalFile old;
+      if (!Storage.openFileForRead("SCT", paths[i], old)) return nullptr;
+      slot.result = sectionCache::readHeader(old, spec, sectionCache::PREVIOUS_GENERATION_VERSION,
+                                             sectionCache::PREVIOUS_GENERATION_PARTIAL, slot.header, true, true);
+      if (!old.close()) return nullptr;
+    }
+    // A nonempty unrecognized slot may own the saved page.
     if (slot.result == LoadResult::Unavailable || (slot.present && slot.hasData && slot.result != LoadResult::Loaded))
       return nullptr;
     if (slot.result != LoadResult::Loaded) continue;
-    if (!legacySlot && slot.header.version != SECTION_FILE_VERSION &&
-        slot.header.version != SECTION_FILE_PARTIAL_VERSION)
-      return nullptr;
-    if (selected) return nullptr;
+    if (selected || page >= slot.header.pageCount) return nullptr;
     selected = &paths[i];
-    selectedLegacy = legacySlot;
-    if (page >= slot.header.pageCount) return nullptr;
+    selectedVersion = sectionCache::headerSize(slot.header.version) == HEADER_SIZE ? SECTION_FILE_VERSION
+                                                                                   : slot.header.version;
   }
-  return selected ? loadPageAt(*selected, page, selectedLegacy) : nullptr;
+  return selected ? loadPageAt(*selected, page, selectedVersion) : nullptr;
 }
 
 bool Section::hasUnresolvedBuildFile() const {
-  const auto primary = primarySlotPath();
-  const auto backup = makeSectionBackupPath(primary);
+  const std::string stem = epub->getCachePath() + "/sections/" + std::to_string(spineIndex);
   SectionReplacementStorage storage;
-  const auto temporary = primary + ".part";
-  if (!backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
-                  (!storage.definitelyAbsent(backup.get()) || !storage.definitelyAbsent(temporary.c_str()))))
-    return true;
-  const std::string legacy = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin";
-  const auto legacyBackup = makeSectionBackupPath(legacy);
-  const auto legacyTemporary = legacy + ".part";
-  return !legacyBackup || (!storage.definitelyAbsentBoth(legacyBackup.get(), legacyTemporary.c_str()) &&
-                           (!storage.definitelyAbsent(legacyBackup.get()) ||
-                            !storage.definitelyAbsent(legacyTemporary.c_str())));
+  for (const auto& path : {primarySlotPath(), stem + ".g.bin", stem + ".bin"}) {
+    const auto backup = makeSectionBackupPath(path);
+    const auto temporary = path + ".part";
+    if (!backup || (!storage.definitelyAbsentBoth(backup.get(), temporary.c_str()) &&
+                    (!storage.definitelyAbsent(backup.get()) || !storage.definitelyAbsent(temporary.c_str()))))
+      return true;
+  }
+  return false;
 }
 
 bool Section::isSectionDefinitelyAbsent() const {
@@ -1240,7 +1241,9 @@ bool Section::isSectionDefinitelyAbsent() const {
   const std::string legacyPeer = epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ALTERNATE_SUFFIX;
   // A prior v80 slot can still contain the only context for page-only
   // progress even when its CSS generation or renderer revision is stale.
+  const std::string stem = epub->getCachePath() + "/sections/" + std::to_string(spineIndex);
   return noPublishedLayout(legacyPath) && noPublishedLayout(legacyPeer) &&
+         noPublishedLayout(stem + ".g.bin") && noPublishedLayout(stem + ".g.alt.bin") &&
          noPublishedLayout(filePath) && noPublishedLayout(otherSlotPath());
 }
 
