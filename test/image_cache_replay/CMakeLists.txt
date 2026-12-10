@@ -36,6 +36,8 @@ set(image_test_includes
   ${REPO_ROOT}/lib/Epub
   ${REPO_ROOT}/lib/GfxRenderer
   ${REPO_ROOT}/lib/GifSupport
+  ${REPO_ROOT}/lib/ImageCache
+  ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/lib/ImageOps/include
   ${REPO_ROOT}/lib/Serialization)
 

@@ -264,7 +264,8 @@ TEST(XtcDepth, ProbeReadAndSeekFailureAreRetryable) {
     }
     xtc::XtcParser parser;
     EXPECT_EQ(parser.open("/book.xtc"), xtc::XtcError::READ_ERROR);
-    EXPECT_FALSE(parser.isOpen());
+    xtc::PageInfo info{};
+    EXPECT_FALSE(parser.getPageInfo(0, info));
     fake_xtc::failSpecificSeek = false;
     fake_xtc::readsUntilFailure = -1;
     fake_xtc::shortRead = false;

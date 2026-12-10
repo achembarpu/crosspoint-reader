@@ -994,12 +994,6 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     return fetch(order[from], canonical) ? &canonical : nullptr;
   };
 
-  const auto canonicalEntry = [&](const uint16_t titlePosition) -> const StagedEntry* {
-    const uint16_t from = canonicalFrom ? canonicalFrom[titlePosition] : titlePosition;
-    if (from == titlePosition) return &entry;
-    return fetch(order[from], canonical) ? &canonical : nullptr;
-  };
-
   uint32_t nameCursor = 0;
   for (uint16_t i = 0; i < n; i++) {
     serviceBuilder(serviceUnits);

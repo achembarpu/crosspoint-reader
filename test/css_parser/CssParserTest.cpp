@@ -96,7 +96,7 @@ TEST_F(CssParserTest, StreamingChunksPreserveParserStateAndPreviousCacheOnFailur
   EXPECT_EQ(parser.loadFromChunks(produce, &interrupted), CssParser::ParseResult::Error);
   EXPECT_EQ(readCache(), saved);
   HalFile file;
-  ASSERT_TRUE(Storage.openFileForRead("TST", (directory_ / "input.css").string(), file));
+  ASSERT_TRUE(Storage.openFileForRead("TST", (directory_.path() / "input.css").string(), file));
   HalFile::failNextRead = true;
   EXPECT_EQ(parser.loadFromStream(file), CssParser::ParseResult::Error);
   EXPECT_EQ(readCache(), saved);
@@ -390,8 +390,8 @@ TEST_F(CssParserTest, ShortReadyStampIsPreservedRatherThanPromoted) {
 
 TEST_F(CssParserTest, CheckedReceiptRecoversBothRenameBoundaries) {
   for (int boundary = 0; boundary < 2; ++boundary) {
-    fs::remove_all(directory_);
-    fs::create_directories(directory_);
+    fs::remove_all(directory_.path());
+    fs::create_directories(directory_.path());
     CssParser parser(cachePath());
     ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
     ASSERT_TRUE(parser.saveToCache(true));
@@ -449,8 +449,8 @@ TEST_F(CssParserTest, CheckedReceiptRetiresOwnedIncompleteStageButPreservesForei
 
 TEST_F(CssParserTest, CheckedReceiptRecoversInterruptedCleanup) {
   for (int boundary = 0; boundary < 2; ++boundary) {
-    fs::remove_all(directory_);
-    fs::create_directories(directory_);
+    fs::remove_all(directory_.path());
+    fs::create_directories(directory_.path());
     CssParser parser(cachePath());
     ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
     ASSERT_TRUE(parser.saveToCache(true));
@@ -489,8 +489,8 @@ TEST_F(CssParserTest, PendingCssAliasedToLegacySectionCannotBeRemoved) {
   cssCacheTransaction::Generation generation{};
   generation.fill(0x66);
   ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
-  fs::create_directories(directory_ / "sections");
-  const auto section = directory_ / "sections/0.bin";
+  fs::create_directories(directory_.path() / "sections");
+  const auto section = directory_.path() / "sections/0.bin";
   {
     std::ofstream out(section, std::ios::binary);
     const uint8_t prefix[] = {23, 0, 0, 0};
@@ -510,8 +510,8 @@ TEST_F(CssParserTest, PreviousCssAliasedToLegacySectionIsNeverDeleted) {
   ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(parser.saveToCache(true));
   const auto original = readCache();
-  fs::create_directories(directory_ / "sections");
-  const auto section = directory_ / "sections/0.bin";
+  fs::create_directories(directory_.path() / "sections");
+  const auto section = directory_.path() / "sections/0.bin";
   fs::create_hard_link(cacheFile(), section);
   parser.clear();
   ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
@@ -530,7 +530,7 @@ TEST_F(CssParserTest, PreviousCssAliasedToLegacyProgressBackupIsNeverDeleted) {
   ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(parser.saveToCache(true));
   const auto original = readCache();
-  const auto progress = directory_ / "progress.legacy.123456";
+  const auto progress = directory_.path() / "progress.legacy.123456";
   fs::create_hard_link(cacheFile(), progress);
   parser.clear();
   ASSERT_EQ(loadCss(parser, ".replacement { font-style: italic; }"), CssParser::ParseResult::Complete);
@@ -556,12 +556,12 @@ TEST_F(CssParserTest, ZeroLengthFileWithAllocatedAliasedClusterIsPreserved) {
   ASSERT_TRUE(receipt);
   const auto cluster = receipt.firstCluster();
   ASSERT_TRUE(receipt.close());
-  { std::ofstream out(directory_ / "legacy-empty.user", std::ios::binary); }
+  { std::ofstream out(directory_.path() / "legacy-empty.user", std::ios::binary); }
   HalFile::fakeEmptyCluster = cluster;
   EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
   EXPECT_EQ(readCache(), original);
   EXPECT_TRUE(fs::exists(receiptFile()));
-  EXPECT_TRUE(fs::exists(directory_ / "legacy-empty.user"));
+  EXPECT_TRUE(fs::exists(directory_.path() / "legacy-empty.user"));
 }
 
 TEST_F(CssParserTest, ReservedClusterMetadataCannotProveIndependence) {
@@ -572,12 +572,12 @@ TEST_F(CssParserTest, ReservedClusterMetadataCannotProveIndependence) {
   cssCacheTransaction::Generation generation{};
   generation.fill(0x44);
   ASSERT_TRUE(cssCacheTransaction::begin(cachePath(), generation));
-  { std::ofstream out(directory_ / "legacy-empty.user", std::ios::binary); }
+  { std::ofstream out(directory_.path() / "legacy-empty.user", std::ios::binary); }
   HalFile::fakeEmptyCluster = 1;
   EXPECT_EQ(parser.inspectCache(), CssParser::CacheStatus::Unavailable);
   EXPECT_EQ(readCache(), original);
   EXPECT_TRUE(fs::exists(receiptFile()));
-  EXPECT_TRUE(fs::exists(directory_ / "legacy-empty.user"));
+  EXPECT_TRUE(fs::exists(directory_.path() / "legacy-empty.user"));
 }
 
 TEST_F(CssParserTest, ReceiptAliasedToUserFileIsNeverAppended) {
@@ -593,7 +593,7 @@ TEST_F(CssParserTest, ReceiptAliasedToUserFileIsNeverAppended) {
   crc = esp_rom_crc32_le(crc, stage.data() + kCacheHeaderBytes, stage.size() - kCacheHeaderBytes);
   memcpy(stage.data() + kCachePrefixBytes, &crc, sizeof(crc));
   { std::ofstream out(stageFile(), std::ios::binary); out.write(reinterpret_cast<const char*>(stage.data()), stage.size()); }
-  const auto userFile = directory_ / "legacy.user";
+  const auto userFile = directory_.path() / "legacy.user";
   fs::create_hard_link(receiptFile(), userFile);
   std::ifstream beforeFile(userFile, std::ios::binary);
   const std::vector<uint8_t> before{std::istreambuf_iterator<char>(beforeFile), {}};
@@ -625,15 +625,15 @@ TEST_F(CssParserTest, UnknownCacheDirectoryIsPreservedDuringCssRebuild) {
   CssParser parser(cachePath());
   ASSERT_EQ(loadCss(parser, ".original { font-weight: bold; }"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(parser.saveToCache(true));
-  fs::create_directories(directory_ / "future-font-cache");
-  fs::create_directories(directory_ / "sections/future-layout");
-  { std::ofstream out(directory_ / "sections/future-layout/user-data"); out << "nested"; }
-  const auto artifact = directory_ / "future-font-cache/user-data";
+  fs::create_directories(directory_.path() / "future-font-cache");
+  fs::create_directories(directory_.path() / "sections/future-layout");
+  { std::ofstream out(directory_.path() / "sections/future-layout/user-data"); out << "nested"; }
+  const auto artifact = directory_.path() / "future-font-cache/user-data";
   { std::ofstream out(artifact); out << "untouched"; }
   ASSERT_TRUE(parser.saveToCache(true));
   std::ifstream in(artifact);
   EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "untouched");
-  std::ifstream nested(directory_ / "sections/future-layout/user-data");
+  std::ifstream nested(directory_.path() / "sections/future-layout/user-data");
   EXPECT_EQ(std::string(std::istreambuf_iterator<char>(nested), {}), "nested");
 }
 
