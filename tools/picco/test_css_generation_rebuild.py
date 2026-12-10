@@ -25,7 +25,7 @@ def rewrite(source: Path, destination: Path, broken: bool) -> None:
 
 def token(path: Path) -> bytes:
     data = path.read_bytes()
-    if len(data) < 24 or data[0] != 23 or not any(data[4:20]):
+    if len(data) < 24 or data[0] != 24 or not any(data[4:20]):
         raise RuntimeError("invalid CSS generation")
     return data[4:20]
 

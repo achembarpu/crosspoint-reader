@@ -68,7 +68,7 @@ def main() -> None:
         modern_sd = root / label / "sd"
         shutil.copytree(source_sd, modern_sd)
         modern_cache, = (modern_sd / ".crosspoint").glob("epub_*")
-        old_modern = bytearray(published_section(modern_cache, 0).read_bytes())
+        old_modern = bytearray(legacy_section_bytes(published_section(modern_cache, 0).read_bytes(), 80))
         old_modern[38] = 1
         for generated in (modern_cache / "sections").glob("0.g*.bin"):
             generated.unlink()
@@ -105,7 +105,7 @@ def main() -> None:
     ambiguous_sd = root / "v80-image-zero-ambiguous/sd"
     shutil.copytree(first_sd, ambiguous_sd)
     ambiguous_cache, = (ambiguous_sd / ".crosspoint").glob("epub_*")
-    image_layout = bytearray(published_section(ambiguous_cache, 0).read_bytes())
+    image_layout = bytearray(legacy_section_bytes(published_section(ambiguous_cache, 0).read_bytes(), 80))
     image_layout[38] = 1
     for generated in (ambiguous_cache / "sections").glob("0.g*.bin"):
         generated.unlink()

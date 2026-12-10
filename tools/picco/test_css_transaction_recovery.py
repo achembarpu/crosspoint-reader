@@ -79,7 +79,7 @@ def main():
             continue
         smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*2/5", "1000:QUIT"], [], [])
         css = (cache / "css_rules.cache").read_bytes()
-        if css[0] != 23 or css[4:20] == old_generation:
+        if css[0] != 24 or css[4:20] == old_generation:
             raise RuntimeError(f"{name}: restarted with stale CSS generation")
         if read_saved_progress(cache / "progress.bin")[6:10] != saved[6:10]:
             raise RuntimeError(f"{name}: saved source offset changed")

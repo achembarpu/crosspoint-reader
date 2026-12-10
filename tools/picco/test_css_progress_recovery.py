@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from progress_fixture import read_saved_progress, seed_legacy_progress
-from section_fixture import legacy_section_bytes, published_section
+from section_fixture import SECTION_VERSION, legacy_section_bytes, published_section
 from smoke import ARTIFACTS, run_scenario
 
 
@@ -50,8 +50,8 @@ def main() -> None:
     source_cache, = (source_sd / ".crosspoint").glob("epub_*")
     saved = read_saved_progress(source_cache / "progress.bin")
     section_bytes = published_section(source_cache, 0).read_bytes()
-    if not section_bytes or section_bytes[0] != 80:
-        raise RuntimeError("source did not produce the expected version 80 section")
+    if not section_bytes or section_bytes[0] != SECTION_VERSION:
+        raise RuntimeError("source did not produce the current section version")
     before = Image.open(root / "source/before.bmp").convert("1").crop((0, 0, 480, 760))
 
     for version, partial in ((78, False), (79, False), (78, True), (79, True),
@@ -64,7 +64,7 @@ def main() -> None:
             for generated in (cache / "sections").glob("0.g*.bin"):
                 generated.unlink()
             section = cache / ("sections/0.g.bin" if version == 80 else "sections/0.bin")
-            old = bytearray(section_bytes if version == 80 else legacy_section_bytes(section_bytes, version))
+            old = bytearray(legacy_section_bytes(section_bytes, version))
             if version == 80:
                 old[38] = 1  # Layout revision before vector style selection.
             old[0] = 0xfe - (version - 28) if partial else version
@@ -110,7 +110,7 @@ def main() -> None:
         cache, = (sd / ".crosspoint").glob("epub_*")
         for generated in (cache / "sections").glob("0.g*.bin"):
             generated.unlink()
-        old = bytearray(section_bytes)
+        old = bytearray(legacy_section_bytes(section_bytes, 80))
         old[38] = 1
         primary = cache / "sections/0.g.bin"
         peer = cache / "sections/0.g.alt.bin"

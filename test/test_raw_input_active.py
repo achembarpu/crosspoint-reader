@@ -9,8 +9,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 source = (root / "lib/hal/HalGPIO.cpp").read_text()
 probe = "bool HalGPIO::rawInputActive()" + source.split("bool HalGPIO::rawInputActive()", 1)[1].split(
-    "\n#if FREEINK_DEVICE_PICCO", 1
-)[0]
+    "\n}", 1
+)[0] + "\n}"
 
 program = r"""
 #include <cassert>

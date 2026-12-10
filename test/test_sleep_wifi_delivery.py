@@ -7,15 +7,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "src/main.cpp").read_text()
-method = "static void deliverSleepPluginEvents(const bool allowNetwork) {" + source.split(
-    "static void deliverSleepPluginEvents(const bool allowNetwork) {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+start = source.index("static bool sleepJoinFailed")
+end = source.index("\n}\n", source.index("static void deliverSleepPluginEvents", start)) + 3
+method = source[start:end]
 harness = r'''
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
 #define LOG_DBG(...) ((void)0)
+#define LOG_INF(...) ((void)0)
 struct WifiCredential { std::string ssid, password; };
 struct Store {
   std::vector<WifiCredential> credentials;
@@ -52,12 +55,27 @@ bool wants = true;
 int emitted = 0, drained = 0;
 void emit(Event, Var*, size_t) { ++emitted; }
 bool wantsConnectAny() { return wants; }
-void drain(int*) { ++drained; }
+struct DrainLimits { int attempts, ms; };
+void drain(int*, int, DrainLimits) { ++drained; }
 }
-struct { int percent = 100; int getBatteryPercentage() const { return percent; } } powerManager;
-constexpr int STR_CONNECTING_SAVED_WIFI = 0;
+struct { int percent = 100; bool readBatteryPercentage(uint16_t& value) const { value = percent; return true; } } powerManager;
+constexpr int STR_LOADING_POPUP = 0;
 const char* tr(int) { return "Connecting"; }
 struct { void drawPopup(int&, const char*) {} } GUI;
+constexpr int WIFI_STA = 0, WIFI_ALL_CHANNEL_SCAN = 0, WIFI_CONNECT_AP_BY_SIGNAL = 0;
+struct Wifi {
+  std::vector<std::pair<std::string, int>> nearby;
+  void mode(int) {}
+  void persistent(bool) {}
+  void setScanMethod(int) {}
+  void setSortMethod(int) {}
+  void setSleep(bool) {}
+  int scanNetworks() const { return nearby.size(); }
+  void scanDelete() {}
+  const std::string& SSID(int i) const { return nearby[i].first; }
+  int RSSI(int i) const { return nearby[i].second; }
+  int status() const { return 0; }
+} WiFi;
 enum class WifiConnectionOutcome { Pending, Connected, Failed };
 namespace wifi {
 bool ready = false;
@@ -71,7 +89,9 @@ struct Join {
   WifiConnectionOutcome poll(const char* ssid, uint32_t limit) {
     assert(selected == ssid);
     timeout = limit;
-    return ++polls == 1 ? WifiConnectionOutcome::Pending : final;
+    if (++polls == 1) return WifiConnectionOutcome::Pending;
+    ready = final == WifiConnectionOutcome::Connected;
+    return final;
   }
 };
 void cancelJoin() { ++cancelled; }
@@ -82,6 +102,8 @@ void delay(int ms) { assert(ms == 100); ++delays; }
 ''' + method + r'''
 void reset() {
   WIFI_STORE = {};
+  WiFi = {};
+  sleepJoinFailed = false;
   activityManager = {};
   pluginevents::wants = true; pluginevents::emitted = pluginevents::drained = 0;
   powerManager.percent = 100;
@@ -111,13 +133,14 @@ int main() {
   deliverSleepPluginEvents(true);
   assert(wifi::starts == 1 && pluginevents::drained == 1);
   reset(); WIFI_STORE.credentials = {{"one", "a"}, {"preferred", "b"}}; WIFI_STORE.last = "preferred";
+  WiFi.nearby = {{"one", -20}, {"preferred", -80}};
   deliverSleepPluginEvents(true);
   assert(wifi::selected == "preferred" && WIFI_STORE.indexed == 0 && pluginevents::drained == 1);
   reset(); WIFI_STORE.credentials = {{"one", "a"}, {"two", "b"}}; WIFI_STORE.last = "missing";
   deliverSleepPluginEvents(true);
   assert(WIFI_STORE.loads == 1 && WIFI_STORE.indexed == 0 && wifi::starts == 0);
   reset(); deliverSleepPluginEvents(true);
-  assert(WIFI_STORE.loads == 1 && WIFI_STORE.indexed == 0 && wifi::starts == 0);
+  assert(WIFI_STORE.loads == 1 && WIFI_STORE.indexed == 1 && wifi::starts == 0);
   reset(); WIFI_STORE.credentials = {{"only", "secret"}}; wifi::final = WifiConnectionOutcome::Failed;
   deliverSleepPluginEvents(true);
   assert(wifi::starts == 1 && wifi::cancelled == 1 && pluginevents::drained == 0 && trustedtime::calls == 0);

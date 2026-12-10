@@ -76,7 +76,6 @@ struct CrossPointSettings {
   uint16_t getPowerButtonDuration() const { return shortPwrBtn == SLEEP ? 10 : 400; }
   int vibration = VIBRATION_OFF, hapticIntensity = 0;
   int homeButtonTapAction = 0, homeButtonDoubleTapAction = 0, homeButtonLongPressAction = 0;
-  unsigned getPowerButtonDuration() const { return 400; }
 } SETTINGS;
 struct HalHaptics {
   static void feedback(bool, bool, int) {}
@@ -428,6 +427,7 @@ void enterDeepSleep() { slept = true; }
 void dispatchSleep(MappedInputManager& mappedInputManager, HalGPIO& gpio,
                    bool powerDoubleClickEnabled, unsigned long allowSleepAt,
                    unsigned long loopStartTime = millis()) {
+  const bool sleepAllowed = true;
   slept = forwardedRelease = false;
   if (mappedInputManager.wasPowerReleaseConsumed()) {
 """ + release_guard + "  const bool awaitingClickWindow =" + sleep_dispatch + r"""

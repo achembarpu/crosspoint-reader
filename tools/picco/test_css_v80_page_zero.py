@@ -7,7 +7,7 @@ from pathlib import Path
 
 import smoke
 from progress_fixture import read_saved_progress, seed_legacy_progress
-from section_fixture import published_section
+from section_fixture import legacy_section_bytes, published_section
 from test_css_progress_recovery import separate_simulated_cluster
 
 
@@ -24,14 +24,13 @@ def main():
         shutil.copytree(source_sd, sd)
         cache, = (sd / ".crosspoint").glob("epub_*")
         old = published_section(cache, 0)
-        old_bytes = old.read_bytes()
-        if not old_bytes or old_bytes[0] != 80:
-            raise RuntimeError("fixture did not publish a v80 layout")
+        old_bytes = legacy_section_bytes(old.read_bytes(), 80)
         target = cache / "sections" / ("0.g.bin" if slot == "primary" else "0.g.alt.bin")
         if old != target:
             if target.exists():
                 raise RuntimeError("unexpected second published slot")
-            old.rename(target)
+            old.unlink()
+        target.write_bytes(old_bytes)
         progress = bytes(4)  # Legacy four-byte spine 0 / page 0.
         seed_legacy_progress(cache / "progress.bin", progress)
         css = cache / "css_rules.cache"

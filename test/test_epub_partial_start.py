@@ -14,11 +14,11 @@ reader_loop = source.split("void EpubReaderActivity::loop() {", 1)[1].split(
 assert reader_loop.index("ReaderUtils::detectPageTurn(mappedInput)") < reader_loop.index("// At the watermark")
 assert reader_loop.index("if (!prevTriggered && !nextTriggered)") < reader_loop.index("// At the watermark")
 start = source.index("    {\n      RenderLock lock(RenderLock::Mode::Try);\n      // At the watermark")
-end = source.index("\n#if FREEINK_DEVICE_PICCO\n    idleRasterTick();", start)
+end = source.index("\n    if (!backgroundBuildTick())", start)
 start_build = source[start:end]
 start = source.index("bool EpubReaderActivity::pageTurn(bool isForwardTurn) {")
 end = source.index("\nbool EpubReaderActivity::skipPages(", start)
-page_turn = source[start:end].replace("EpubReaderActivity::", "TurnReader::", 1)
+page_turn = source[start:end].replace("EpubReaderActivity::", "TurnReader::")
 
 program = r"""
 #include <cassert>
@@ -61,9 +61,9 @@ struct TurnReader {
   int currentSpineIndex = 1, nextPageNumber = 0;
   unsigned long lastPageTurnTime = 0;
   std::optional<uint16_t> pendingPageJump;
-  std::atomic<bool> idlePrewarmBackward{false};
   void clearDeferredReposition() {}
   bool pageTurn(bool);
+  bool pageTurnLocked(bool);
 };
 """ + page_turn + r"""
 int main() {
@@ -91,7 +91,6 @@ int main() {
   TurnReader partial{std::make_unique<Section>(), &epub, 1, 0, 0, std::nullopt};
   partial.section->currentPage = 34;
   assert(partial.pageTurn(true));
-  assert(!partial.idlePrewarmBackward.load());
   assert(partial.section && partial.section->currentPage == 35 && partial.currentSpineIndex == 1);
   TurnReader complete{std::make_unique<Section>(), &epub, 1, 0, 0, std::nullopt};
   complete.section->partial = false;

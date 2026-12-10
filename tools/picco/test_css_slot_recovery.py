@@ -31,8 +31,8 @@ def main() -> None:
         generated.unlink()
     old = cache / "sections/0.bin"
     old.write_bytes(legacy)
-    first = cache / "sections/0.g.bin"
-    second = cache / "sections/0.g.alt.bin"
+    first = cache / "sections/0.g2.bin"
+    second = cache / "sections/0.g2.alt.bin"
     first.write_bytes(b"unknown primary recovery data")
     second.write_bytes(b"unknown alternate recovery data")
     seed_legacy_progress(cache / "progress.bin", saved[:6])
@@ -62,7 +62,7 @@ def main() -> None:
         sd = root / name / "sd"
         shutil.copytree(source_sd, sd)
         cache, = (sd / ".crosspoint").glob("epub_*")
-        artifact = cache / ("sections/0.g.bin" + suffix)
+        artifact = cache / ("sections/0.g2.bin" + suffix)
         artifact.write_bytes(b"foreign section recovery artifact")
         css = cache / "css_rules.cache"
         damaged = bytearray(css.read_bytes())
@@ -85,16 +85,16 @@ def main() -> None:
         for generated in (cache / "sections").glob("0.g*.bin"):
             generated.unlink()
         partial = bytearray(original)
-        partial[0] = 202
+        partial[0] = 199
         partial.extend(struct.pack("<II", 1, 1))
-        first = cache / "sections/0.g.bin"
-        second = cache / "sections/0.g.alt.bin"
+        first = cache / "sections/0.g2.bin"
+        second = cache / "sections/0.g2.alt.bin"
         partial_path, unreadable_path = (first, second) if partial_primary else (second, first)
         partial_path.write_bytes(partial)
-        unreadable_path.write_bytes(bytes([80]))
+        unreadable_path.write_bytes(bytes([83]))
         prior = read_saved_progress(cache / "progress.bin")
         smoke.run_scenario(root, name, enter + ["0:WAIT:SCREEN:.*(?:Reading cache unavailable|Page load error)", "1000:QUIT"], [], [])
-        if partial_path.read_bytes() != partial or unreadable_path.read_bytes() != bytes([80]):
+        if partial_path.read_bytes() != partial or unreadable_path.read_bytes() != bytes([83]):
             raise RuntimeError(f"{name}: ambiguous peer was changed")
         if read_saved_progress(cache / "progress.bin") != prior:
             raise RuntimeError(f"{name}: saved progress changed")
