@@ -34,7 +34,7 @@ const std::string manifest = R"({"events":{"sleep.enter":{"request":{"url":"http
 const std::string grant =
     R"({"token":{"file":"token.json"},"auth":{"type":"password","request":{"url":"https://example.test/auth"}},"events":{"sleep.enter":{"request":{"url":"https://example.test/frame"}}}})";
 const std::string download =
-    R"({"events":{"sleep.enter":{"download":{"url":"https://example.test/frame","dest":"/frame.dat"}}}})";
+    R"({"events":{"sleep.enter":{"download":{"url":"https://example.test/frame","dest":"/plugins/a/frame.dat"}}}})";
 
 void setup(const std::vector<std::string>& names, const std::string& deviceJson, const std::string& outbox) {
   Storage.files.clear();
@@ -178,12 +178,12 @@ TEST(PluginDrainBudget, ReplayAfterLostResponseKeepsId) {
 
 TEST(PluginDrainBudget, CancelDuringDownloadKeepsPreviousFile) {
   setup({"a"}, download, line);
-  Storage.files["/frame.dat"] = "previous bytes";
+  Storage.files["/plugins/a/frame.dat"] = "previous bytes";
   SecureHttpClient::replies = {{200, "partial replacement", 5000}};
   pluginevents::drain(nullptr, 4, {4, 5000});
-  EXPECT_EQ(Storage.files["/frame.dat"], "previous bytes");
-  EXPECT_FALSE(Storage.exists("/frame.dat.part"));
-  EXPECT_FALSE(Storage.exists("/frame.dat.bak"));
+  EXPECT_EQ(Storage.files["/plugins/a/frame.dat"], "previous bytes");
+  EXPECT_FALSE(Storage.exists("/plugins/a/frame.dat.tmp"));
+  EXPECT_FALSE(Storage.exists("/plugins/a/frame.dat.bak"));
   EXPECT_EQ(Storage.files["/plugins/a/events.jsonl"], line);
 }
 
@@ -197,11 +197,11 @@ TEST(PluginDrainBudget, CancelDuringResponseBodyKeepsQueue) {
 
 TEST(PluginDrainBudget, CompletedDownloadIsKeptAfterDeadline) {
   setup({"a"}, download, line);
-  Storage.files["/frame.dat"] = "previous bytes";
+  Storage.files["/plugins/a/frame.dat"] = "previous bytes";
   SecureHttpClient::replies = {{200, "replacement", 1, 5000, false}};
   pluginevents::drain(nullptr, 4, {4, 5000});
-  EXPECT_EQ(Storage.files["/frame.dat"], "replacement");
-  EXPECT_FALSE(Storage.exists("/frame.dat.part"));
+  EXPECT_EQ(Storage.files["/plugins/a/frame.dat"], "replacement");
+  EXPECT_FALSE(Storage.exists("/plugins/a/frame.dat.tmp"));
   EXPECT_FALSE(Storage.exists("/plugins/a/events.jsonl"));
 }
 
@@ -215,10 +215,10 @@ TEST(PluginDrainBudget, CompletedRequestIsKeptAfterDeadline) {
 
 TEST(PluginDrainBudget, DownloadOnLastSlotCommits) {
   setup({"a"}, download, line);
-  Storage.files["/frame.dat"] = "previous bytes";
+  Storage.files["/plugins/a/frame.dat"] = "previous bytes";
   SecureHttpClient::replies = {{200, "replacement", 1}};
   pluginevents::drain(nullptr, 4, {1, 5000});
-  EXPECT_EQ(Storage.files["/frame.dat"], "replacement");
+  EXPECT_EQ(Storage.files["/plugins/a/frame.dat"], "replacement");
   EXPECT_FALSE(Storage.exists("/plugins/a/events.jsonl"));
 }
 

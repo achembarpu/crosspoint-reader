@@ -1298,7 +1298,7 @@ TEST_F(CssParserTest, CompactCacheInspectionRejectsInvalidReferencesAndAdjacentR
   const auto original = readCache();
   uint16_t styleCount = 0;
   memcpy(&styleCount, original.data() + kCacheHeaderBytes, sizeof(styleCount));
-  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 13 + sizeof(uint32_t);
+  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 14 + sizeof(uint32_t) + sizeof(uint32_t);
   const size_t firstRule = kCacheHeaderBytes + sizeof(styleCount) + styleCount * styleBytes;
   uint16_t length = 0;
   memcpy(&length, original.data() + firstRule, sizeof(length));
@@ -1349,7 +1349,7 @@ TEST_F(CssParserTest, UpgradesPreviousCacheWithoutChangingRules) {
   uint16_t ruleCount = 0, styleCount = 0;
   memcpy(&ruleCount, compact.data() + 2, sizeof(ruleCount));
   memcpy(&styleCount, compact.data() + kCacheHeaderBytes, sizeof(styleCount));
-  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 13 + sizeof(uint32_t);
+  constexpr size_t styleBytes = 5 + kStyleLengthFieldCount * kStyleLengthBytes + 6 + 14 + sizeof(uint32_t) + sizeof(uint32_t);
   std::vector<uint8_t> legacy = {19, compact[1], compact[2], compact[3]};
   size_t pos = kCacheHeaderBytes + sizeof(styleCount) + styleCount * styleBytes;
   for (uint16_t i = 0; i < ruleCount; ++i) {
