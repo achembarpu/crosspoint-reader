@@ -152,10 +152,30 @@ int shortLastLinePenalty(const int pageWidth, const int lineWidth) {
   return penalty > MAX_COST ? MAX_COST : static_cast<int>(penalty);
 }
 
-int computeJustifyExtra(const int spareSpace, const size_t gapCount, const int maxExtra) {
-  if (gapCount < MIN_JUSTIFY_GAPS || spareSpace <= 0) return 0;
-  // Keep unusually short lines readable, even when they cannot reach both margins.
-  return std::min(spareSpace / static_cast<int>(gapCount), std::max(0, maxExtra));
+struct GapExpansion {
+  int each = 0;
+  size_t remainder = 0;
+  size_t count = 0;
+  size_t error = 0;
+
+  int next() {
+    if (count == 0) return 0;
+    error += remainder;
+    if (error >= count) {
+      error -= count;
+      return each + 1;
+    }
+    return each;
+  }
+
+  int total() const { return each * static_cast<int>(count) + static_cast<int>(remainder); }
+};
+
+GapExpansion computeGapExpansion(const int spareSpace, const size_t gapCount, const int maxExtra) {
+  if (gapCount < MIN_JUSTIFY_GAPS || spareSpace <= 0) return {};
+  const int each = std::min(spareSpace / static_cast<int>(gapCount), std::max(0, maxExtra));
+  const size_t remainder = each < maxExtra ? static_cast<size_t>(spareSpace % static_cast<int>(gapCount)) : 0;
+  return {each, remainder, gapCount, 0};
 }
 
 // Removes every soft hyphen in-place so rendered glyphs match measured widths.
@@ -1274,15 +1294,8 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
           if (cacheable && gapIndex[slot] == j) {
             gap = gapValue[slot];
           } else {
-            if (continuesVec[j]) {
-              // Attached and breakable-attached boundaries both use kerning.
-              gap = renderer.getKerning(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
-                                        getWordStyleAt(j - 1), blockStyle.characterSpacing);
-            } else {
-              gap = scaleSpace(renderer.getSpaceAdvance(fontId, lastCodepoint(wordAt(j - 1)), firstCodepoint(wordAt(j)),
-                                                        getWordStyleAt(j - 1)),
-                               wordSpacingPercent);
-            }
+            gap = boundaryAdvance(renderer, fontId, j - 1, j, wordAt(j - 1), wordAt(j), getWordStyleAt(j - 1),
+                                  continuesVec[j], noSpaceBeforeVec[j]);
             if (cacheable && gap >= std::numeric_limits<int16_t>::min() && gap <= std::numeric_limits<int16_t>::max()) {
               gapIndex[slot] = static_cast<uint16_t>(j);
               gapValue[slot] = static_cast<int16_t>(gap);
@@ -1324,6 +1337,10 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
       } else {
         const int remainingSpace = effectivePageWidth - currlen - extraEndOffset;
         long long cost_ll = static_cast<long long>(remainingSpace) * remainingSpace;
+        if (blockStyle.alignment == CssTextAlign::Justify && stretchableGaps == 0) {
+          // A one-word line cannot reach both margins; avoid it when a reasonable break exists.
+          cost_ll *= 16;
+        }
         if (justify && stretchableGaps > 0) {
           // Score the gaps actually drawn and the remaining ragged edge together.
           const long long gaps = static_cast<long long>(stretchableGaps);
@@ -1334,7 +1351,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
           cost_ll = ragged * ragged + stretchPenalty * (gaps * extra * extra +
                                                         static_cast<long long>(expansion.remainder) * (2 * extra + 1));
         }
-        cost_ll += dp[j + 1];
+        cost_ll = std::min<long long>(cost_ll >> costShift, costBudget) + dp[j + 1];
 
         if (cost_ll > MAX_COST) {
           cost = MAX_COST;
@@ -1709,7 +1726,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
           ? justifyExtraLimit(scaleSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent),
                               effectiveAlignment)
           : 0;
-  const int justifyExtra = justifyLine ? computeJustifyExtra(spareSpace, actualGapCount, maxJustifyExtra) : 0;
+  auto expansion = justifyLine ? computeGapExpansion(spareSpace, actualGapCount, maxJustifyExtra) : GapExpansion{};
 
   // BiDi processing: reorder words with UAX#9 in full-line context.
   visualOrderScratch.clear();
@@ -1772,12 +1789,10 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
     const int reorderedSpare =
         effectivePageWidth - extraStartOffset - extraEndOffset - reorderedWordWidthSum - reorderedNaturalGaps;
-    const int reorderedJustifyExtra =
-        justifyLine ? computeJustifyExtra(reorderedSpare, reorderedGapCount, maxJustifyExtra) : 0;
+    auto reorderedExpansion =
+        justifyLine ? computeGapExpansion(reorderedSpare, reorderedGapCount, maxJustifyExtra) : GapExpansion{};
 
-    const int justifyContribution = (cssIsJustified(effectiveAlignment) && !isLastLine)
-                                        ? reorderedJustifyExtra * static_cast<int>(reorderedGapCount)
-                                        : 0;
+    const int justifyContribution = reorderedExpansion.total();
     const int contentWidth = reorderedWordWidthSum + reorderedNaturalGaps + justifyContribution;
 
     int xpos = 0;

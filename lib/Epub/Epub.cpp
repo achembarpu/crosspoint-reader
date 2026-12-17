@@ -1,6 +1,7 @@
 #include "Epub.h"
 
 #include <Bitmap.h>
+#include <BitmapHelpers.h>
 #include <CheckedImageFile.h>
 #include <FsHelpers.h>
 #include <GifImageLayout.h>
@@ -405,9 +406,13 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
 
     // Feed the bounded parser directly from ZIP/decryption output. No
     // scratch file is left behind if extraction is interrupted.
-    struct CssSource { const Epub* epub; const std::string* path; } context{this, &cssPath};
+    struct CssSource {
+      const Epub* epub;
+      const std::string* path;
+    } context{this, &cssPath};
     const size_t cssDirEnd = cssPath.find_last_of('/');
-    const auto cssDir = cssDirEnd == std::string::npos ? std::string_view{} : std::string_view(cssPath).substr(0, cssDirEnd + 1);
+    const auto cssDir =
+        cssDirEnd == std::string::npos ? std::string_view{} : std::string_view(cssPath).substr(0, cssDirEnd + 1);
     const CssParser::ParseResult streamResult = cssParser->loadFromChunks(
         [](void* raw, CssParser::ChunkConsumer consume, void* consumerContext) {
           class Sink final : public Print {
@@ -417,13 +422,15 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
             size_t write(const uint8_t* bytes, size_t count) override {
               return consume_(context_, bytes, count) ? count : 0;
             }
+
            private:
             CssParser::ChunkConsumer consume_;
             void* context_;
           } sink(consume, consumerContext);
           const auto& source = *static_cast<CssSource*>(raw);
           return source.epub->readItemContentsToStream(*source.path, sink, 1024);
-        }, &context, cssDir);
+        },
+        &context, cssDir);
     if (streamResult == CssParser::ParseResult::Error) {
       parseResult = CssParser::ParseResult::Error;
     } else if (streamResult == CssParser::ParseResult::Partial && parseResult == CssParser::ParseResult::Complete) {
@@ -510,7 +517,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   const auto ensureTextGeneration = [this, skipLoadingCss](bool rotate) {
     if (skipLoadingCss) return true;
     if (!Storage.exists(cachePath.c_str()) &&
-        (!Storage.isPathDefinitelyAbsent(cachePath) || !Storage.mkdir(cachePath.c_str()))) return false;
+        (!Storage.isPathDefinitelyAbsent(cachePath) || !Storage.mkdir(cachePath.c_str())))
+      return false;
     const auto status = cssParser->inspectCache();
     if (status == CssParser::CacheStatus::Unavailable || status == CssParser::CacheStatus::LowMemory) return false;
     if (!rotate && status == CssParser::CacheStatus::Complete && cssParser->getValidatedGeneration(cssGeneration)) {
@@ -559,7 +567,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
           if (!cssParser->saveToCache(true)) LOG_ERR("EBP", "CSS cache upgrade deferred");
           effectiveStatus = CssParser::CacheStatus::Complete;
         } else {
-          effectiveStatus = result == CssParser::CacheLoadResult::LowMemory ? CssParser::CacheStatus::LowMemory
+          effectiveStatus = result == CssParser::CacheLoadResult::LowMemory     ? CssParser::CacheStatus::LowMemory
                             : result == CssParser::CacheLoadResult::Unavailable ? CssParser::CacheStatus::Unavailable
                                                                                 : CssParser::CacheStatus::Invalid;
         }
@@ -632,7 +640,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // This is required even for metadata-only callers that skip CSS parsing.
   const auto previousCssStatus = cssParser->inspectCache();
   if (previousCssStatus == CssParser::CacheStatus::Unavailable ||
-      previousCssStatus == CssParser::CacheStatus::LowMemory) return false;
+      previousCssStatus == CssParser::CacheStatus::LowMemory)
+    return false;
   cssParser->clear();
   if (!cssParser->saveToCache(false, true)) return false;
 
@@ -871,8 +880,9 @@ const std::string& Epub::getLanguage() const {
 }
 
 std::string Epub::getCoverBmpPath(bool cropped, bool originalThresholds) const {
-  const auto coverFileName =
-      std::string("cover") + (originalThresholds ? "_original_v2" : "_legacy_v3") + (cropped ? "_crop" : "");
+  const auto coverFileName = std::string("cover") +
+                             (originalThresholds ? std::string("_original_v2") + panelGrayLevelsTag() : "_legacy_v3") +
+                             (cropped ? "_crop" : "");
   return cachePath + "/" + coverFileName + ".bmp";
 }
 

@@ -208,7 +208,7 @@ class SettingsActivity final : public UiListActivity {
   bool quickResumeTimeoutAutoEnabled = false;
 
   OptionPopup optionPopup;
-  bool redrawFontPopupBackground = false;
+  bool redrawPopupBackground = false;
 #if FREEINK_DEVICE_PICCO
   bool recoveryRequested = false;
 #endif

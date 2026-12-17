@@ -33,7 +33,7 @@ class Epub {
   std::string filepath;
   // the base path for items in the EPUB file
   std::string contentBasePath;
-  // Cache key based on filepath, source size, and modification time.
+  // Cache key based on the book path.
   std::string cachePath;
   // Spine and TOC cache
   std::unique_ptr<BookMetadataCache> bookMetadataCache;
@@ -62,12 +62,6 @@ class Epub {
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
 
  public:
-  // Computes the cache key only; never creates or moves a cache folder.
-  // identityRead reports whether the size and date came from the book.
-  static std::string makeCachePath(const std::string& filepath, const std::string& cacheDir,
-                                   const std::string& identitySourcePath, bool* identityRead = nullptr);
-  // Cache of the book now at filepath. Moves its path-only cache from older firmware to the new key.
-  static std::string findCachePath(const std::string& filepath, const std::string& cacheDir);
   explicit Epub(std::string filepath, const std::string& cacheDir);
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }

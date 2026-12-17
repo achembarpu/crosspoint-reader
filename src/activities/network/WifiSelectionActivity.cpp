@@ -179,7 +179,13 @@ void WifiSelectionActivity::startWifiScan(const bool autoScan) {
   requestUpdate();
 
   wifi::enableStation();
-  WiFi.scanNetworks(true);
+  scanRetriesLeft = SCAN_RETRIES;
+  requestScan();
+}
+
+void WifiSelectionActivity::requestScan() {
+  scanRequestedAt = millis();
+  WiFi.scanNetworks(true);  // true = async scan
 }
 
 void WifiSelectionActivity::processWifiScanResults() {
@@ -491,7 +497,10 @@ void WifiSelectionActivity::checkConnectionStatus() {
     return;
   }
 
-  const auto outcome = join.poll(selectedSSID.c_str());
+  const bool laterAutoAttempt = autoConnecting && autoAttemptedSsids.size() > 1;
+  constexpr uint32_t laterAutoTimeoutMs = 7000;
+  const auto outcome =
+      join.poll(selectedSSID.c_str(), laterAutoAttempt ? laterAutoTimeoutMs : WIFI_CONNECTION_TIMEOUT_MS);
 
   if (outcome == WifiConnectionOutcome::Connected) {
     // Successfully connected

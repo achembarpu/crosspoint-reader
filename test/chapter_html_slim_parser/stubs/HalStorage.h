@@ -11,6 +11,7 @@
 
 namespace HalFileTest {
 inline bool failNextWrite = false;
+inline size_t maxNextWrite = SIZE_MAX;
 inline int writesBeforeFailure = -1;
 inline int writesBeforeShort = -1;
 inline bool failNextClose = false;
@@ -101,7 +102,9 @@ class HalFile {
       return file_ && count ? std::fwrite(buffer, 1, count - 1, file_) : 0;
     }
     if (HalFileTest::writesBeforeShort > 0) --HalFileTest::writesBeforeShort;
-    const size_t allowed = count < writeBytesLeft_ ? count : writeBytesLeft_;
+    const size_t capped = count < HalFileTest::maxNextWrite ? count : HalFileTest::maxNextWrite;
+    HalFileTest::maxNextWrite = SIZE_MAX;
+    const size_t allowed = capped < writeBytesLeft_ ? capped : writeBytesLeft_;
     const size_t written = file_ ? std::fwrite(buffer, 1, allowed, file_) : 0;
     writeBytesLeft_ -= written;
     return written;

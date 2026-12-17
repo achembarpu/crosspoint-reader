@@ -17,6 +17,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <TrustedTime.h>
+#include <Txt.h>
 #include <esp_rom_crc.h>
 #include <esp_system.h>
 
@@ -47,8 +48,6 @@
 #include "EpubReaderSearchActivity.h"
 #include "EpubReaderUtils.h"
 #include "KOReaderCredentialStore.h"
-#include <Txt.h>
-
 #include "KOReaderSyncActivity.h"
 #include "MappedInputManager.h"
 #include "ProgressMapper.h"
@@ -68,8 +67,8 @@
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "sync/SyncEngine.h"
 #include "network/BookMoveJournal.h"
+#include "sync/SyncEngine.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
@@ -149,14 +148,13 @@ ProgressRange getPageProgressRange(const std::shared_ptr<Epub>& epub, const int 
 }
 
 bool bookmarkMatchesProgress(const BookmarkEntry& bookmark, const int spineIndex, const int page, const int pageCount,
-                             const ProgressRange& pageRange,
-                             const std::optional<ProgressFile::ImagePosition>& image,
+                             const ProgressRange& pageRange, const std::optional<ProgressFile::ImagePosition>& image,
                              const std::optional<uint16_t>& anchoredPage) {
   if (bookmark.unverifiedOwnership || bookmark.malformedImagePosition) return false;
   if (bookmark.hasImagePosition) {
-    return image && bookmark.computedSpineIndex == spineIndex &&
-           bookmark.imageSourceOffset == image->sourceOffset && bookmark.imageOccurrence == image->occurrence &&
-           bookmark.imageChapterCrc == image->chapterCrc && bookmark.imageChapterSize == image->chapterSize;
+    return image && bookmark.computedSpineIndex == spineIndex && bookmark.imageSourceOffset == image->sourceOffset &&
+           bookmark.imageOccurrence == image->occurrence && bookmark.imageChapterCrc == image->chapterCrc &&
+           bookmark.imageChapterSize == image->chapterSize;
   }
   if (bookmark.verifiedTextPosition) {
     return !image && bookmark.computedSpineIndex == spineIndex && anchoredPage && *anchoredPage == page;
@@ -392,9 +390,6 @@ bool EpubReaderActivity::loadBook() {
       LOG_DBG("ERS", "Opened for first time, navigating to text reference at index %d", textSpineIndex);
     }
   }
-
-  // A finished book reopens on its last page.
-  if (isAtEndOfBook()) onReturnFromEndOfBook();
 
   loadLinkStack();
   loadCachedBookmarks();
@@ -770,8 +765,7 @@ bool EpubReaderActivity::backgroundBuildTick() {
     requestUpdate();
     return true;
   }
-  // A finished layout can confirm the book's last page: redraw to show and save it.
-  if (section->isBuildComplete() && (applyDeferredReposition() || (onLastPageOfBook() && !lastSavedAtEnd))) {
+  if (section->isBuildComplete() && applyDeferredReposition()) {
     requestUpdate();
     return true;
   }
@@ -1101,8 +1095,7 @@ void EpubReaderActivity::loop() {
     const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
     {
       RenderLock lock;
-      loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0,
-                                   [](int) {});
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_BOOKMARK_STORAGE_UNAVAILABLE), options, 1, 0, [](int) {});
     }
     requestUpdate();
     return;
@@ -1122,8 +1115,7 @@ void EpubReaderActivity::loop() {
     const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
     {
       RenderLock lock;
-      loadFailurePopup.showMessage("", I18N.get(StrId::STR_OVERSIZED_CLIPPINGS_READ_ONLY), options, 1, 0,
-                                   [](int) {});
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_OVERSIZED_CLIPPINGS_READ_ONLY), options, 1, 0, [](int) {});
     }
     requestUpdate();
     return;
@@ -1133,8 +1125,7 @@ void EpubReaderActivity::loop() {
     const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
     {
       RenderLock lock;
-      loadFailurePopup.showMessage("", I18N.get(StrId::STR_SAVED_HIGHLIGHTS_UNAVAILABLE), options, 1, 0,
-                                   [](int) {});
+      loadFailurePopup.showMessage("", I18N.get(StrId::STR_SAVED_HIGHLIGHTS_UNAVAILABLE), options, 1, 0, [](int) {});
     }
     requestUpdate();
     return;
@@ -1173,7 +1164,6 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
-
 
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
@@ -1600,9 +1590,10 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync, c
     uint32_t crc = 0, size = 0;
     TaskWatchdogYield watchdog;
     if (sync.spineIndex < 0 || sync.spineIndex >= epub->getSpineItemsCount() ||
-        !epub->getItemContentIdentity(epub->getSpineItem(sync.spineIndex).href, crc, size,
-                                      [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); },
-                                      &watchdog) || crc != sync.imageChapterCrc || size != sync.imageChapterSize) {
+        !epub->getItemContentIdentity(
+            epub->getSpineItem(sync.spineIndex).href, crc, size,
+            [](void* context) { static_cast<TaskWatchdogYield*>(context)->tick(); }, &watchdog) ||
+        crc != sync.imageChapterCrc || size != sync.imageChapterSize) {
       const char* options[] = {I18N.get(StrId::STR_OK_BUTTON)};
       {
         RenderLock lock;
@@ -2596,8 +2587,7 @@ void EpubReaderActivity::renderBook() {
           auto source = oldPage->leadingImageSourcePosition();
           if (!source) source = resolveLegacyImage(*oldPage);
           if (!cachedVisibleTextOffset) cachedVisibleTextOffset = oldPage->visibleTextOffset;
-          if (*cachedVisibleTextOffset != oldPage->visibleTextOffset || !source ||
-              !ensureCachedHtmlIdentity()) {
+          if (*cachedVisibleTextOffset != oldPage->visibleTextOffset || !source || !ensureCachedHtmlIdentity()) {
             pageReadFailed = true;
             section.reset();
             showBuildError(tr(STR_IMAGE_PROGRESS_UNAVAILABLE));
@@ -3197,10 +3187,6 @@ void EpubReaderActivity::renderBook() {
 
 void EpubReaderActivity::onEndOfBookRendered() {
   automaticPageTurnActive = false;
-  // Home reads this position as a finished book (100%).
-  if (epub && !lastSavedAtEnd && !saveProgress(currentSpineIndex, 0, 0)) {
-    LOG_ERR("ERS", "Failed to save end-of-book progress");
-  }
   if (pendingSyncSaveError) {
     pendingSyncSaveError = false;
     GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
@@ -3262,8 +3248,8 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
                              currentImageSpineIndex == spineIndex
                          ? currentPageImagePosition
                          : std::nullopt;
-  const bool unanchoredImage = section && spineIndex == currentSpineIndex && currentPage == section->currentPage &&
-                               currentPageUnanchoredImage;
+  const bool unanchoredImage =
+      section && spineIndex == currentSpineIndex && currentPage == section->currentPage && currentPageUnanchoredImage;
   // Merely opening an ambiguous old image must not alter its original record.
   // A later position must be source-anchored before it can replace that record.
   if (unanchoredImage && legacyProgressSize >= 4 && spineIndex == (legacyProgress[0] | (legacyProgress[1] << 8)) &&
@@ -3275,8 +3261,8 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
   if (legacyProgressSize && (legacyRebuildPending || !unanchoredImage)) {
     if (!ProgressFile::preserve(epub->getCachePath(), legacyProgress, legacyProgressSize)) return false;
   }
-  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image,
-                                                   unanchoredImage);
+  const bool saved =
+      EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset, image, unanchoredImage);
   if (saved) {
     legacyProgressSize = 0;
     legacyRebuildPending = false;
@@ -5035,8 +5021,8 @@ void EpubReaderActivity::loadCachedBookmarks() {
   }
 
   const auto status = BookmarkFile::load(epub->getPath(), cachedBookmarks);
-  bookmarkLoadUnavailable = status == BookmarkFile::LoadResult::Unavailable ||
-                            status == BookmarkFile::LoadResult::LoadedWithWarning;
+  bookmarkLoadUnavailable =
+      status == BookmarkFile::LoadResult::Unavailable || status == BookmarkFile::LoadResult::LoadedWithWarning;
   if (status == BookmarkFile::LoadResult::Recovered) bookmarkRecoveredNoticePending = true;
   updateBookmarkFlag();
 }
@@ -5064,7 +5050,8 @@ void EpubReaderActivity::addBookmark() {
   // percentage is insufficient evidence to delete a particular bookmark.
   if (std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
         return !b.unverifiedOwnership && !b.hasImagePosition && !b.verifiedTextPosition &&
-               bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount, pageRange, currentImage, std::nullopt);
+               bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount, pageRange, currentImage,
+                                       std::nullopt);
       })) {
     bookmarkUnavailable = true;
     return;
@@ -5072,8 +5059,10 @@ void EpubReaderActivity::addBookmark() {
   const size_t bookmarkCountBeforeToggle = cachedBookmarks.size();
   cachedBookmarks.erase(std::remove_if(cachedBookmarks.begin(), cachedBookmarks.end(),
                                        [&](const BookmarkEntry& b) {
-                                         const auto anchor = b.verifiedTextPosition && b.computedSpineIndex == currentSpineIndex
-                                             ? section->getPageForVisibleTextOffset(b.visibleTextOffset) : std::nullopt;
+                                         const auto anchor =
+                                             b.verifiedTextPosition && b.computedSpineIndex == currentSpineIndex
+                                                 ? section->getPageForVisibleTextOffset(b.visibleTextOffset)
+                                                 : std::nullopt;
                                          return bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount,
                                                                         pageRange, currentImage, anchor);
                                        }),
@@ -5141,9 +5130,11 @@ void EpubReaderActivity::updateBookmarkFlag() {
   const auto currentImage = currentImageSpineIndex == currentSpineIndex ? currentPageImagePosition : std::nullopt;
   currentPageBookmarked = std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
     const auto anchor = b.verifiedTextPosition && b.computedSpineIndex == currentSpineIndex
-                            ? section->getPageForVisibleTextOffset(b.visibleTextOffset) : std::nullopt;
+                            ? section->getPageForVisibleTextOffset(b.visibleTextOffset)
+                            : std::nullopt;
     return (b.hasImagePosition || b.verifiedTextPosition) &&
-           bookmarkMatchesProgress(b, currentSpineIndex, section->currentPage, pageCount, pageRange, currentImage, anchor);
+           bookmarkMatchesProgress(b, currentSpineIndex, section->currentPage, pageCount, pageRange, currentImage,
+                                   anchor);
   });
 }
 
@@ -5219,10 +5210,10 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPages};
   localPos.hasResolvedSpineIndex = true;
   localPos.hasMappedPage = true;
-  localPos.isImageAnchor = (currentImageSpineIndex == currentSpineIndex && currentPageImagePosition.has_value()) ||
-                           currentPageUnanchoredImage ||
-                           (!section && currentSpineIndex == cachedSpineIndex &&
-                            (cachedImagePosition.has_value() || cachedUnanchoredImage));
+  localPos.isImageAnchor =
+      (currentImageSpineIndex == currentSpineIndex && currentPageImagePosition.has_value()) ||
+      currentPageUnanchoredImage ||
+      (!section && currentSpineIndex == cachedSpineIndex && (cachedImagePosition.has_value() || cachedUnanchoredImage));
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))) {
       localPos.visibleTextOffset = *offset;

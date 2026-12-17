@@ -6,7 +6,7 @@
 // reader font wherever the book uses its body font.
 enum class PublisherFonts : uint8_t { Off = 0, Accents = 1, All = 2 };
 // Increment when renderer changes can alter page metrics without a settings change.
-inline constexpr uint8_t READER_LAYOUT_REVISION = 2;
+inline constexpr uint8_t READER_LAYOUT_REVISION = 3;
 
 // The resolved text-rendering configuration a reader hands to the layout
 // engine. Section-cache validation keys on every field: a section file built

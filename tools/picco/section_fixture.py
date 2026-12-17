@@ -25,7 +25,7 @@ def published_section(cache: Path, spine: int) -> Path:
         if not header:
             return (1, 0)
         if (header[0] in (SECTION_VERSION, SECTION_PARTIAL_VERSION) and len(header) == SECTION_HEADER_BYTES
-                and generation == header[23:39] and header[39] == 2 and not any(header[40:49])):
+                and generation == header[23:39] and header[39] == 3 and not any(header[40:49])):
             return (5, 0) if header[0] == SECTION_VERSION else (4, struct.unpack_from("<H", header, 49)[0])
         if header[0] == 79 and len(header) >= 44:
             return (3, 0)

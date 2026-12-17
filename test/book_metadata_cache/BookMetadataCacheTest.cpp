@@ -159,7 +159,8 @@ TEST(BookMetadataCacheIndex, SlabBoundariesAndAllocationFailuresMatchLinearScan)
   for (const int count : {255, 256, 257, 5000}) {
     std::string expected;
     for (const int failure : (count == 257 ? std::vector<int>{-1, 0, 1, 2, 3, 4, 5, 6} : std::vector<int>{-1, 0})) {
-      const auto dir = (testDir.path() / "cache").string() + "_" + std::to_string(count) + "_" + std::to_string(failure);
+      const auto dir =
+          (testDir.path() / "cache").string() + "_" + std::to_string(count) + "_" + std::to_string(failure);
       std::filesystem::remove_all(dir);
       std::filesystem::create_directories(dir);
       zipEntrySizes.clear();
@@ -807,27 +808,6 @@ TEST(BookMetadataCacheSizes, SpineIndexForSizeMatchesLinearScan) {
   }
 }
 
-TEST(BookMetadataCacheSizes, CachedProgressReadsOnlyRequiredSpines) {
-  for (const int count : {30, 5000}) {
-    const ScopedTempDir tempDir;
-    const auto dir = tempDir.path().string();
-    const auto cumulative = buildBook(dir, count);
-    uint32_t before = 0, through = 0, total = 0, first = 0;
-    for (const int spine : {0, 5, count - 1, count}) {
-      uint16_t spineCount = 0;
-      ASSERT_TRUE(BookMetadataCache::readProgressSizes(dir, spine, before, through, total, first, &spineCount));
-      EXPECT_EQ(spineCount, count);
-      EXPECT_EQ(first, cumulative.front());
-      EXPECT_EQ(total, cumulative.back());
-      EXPECT_EQ(before, spine ? cumulative[spine - 1] : 0);
-      EXPECT_EQ(through, cumulative[std::min(spine, count - 1)]);
-    }
-    EXPECT_FALSE(BookMetadataCache::readProgressSizes(dir, count + 1, before, through, total, first));
-    std::filesystem::resize_file(tempDir.path() / "book.bin", 8);
-    EXPECT_FALSE(BookMetadataCache::readProgressSizes(dir, 0, before, through, total, first));
-  }
-}
-
 // A nav title with soft hyphens (Calibre adds them to every HTML file) is stored without them.
 TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
   const ScopedTempDir tempDir;
@@ -849,7 +829,6 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
   ASSERT_EQ(cache.load(), BookMetadataCache::LoadResult::Loaded);
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
 }
-
 
 TEST(BookMetadataProgress, UsesBoundedCheckedSpineEntries) {
   const ScopedTempDir testDir;

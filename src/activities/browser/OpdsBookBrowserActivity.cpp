@@ -33,6 +33,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/opdsIcons.h"
+#include "fontIds.h"
 #include "network/EpubSignature.h"
 #include "network/HttpDownloader.h"
 #include "network/LcpDevice.h"
@@ -648,7 +649,8 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
       const freeink::opds::HttpAuth dlAuth = opdsClient.downloadAuth(downloadUrl);
       std::vector<HttpDownloader::Header> headers = dlAuth.headers;
       if (!dlAuth.bearer.empty()) headers.push_back({"Authorization", "Bearer " + dlAuth.bearer});
-      result = downloadFile(downloadUrl, downloadPath, dlAuth.username, dlAuth.password, headers, nullptr, nullptr, true);
+      result =
+          downloadFile(downloadUrl, downloadPath, dlAuth.username, dlAuth.password, headers, nullptr, nullptr, true);
     }
     if (attempt != 0 || result != HttpDownloader::UNAUTHORIZED || HttpDownloader::lastStatus() != 401 ||
         HttpDownloader::lastAnswerRedirected() ||

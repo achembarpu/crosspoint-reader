@@ -121,11 +121,35 @@ def main() -> None:
     source_cache, = (source_sd / ".crosspoint").glob("epub_*")
     saved = read_saved_progress(source_cache / "progress.bin")
     current = published_section(source_cache, 0)
+    # The previously installed Picco build used the same section format with
+    # layout revision 2. Repagination must preserve its anchored position.
+    revision_sd = root / "layout-revision-upgrade" / "sd"
+    shutil.copytree(source_sd, revision_sd)
+    revision_cache = revision_sd / source_cache.relative_to(source_sd)
+    revision_section = revision_sd / current.relative_to(source_sd)
+    old_layout = bytearray(revision_section.read_bytes())
+    old_layout[39] = 2
+    for peer in revision_section.parent.glob("0.g*.bin"):
+        if peer != revision_section:
+            peer.unlink()
+    revision_section.write_bytes(old_layout)
+    run_scenario(root, "layout-revision-upgrade",
+                 enter + ["0:WAIT:SCREEN:.*2/5", "700:SHOT:{output}/after.bmp", "1200:QUIT"], [], [])
+    restored = read_saved_progress(revision_cache / "progress.bin")
+    if restored[:4] != saved[:4] or restored[6:10] != saved[6:10]:
+        raise RuntimeError("layout revision upgrade lost the anchored position")
+    rebuilt = published_section(revision_cache, 0)
+    if rebuilt.read_bytes()[39] == 2:
+        raise RuntimeError("layout revision upgrade reused the obsolete layout")
+    before = Image.open(root / "upgrade-source/before.bmp").convert("1")
+    after = Image.open(root / "layout-revision-upgrade/after.bmp").convert("1")
+    if ImageChops.difference(before, after).getbbox():
+        raise RuntimeError("layout revision upgrade changed the recovered page")
+
     section_bytes = legacy_section_bytes(current.read_bytes(), 78)
     for generated in (source_cache / "sections").glob("0.g*.bin"):
         generated.unlink()
     (source_cache / "sections/0.bin").write_bytes(section_bytes)
-    before = Image.open(root / "upgrade-source/before.bmp").convert("1")
     for label, old_position in (("six-byte", saved[:6]), ("page-only", saved[:10] + b"\x02")):
         sd = root / label / "sd"
         shutil.copytree(source_sd, sd)

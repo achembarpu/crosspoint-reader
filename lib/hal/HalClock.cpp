@@ -136,6 +136,7 @@ bool HalClock::setFromSystemTime() {
   if (ok) {
     _cachedUtc = epochFromUtc(dt);
     _hasCachedTime = true;
+    _lastReadMs = millis();
     _lastPollMs = 0;
     LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
             dt.second);

@@ -24,6 +24,7 @@ class CatalogActivity : public UiListActivity {
   };
 
   void onEnter() override;
+  void render(RenderLock&& lock) override;
 
  protected:
   using UiListActivity::UiListActivity;

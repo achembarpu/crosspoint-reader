@@ -18,7 +18,7 @@ harness = r"""
 enum { WIFI_SCAN_RUNNING = -1, WIFI_SCAN_FAILED = -2, WIFI_STA = 1 };
 unsigned long now = 0;
 unsigned long millis() { return now; }
-void delay(unsigned long ms) { now += ms; }
+namespace wifi { void enableStation() {} }
 struct FakeWiFi {
   int startsRefused = 0;  // scans the radio turns down before it accepts one
   bool stalls = false;    // the scan starts but never finishes

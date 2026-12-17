@@ -186,6 +186,8 @@ class GfxRenderer {
   }
   int getSpaceAdvance(int fontId, uint32_t left, uint32_t right, EpdFontFamily::Style style) const {
     ++spaceAdvanceCalls;
+    const auto found = fontSpaceWidths.find(fontId);
+    if (found != fontSpaceWidths.end()) return found->second;
     if (spaceAdvanceOverride >= 0) return spaceAdvanceOverride;
     return boundarySensitive ? 2 + (left + right + static_cast<int>(style)) % 5 : 4;
   }

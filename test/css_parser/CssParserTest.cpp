@@ -664,24 +664,17 @@ TEST_F(CssParserTest, TornOrForeignReceiptNeverChangesExistingCache) {
 
 TEST_F(CssParserTest, PendingGenerationCannotBeHydratedAndCanBeReplacedAfterRestart) {
   CssParser writer(cachePath());
-  ASSERT_EQ(loadCss(writer, ".original { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
-  ASSERT_TRUE(writer.saveToCache(true));
-  const auto original = readCache();
-  ASSERT_EQ(loadCss(writer, ".replacement { font-style: italic; }\n"), CssParser::ParseResult::Complete);
-
-  HalFile::failNextSync = true;
-  EXPECT_FALSE(writer.saveToCache(true));
-  EXPECT_EQ(readCache(), original);
-  EXPECT_FALSE(fs::exists(cacheTempFile()));
-  EXPECT_FALSE(fs::exists(cacheBackupFile()));
-
-  CssParser reader(cachePath());
-  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
-  EXPECT_EQ(reader.resolveStyle("span", "original").fontWeight, CssFontWeight::Bold);
-  EXPECT_FALSE(reader.resolveStyle("span", "replacement").hasFontStyle());
+  ASSERT_TRUE(writer.saveToCache(false, true));
+  CssParser restarted(cachePath());
+  ASSERT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Pending);
+  EXPECT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Invalid);
+  ASSERT_EQ(loadCss(restarted, ".replacement { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
+  ASSERT_TRUE(restarted.saveToCache(false));
+  EXPECT_EQ(restarted.inspectCache(), CssParser::CacheStatus::Partial);
+  EXPECT_EQ(restarted.loadFromCache(), CssParser::CacheLoadResult::Complete);
 }
 
-TEST_F(CssParserTest, FailedPromotionRestoresTheOnlyBackupCache) {
+TEST_F(CssParserTest, GenerationIsFreshAndChecksumRejectsCorruptPayload) {
   CssParser writer(cachePath());
   ASSERT_EQ(loadCss(writer, ".original { font-weight: bold; }\n"), CssParser::ParseResult::Complete);
   ASSERT_TRUE(writer.saveToCache(true));

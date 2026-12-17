@@ -113,6 +113,7 @@ struct Reader {
   unsigned long pageTurnDuration = 1000;
   bool currentPageBookmarked = false;
   LinkNoteTitle linkNoteTitle;
+  int pageEndPercent() const { return 3; }
   void renderStatusBar(std::optional<std::string>* chapterTitle = nullptr) const;
 };
 """ + method + r"""

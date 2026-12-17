@@ -65,8 +65,8 @@
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "network/CrossPointWebServer.h"
 #include "network/BookMoveJournal.h"
+#include "network/CrossPointWebServer.h"
 #include "network/LcpInstallJournal.h"
 #include "network/ProtectedFileReplacement.h"
 #include "network/TransferAdmission.h"
@@ -75,12 +75,13 @@
 #include "sync/SyncEngine.h"
 #include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
+#include "util/ImageCacheMaintenance.h"
 #include "util/PiccoDiagnostics.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
-#include "util/TaskWatchdog.h"
 #include "util/StoragePathUtils.h"
+#include "util/TaskWatchdog.h"
 #include "util/Timezones.h"
 
 #if CROSSPOINT_VECTOR_FONTS
@@ -978,9 +979,8 @@ void setup() {
       } else {
         // With the fading fix the X3 wake refresh is not promoted to HALF, and
         // controller RAM is white; clean the retained sleep image on the first Home paint.
-        // Clean the retained sleep image as part of the first Home paint.
         LOG_DBG("SLP", "No current sleep frame; using safe refresh");
-        needsWakeRefresh = true;
+        cleanInitialHome = true;
       }
       break;
     }
