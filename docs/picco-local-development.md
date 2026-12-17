@@ -3,9 +3,10 @@
 This setup builds the Picco firmware and runs its firmware code in the native
 desktop simulator. The baseline was established on Apple Silicon macOS with
 CrossPoint `fd4dbe41b165a028e4c3258a22c553eb27033a08` and its pinned recursive
-FreeInk SDK submodules. The simulator is pinned by `tools/picco/setup.py` to
-`84c3421da6f707d6ebe919b3fafca7387ff06464`, plus the local Picco profile-test
-and sleep-wake patches. Updating either checkout requires rechecking their compatibility.
+FreeInk SDK submodules. The Picco setup uses the
+[CrossPoint simulator fork](https://github.com/achembarpu/crosspoint-simulator)
+at `2812b38bb5607558c4e84cbf945aab332f0613eb`, published on
+`test/picco-profile`. Updating either checkout requires rechecking compatibility.
 
 The silent-restart power-gesture handling adapts upstream commit `867a1210`
 by gkaindl and Uri Tauber. Sleep-event selection of a sole saved Wi-Fi network
@@ -27,17 +28,20 @@ data depends on them, and use Git for ordinary source recovery.
 ## First-time setup
 
 Install mise, uv, CMake, Xcode command-line tools and SDL2 (`sdl2-config` must
-be on `PATH`). On macOS, Homebrew can supply the missing host tools. Then, in
-this checkout:
+be on `PATH`). On macOS, Homebrew can supply the missing host tools. In a
+fresh workspace, clone the firmware with its recursive submodules and run setup.
 
 ```sh
+git clone --recurse-submodules --branch dev/picco https://github.com/achembarpu/crosspoint-reader.git crosspoint-dev
+cd crosspoint-dev
 mise trust
 mise install
 mise run setup
 ```
 
-Set the workspace's sibling `crosspoint-simulator` checkout to its local
-`test/picco-profile` branch at `2812b38bb5607558c4e84cbf945aab332f0613eb`.
+When the sibling `crosspoint-simulator` is absent, setup clones the simulator
+fork and checks out the pinned commit in detached HEAD. An existing sibling
+checkout can use `test/picco-profile` or detached HEAD at that commit.
 Setup creates `.venv` with pioarduino and clang-format and keeps PlatformIO
 packages in `.cache/platformio`. It also pins the nested PlatformIO environment used by C3
 hybrid builds to the same version without clearing its existing SDK files.
@@ -46,7 +50,8 @@ unexpected simulator revision or a different existing `platformio.local.ini`;
 inspect those rather than overwriting local work. It writes the upstream macOS
 simulator sample to that ignored local file with paths adjusted to the sibling
 checkout. Run setup and PlatformIO through mise so both use the same core
-directory.
+directory. On macOS, `mise run build-sim` supplies the selected macOS SDK
+path to PlatformIO's native compiler when `SDKROOT` is unset.
 Do not run two PlatformIO builds in this checkout simultaneously:
 PlatformIO manages a shared build directory and configuration checksum.
 

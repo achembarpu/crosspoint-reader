@@ -6,9 +6,11 @@ import os
 import shlex
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 SIMULATOR = ROOT.parent / "crosspoint-simulator"
+SIMULATOR_URL = "https://github.com/achembarpu/crosspoint-simulator.git"
 SIMULATOR_REVISION = "2812b38bb5607558c4e84cbf945aab332f0613eb"
 PIOARDUINO_VERSION = "6.1.19"
 
@@ -80,7 +82,11 @@ def setup_nested_platformio() -> None:
 
 def prepare_simulator() -> None:
     if not SIMULATOR.exists():
-        sys.exit(f"Set up the workspace's Picco simulator checkout at {SIMULATOR}")
+        with TemporaryDirectory(prefix=".crosspoint-simulator-", dir=SIMULATOR.parent) as directory:
+            checkout = Path(directory) / SIMULATOR.name
+            run("git", "clone", "--no-checkout", SIMULATOR_URL, str(checkout))
+            run("git", "switch", "--detach", SIMULATOR_REVISION, cwd=checkout)
+            checkout.rename(SIMULATOR)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SIMULATOR, text=True).strip()
     if revision != SIMULATOR_REVISION:
         sys.exit(f"Simulator revision is {revision}; check out the Picco simulator at {SIMULATOR_REVISION}")

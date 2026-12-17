@@ -20,7 +20,13 @@ run = "pio run -e picco_heap_diag"
 
 [tasks.build-sim]
 description = "Build the Picco desktop simulator"
-run = "pio run -e simulator_picco"
+run = """
+if [ "$(uname -s)" = Darwin ] && [ -z "${SDKROOT:-}" ]; then
+    SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" || exit
+    export SDKROOT
+fi
+exec pio run -e simulator_picco
+"""
 
 [tasks.sim]
 description = "Run the Picco simulator"
