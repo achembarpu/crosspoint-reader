@@ -37,7 +37,7 @@ mise run setup
 ```
 
 Set the workspace's sibling `crosspoint-simulator` checkout to its local
-`test/picco-profile` branch at `9d7c21301ac07e75959b5962135717f4af14cda7`.
+`test/picco-profile` branch at `2812b38bb5607558c4e84cbf945aab332f0613eb`.
 Setup creates `.venv` with pioarduino and clang-format and keeps PlatformIO
 packages in `.cache/platformio`. It also pins the nested PlatformIO environment used by C3
 hybrid builds to the same version without clearing its existing SDK files.

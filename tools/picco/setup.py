@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SIMULATOR = ROOT.parent / "crosspoint-simulator"
-SIMULATOR_REVISION = "9d7c21301ac07e75959b5962135717f4af14cda7"
+SIMULATOR_REVISION = "2812b38bb5607558c4e84cbf945aab332f0613eb"
 PIOARDUINO_VERSION = "6.1.19"
 
 
