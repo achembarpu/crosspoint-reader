@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 SIMULATOR = ROOT.parent / "crosspoint-simulator"
 SIMULATOR_URL = "https://github.com/achembarpu/crosspoint-simulator.git"
-SIMULATOR_REVISION = "2812b38bb5607558c4e84cbf945aab332f0613eb"
+SIMULATOR_REVISION = "c2ade93cdc60e213ff75b455d99b2fee1fca4445"
 PIOARDUINO_VERSION = "6.1.19"
 
 

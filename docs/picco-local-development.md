@@ -5,7 +5,7 @@ desktop simulator. The baseline was established on Apple Silicon macOS with
 CrossPoint `fd4dbe41b165a028e4c3258a22c553eb27033a08` and its pinned recursive
 FreeInk SDK submodules. The Picco setup uses the
 [CrossPoint simulator fork](https://github.com/achembarpu/crosspoint-simulator)
-at `2812b38bb5607558c4e84cbf945aab332f0613eb`, published on
+at `c2ade93cdc60e213ff75b455d99b2fee1fca4445`, published on
 `test/picco-profile`. Updating either checkout requires rechecking compatibility.
 
 The silent-restart power-gesture handling adapts upstream commit `867a1210`
