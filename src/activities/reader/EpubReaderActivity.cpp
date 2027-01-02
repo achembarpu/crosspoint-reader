@@ -228,9 +228,20 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
   }
 }
 
-// A button contact is closed right now. Reads the Xteink ADC ladder, power pin, and T5S3 expander
-// key only; on other boards a press stops the build once the loop has debounced it.
-bool buttonContactClosed() { return gpio.rawInputActive(); }
+// Look for new hardware input without advancing the main loop's input frame.
+bool readerInputPending() { return gpio.rawInputActive(); }
+
+// Revisit the main loop after this much idle work. Individual parser, SD and font operations
+// finish before yielding, and the normal input update owns gesture and button edges.
+struct ReaderIdleSlice {
+  static constexpr uint32_t DURATION_MS = 12;
+  uint32_t started = millis();
+
+  static bool shouldYield(const void* context) {
+    const auto& slice = *static_cast<const ReaderIdleSlice*>(context);
+    return static_cast<uint32_t>(millis() - slice.started) >= DURATION_MS || readerInputPending();
+  }
+};
 
 // Only single-page selections can be restored: the reader moves to the end page
 // after a clipping, so a multi-page range can no longer be mapped back.
@@ -469,16 +480,35 @@ bool EpubReaderActivity::anyButtonPressed() const {
   return false;
 }
 
+bool EpubReaderActivity::hasPendingReaderInput() const {
+  float x = 0, y = 0;
+  return pendingManualTurn != 0 || mappedInput.hasRemoteClick() ||
+         mappedInput.homeButtonAction() != HomeButtonAction::Ignore || gpio.wasAnyPressed() || gpio.wasAnyReleased() ||
+         anyButtonPressed() || gpio.wasTouchActivity() || gpio.isTouchHeldAt(x, y) || readerInputPending();
+}
+
 bool EpubReaderActivity::backgroundBuildTick() {
   RenderLock lock(RenderLock::Mode::Try);
   // Not under an open toolbar or panel: those repaint straight onto the page in the framebuffer.
-  if (!lock.ownsLock() || overlay != Overlay::None || !backgroundBuildWanted()) return false;
-  // A button is down or a page turn is queued: the next loop frames act on it first.
-  if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 || !buildTickHeapGate()) return false;
+  if (!lock.ownsLock() || overlay != Overlay::None || !section) return false;
+  const bool extendPartial =
+      !section->isBuilding() && section->isPartial() && buildViewportWidth > 0 && !partialExtensionOnDemand &&
+      !bleturner::holdsHeap() &&
+      section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount);
+  if ((!extendPartial && !backgroundBuildWanted()) || hasPendingReaderInput() || !buildTickHeapGate()) return false;
+
+  if (extendPartial) {
+    // An uncached chapter may require synchronous inflation. Do that only when a page needs it.
+    const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+    partialExtensionOnDemand = !section->startBuild(buildSpec, nullptr, /*cachedHtmlOnly=*/true);
+    if (!partialExtensionOnDemand) LOG_DBG("ERS", "Resuming partial chapter in the background");
+    return true;
+  }
   // A build step can lend the framebuffer (image probes), which hands it back white while the
   // panel still shows the page; redraw so nothing is later painted over the blank buffer.
   const uint32_t loansBefore = renderer.frameBufferLoanCount();
-  const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &buttonContactClosed);
+  const ReaderIdleSlice slice;
+  const bool built = section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, &ReaderIdleSlice::shouldYield, &slice);
   if (renderer.frameBufferLoanCount() != loansBefore) {
     pageBufferStale = true;
     requestUpdate();
@@ -495,9 +525,8 @@ bool EpubReaderActivity::backgroundBuildTick() {
   // A finished layout can confirm the book's last page: redraw to show and save it.
   if (section->isBuildComplete() && (applyDeferredReposition() || (onLastPageOfBook() && !lastSavedAtEnd))) {
     requestUpdate();
-    return true;
   }
-  return false;
+  return true;
 }
 
 void EpubReaderActivity::idlePrewarmTick() {
@@ -536,7 +565,7 @@ void EpubReaderActivity::idlePrewarmTick() {
 
   float nx = 0.0f;
   float ny = 0.0f;
-  if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 ||
+  if (readerInputPending() || anyButtonPressed() || pendingManualTurn != 0 ||
       (gpio.hasTouch() && gpio.isTouchHeldAt(nx, ny))) {
     return;
   }
@@ -830,24 +859,6 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  {
-    RenderLock lock(RenderLock::Mode::Try);
-    // Never while the radio holds the heap: once the reader reaches the watermark, the build starts in
-    // renderBook(), which stops the radio first.
-    if (lock.ownsLock() && section && !section->isBuilding() && section->isPartial() && buildViewportWidth > 0 &&
-        !partialRebuildStartFailed && !bleturner::holdsHeap() &&
-        section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount)) {
-      const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
-      if (!section->startBuild(buildSpec)) {
-        partialRebuildStartFailed = true;
-        LOG_ERR("ERS", "Failed to start deferred partial extension build");
-      } else {
-        LOG_DBG("ERS", "Reader near partial watermark (%d/%d), resuming extension build", section->currentPage,
-                section->pageCount);
-      }
-    }
-  }
-
   const bool atEndOfBook = currentSpineIndex > 0 && currentSpineIndex >= epub->getSpineItemsCount();
   clearEndOfBookOptionsIfNeeded();
 
@@ -1132,8 +1143,8 @@ void EpubReaderActivity::loop() {
     int queued = forward ? pending : -pending;
     int held = 0;
     if (forward) {
-      const auto turns =
-          splitQueuedForwardTurns(queued, section->isBuilding(), section->currentPage, section->pageCount);
+      const auto turns = splitQueuedForwardTurns(queued, section->isBuilding() || section->isPartial(),
+                                                 section->currentPage, section->pageCount);
       queued = turns.now;
       held = turns.held;
     }
@@ -1673,7 +1684,7 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   bleturner::acknowledgeLinkNote();
   clearDeferredReposition();
   if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
+    if (section->currentPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
       section->currentPage++;
       pendingTurnDirection = 1;
       lastPageTurnTime = millis();
@@ -1937,7 +1948,7 @@ void EpubReaderActivity::renderBook() {
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
-    partialRebuildStartFailed = false;
+    partialExtensionOnDemand = false;
 
     const bool cacheLoaded = section->loadSectionFile(renderSpec);
     if (cacheLoaded) {
